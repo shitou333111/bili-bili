@@ -34,8 +34,18 @@ async function loadTargets(): Promise<SynthTarget[]> {
   const targets: SynthTarget[] = [];
   activities.forEach((act, index) => {
     const products = (act.products ?? []).map((p) => p.trim()).filter(Boolean);
-    // products 按价值从低到高配置，“最大礼物”取最后一项
-    const giftName = products[products.length - 1] ?? "";
+    // 最大礼物：优先按礼物目录里的价格取最高（product 顺序可能被 admin 的“添加到最前面”打乱），
+    // 拿不到价格时退回原有的“最后一项”约定。
+    let giftName = products[products.length - 1] ?? "";
+    let bestPrice = 0;
+    for (const name of products) {
+      const gift = gifts.find((g) => g.name === name);
+      const price = gift && gift.coin_type === "gold" ? Number(gift.price) || 0 : 0;
+      if (price > bestPrice) {
+        bestPrice = price;
+        giftName = name;
+      }
+    }
     if (!giftName) return;
     const gift = gifts.find((g) => g.name === giftName);
     if (!gift) missing = true;
@@ -84,21 +94,36 @@ export function invalidateSynthTargets() {
   cache = null;
 }
 
+/** 归一化礼物名：去掉空白与常见装饰符号，降低配置名与飘屏文案的差异 */
+function normGift(s: string): string {
+  return s
+    .replace(/[\s\u00a0·・•「」『』【】[\]（）()<>《》"'“”‘’]/g, "")
+    .toLowerCase();
+}
+
 /** 在一条飘屏广播里匹配合成活动礼物：优先 gift_id，其次按礼物名（取最长匹配） */
 export async function matchSynthTarget(
   text: string,
   giftId: number,
+  extraText = "",
+  giftIds: number[] = [],
 ): Promise<SynthTarget | null> {
   const targets = await getSynthTargets();
   if (!targets.length) return null;
-  if (giftId) {
-    const byId = targets.find((t) => t.giftId === giftId);
+  const ids = new Set<number>(giftIds.filter((n) => Number.isFinite(n) && n > 0));
+  if (giftId) ids.add(giftId);
+  if (ids.size) {
+    const byId = targets.find((t) => t.giftId && ids.has(t.giftId));
     if (byId) return byId;
   }
+  // 有些活动播报把礼物名放在其它字段/HTML 属性里，整包文本一起参与匹配
+  const hay = normGift(`${text}\n${extraText}`);
   let hit: SynthTarget | null = null;
   for (const t of targets) {
-    if (t.giftName && text.includes(t.giftName)) {
-      if (!hit || t.giftName.length > hit.giftName.length) hit = t;
+    const name = normGift(t.giftName);
+    if (name.length < 2) continue;
+    if (hay.includes(name)) {
+      if (!hit || name.length > normGift(hit.giftName).length) hit = t;
     }
   }
   return hit;

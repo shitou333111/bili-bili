@@ -1674,7 +1674,7 @@ export default function BaoCastleBoard() {
             </svg>
           </summary>
           <ul className="list-disc space-y-2 px-4 pb-5 pl-9 sm:px-6 sm:pl-11">
-            <li>通过监听飘屏计算，数据可能不可靠。如果想获取准确的数据，可以点击下方链接使用[B瓜]软件，就能准确统计合成活动盈亏，然后能在
+            <li>通过监听飘屏计算，数据可能不可靠。如果想获取准确的数据，可以点击下方链接使用[B瓜]软件，就能准确统计盲盒盈亏，然后能在
               <a
                 href="https://bili-bili.icu/hbb"
                 target="_blank"

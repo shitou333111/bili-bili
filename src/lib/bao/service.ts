@@ -4,7 +4,7 @@ import path from "node:path";
 import { baoStore, shanghaiDate } from "./store";
 import { matchSynthTarget } from "@/lib/synth/targets";
 import { synthStore } from "@/lib/synth/store";
-import type { SynthGiftRecord } from "@/lib/synth/types";
+import type { SynthGiftRecord, SynthTarget } from "@/lib/synth/types";
 import type { BaoCastleRecord, BaoListenerState, BaoSnapshot } from "./types";
 
 const CASTLE_GIFT_ID = 32132;
@@ -50,6 +50,41 @@ function cleanFace(url?: string): string | undefined {
   if (u.startsWith("http://")) return `https://${u.slice(7)}`;
   return u;
 }
+
+/**
+ * 递归收集消息里的 gift_id / business_id。
+ * 不同播报把礼物 id 放在不同层级（data.gift_id、content_segments[].data 等），
+ * 只认 business_id 会漏匹配。只取这两个明确的键，避免把无关数字当成礼物 id。
+ */
+function collectGiftIds(value: unknown, depth = 0, out = new Set<number>()): Set<number> {
+  if (!value || depth > 4) return out;
+  if (Array.isArray(value)) {
+    for (const item of value) collectGiftIds(item, depth + 1, out);
+    return out;
+  }
+  if (typeof value !== "object") return out;
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (/^(gift_?id|business_?id)$/i.test(key)) {
+      const n = Number(item);
+      if (Number.isFinite(n) && n > 0) out.add(n);
+    } else if (item && typeof item === "object") {
+      collectGiftIds(item, depth + 1, out);
+    }
+  }
+  return out;
+}
+
+/** 最近一条飘屏广播（调试用：确认合成礼物到底有没有到达承载房间、原始字段长什么样） */
+export type BaoNoticeDebug = {
+  ts: number;
+  cmd: string;
+  roomId: number;
+  businessId: number;
+  text: string;
+  raw: string;
+  /** 命中的合成活动；null 表示未命中 */
+  activityId: string | null;
+};
 
 async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth> {
   const useCookie = !!cookie;
@@ -295,6 +330,8 @@ class BaoService {
   private rankCache = new Map<number, { at: number; items: RankItem[] }>();
   /** 当前承载连接是否匿名 */
   private anonymous = true;
+  /** 最近飘屏原始消息（内存环形缓冲，用于排查合成礼物未采集的问题） */
+  private noticeLog: BaoNoticeDebug[] = [];
   private state: BaoListenerState = {
     enabled: true,
     connected: false,
@@ -403,7 +440,8 @@ class BaoService {
   async handleMessage(carrierRoomId: number, raw: unknown): Promise<void> {
     const msg = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
     const cmd = String(msg.cmd ?? "");
-    this.state.lastMessageAt = Date.now();
+    const noticeTs = Date.now();
+    this.state.lastMessageAt = noticeTs;
 
     let text = "";
     let giftId = 0;
@@ -432,10 +470,38 @@ class BaoService {
       return;
     }
     this.state.noticeCount++;
-    this.state.lastNoticeAt = Date.now();
+    this.state.lastNoticeAt = noticeTs;
 
-    // 同一个飘屏流同时采集合成活动的大礼物（admin 勾选的活动 → 各自的最大产物礼物）
-    void this.captureSynth(text, giftId, roomId, link);
+    const rawText = JSON.stringify(msg);
+    const debug: BaoNoticeDebug = {
+      ts: noticeTs,
+      cmd,
+      roomId,
+      businessId: giftId,
+      text: text.slice(0, 500),
+      raw: rawText.slice(0, 2000),
+      activityId: null,
+    };
+    this.pushNotice(debug);
+
+    // 同一个飘屏流同时采集合成活动的大礼物（admin 勾选的活动 → 各自的最大礼物）
+    const giftIds = [...collectGiftIds(msg)];
+    // 全站飘屏原文缓冲 24h：admin 保存配置后回放补算之前漏掉的合成礼物
+    void synthStore.persistNotice({
+      ts: noticeTs,
+      cmd,
+      roomId,
+      text,
+      giftId,
+      giftIds,
+      link,
+      raw: rawText.slice(0, 8000),
+    });
+    void this.captureSynth(text, giftId, roomId, link, rawText, giftIds, noticeTs).then(
+      (target) => {
+        debug.activityId = target?.activityId ?? null;
+      },
+    );
 
     if (!text.includes("浪漫城堡") && giftId !== CASTLE_GIFT_ID) return;
 
@@ -501,11 +567,15 @@ class BaoService {
     giftId: number,
     carrierRoomId: number,
     link: string,
-  ): Promise<void> {
-    if (!text && !giftId) return;
+    rawText = "",
+    giftIds: number[] = [],
+    noticeTs = Date.now(),
+    replay = false,
+  ): Promise<SynthTarget | null> {
+    if (!text && !giftId) return null;
     try {
-      const target = await matchSynthTarget(text, giftId);
-      if (!target) return;
+      const target = await matchSynthTarget(text, giftId, rawText, giftIds);
+      if (!target) return null;
 
       let roomId = carrierRoomId;
       const marks = [...text.matchAll(/<%([^%]*)%>/g)].map((m) => m[1].trim());
@@ -527,10 +597,15 @@ class BaoService {
       const countMatch = displayText.match(new RegExp(`(\\d+)\\s*个\\s*${escaped}`));
       const count = countMatch ? Math.max(1, Math.floor(Number(countMatch[1]))) : 1;
 
-      const anchorInfo = await this.resolveAnchor(roomId);
-      const senderInfo = await this.resolveSenderUid(roomId, anchorInfo.uid, sender);
-      if (senderInfo.name) sender = senderInfo.name;
-      const now = Date.now();
+      // 回放不发网络请求（直接用文案里解析出的昵称），避免 24h 缓冲触发解析等待风暴
+      let anchorInfo: { uid?: number; face?: string } = {};
+      let senderInfo: { uid?: number; name?: string; face?: string } = {};
+      if (!replay) {
+        anchorInfo = await this.resolveAnchor(roomId);
+        senderInfo = await this.resolveSenderUid(roomId, anchorInfo.uid, sender);
+        if (senderInfo.name) sender = senderInfo.name;
+      }
+      const now = noticeTs;
       const record: SynthGiftRecord = {
         id: this.hash(sender, anchor, roomId, giftId, `synth:${target.activityId}|${displayText}|${now}|${count}`),
         ts: now,
@@ -551,20 +626,60 @@ class BaoService {
         giftName: target.giftName,
       };
 
-      await synthStore.add(record);
-      console.log("[synth] 捕获合成礼物", {
-        activity: record.activityName,
-        gift: record.giftName,
-        sender: record.sender,
-        anchor: record.anchor,
-        count: record.count,
-      });
+      const added = await synthStore.add(record);
+      if (added) {
+        console.log(replay ? "[synth] 回放补算合成礼物" : "[synth] 捕获合成礼物", {
+          activity: record.activityName,
+          gift: record.giftName,
+          sender: record.sender,
+          anchor: record.anchor,
+          count: record.count,
+        });
+      }
+      return target;
     } catch (err) {
       console.warn(
         "[synth] 采集合成礼物失败",
         err instanceof Error ? err.message : String(err),
       );
+      return null;
     }
+  }
+
+  /**
+   * 回放最近 24h 的全站飘屏缓冲：admin 保存配置（新增/调整合成活动）后，
+   * 把之前因目标未配置而漏掉的合成礼物补算进记录。
+   * store 按 时间|房间|文案|数量 去重，已记录的不会重复落盘；回放不发网络请求。
+   * @returns 实际命中的目标数（含已存在的去重命中）
+   */
+  async replaySynthNotices(): Promise<number> {
+    const notices = await synthStore.readRecentNotices();
+    let hits = 0;
+    for (const notice of notices) {
+      if (!notice.text && !notice.giftId) continue;
+      const target = await this.captureSynth(
+        notice.text,
+        notice.giftId,
+        notice.roomId,
+        notice.link,
+        notice.raw,
+        notice.giftIds ?? [],
+        notice.ts,
+        true,
+      );
+      if (target) hits++;
+    }
+    return hits;
+  }
+
+  private pushNotice(entry: BaoNoticeDebug) {
+    this.noticeLog.push(entry);
+    if (this.noticeLog.length > 150) this.noticeLog.splice(0, this.noticeLog.length - 150);
+  }
+
+  /** 最近收到的飘屏原始消息（新→旧），用于排查合成礼物为何没有记录 */
+  recentNotices(limit = 50): BaoNoticeDebug[] {
+    return this.noticeLog.slice(-Math.max(1, limit)).reverse();
   }
 
   private async fetchTodayRank(
@@ -744,7 +859,13 @@ class BaoService {
 const G = globalThis as unknown as { __baoService?: BaoService };
 
 export function getBaoService(): BaoService {
-  if (!G.__baoService) G.__baoService = new BaoService();
+  if (!G.__baoService) {
+    G.__baoService = new BaoService();
+  } else if (typeof G.__baoService.replaySynthNotices !== "function") {
+    // Turbopack 热更新后缓存的实例还是旧类创建的：把新原型挂上去。
+    // 只换原型不换实例，已建立的飘屏连接与全部状态都保留。
+    Object.setPrototypeOf(G.__baoService, BaoService.prototype);
+  }
   return G.__baoService;
 }
 

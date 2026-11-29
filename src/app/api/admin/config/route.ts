@@ -3,6 +3,7 @@ import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
 import { readAdminConfig, writeAdminConfig, normalizeBlindBoxItem, normalizeOfficialEntryStyle, normalizeSpecialGiftItem, type AdminConfig, type SpecialGiftItem } from "@/lib/admin-config";
 import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
 import { invalidateSynthTargets } from "@/lib/synth/targets";
+import { getBaoService } from "@/lib/bao/service";
 
 export const dynamic = "force-dynamic";
 
@@ -160,6 +161,13 @@ export async function POST(request: Request) {
   await writeAdminConfig(config);
   // 勾选/取消勾选合成活动后，立即让飘屏监听按新的最大礼物重新匹配（无需重连）
   invalidateSynthTargets();
+  // 回放最近 24h 的飘屏缓冲，补算新目标之前漏掉的合成礼物（失败不影响保存）
+  try {
+    const hits = await getBaoService().replaySynthNotices();
+    if (hits > 0) console.log(`[synth] 配置保存后回放命中 ${hits} 条`);
+  } catch (err) {
+    console.warn("[synth] 回放飘屏缓冲失败", err instanceof Error ? err.message : String(err));
+  }
 
   return NextResponse.json({ code: 0, message: "配置已保存" });
 }

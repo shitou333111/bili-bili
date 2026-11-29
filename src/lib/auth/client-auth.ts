@@ -194,6 +194,109 @@ export async function clientQRPoll(
   }
 }
 
+// ==================== 资料刷新（昵称/头像） ====================
+
+/** nav 失败后的最短重试间隔（失败防抖） */
+const PROFILE_REFRESH_RETRY_MS = 5 * 60 * 1000;
+/** sid → 最近一次 nav 失败时间（内存态，仅用于失败防抖） */
+const profileRefreshFailAt = new Map<string, number>();
+/** 本进程内已刷新过资料的 sid（客户端冷启动 = 进程启动，进程生命周期内每个账号只刷一次） */
+const profileColdStartDone = new Set<string>();
+/** sid → 进行中的刷新 Promise（同 sid 并发触发时共用同一次 nav 调用） */
+const profileRefreshInflight = new Map<string, Promise<{ uname: string; face?: string } | null>>();
+
+/**
+ * 向 B站 nav 拉取单个会话的最新昵称/头像（不写 store，仅返回结果）。
+ * 失败返回 null 并记录失败时间（5 分钟防抖）；同 sid 并发调用共用同一次请求。
+ */
+function navProfileOnce(platform: Platform, s: AuthSession): Promise<{ uname: string; face?: string } | null> {
+  const inflight = profileRefreshInflight.get(s.sid);
+  if (inflight) return inflight;
+  const p = (async (): Promise<{ uname: string; face?: string } | null> => {
+    const now = Date.now();
+    const cookie = s.biliCookies?.length
+      ? s.biliCookies.filter(Boolean).join("; ")
+      : s.biliSessdata
+        ? `SESSDATA=${s.biliSessdata}`
+        : "";
+    if (!cookie) return null; // source=server 等无凭证会话不刷新
+    try {
+      const nav = await platform.fetchBilibiliJson<{
+        code: number;
+        data?: { isLogin?: boolean; uname?: string; mid?: number; face?: string };
+      }>({ url: "https://api.bilibili.com/x/web-interface/nav", cookie });
+      // mid 不匹配说明 cookie 对应了别的账号，视为失败跳过写入
+      if (nav.code !== 0 || !nav.data?.isLogin || (nav.data.mid && nav.data.mid !== s.mid)) {
+        profileRefreshFailAt.set(s.sid, now);
+        return null;
+      }
+      profileRefreshFailAt.delete(s.sid);
+      return { uname: nav.data.uname || s.uname, face: nav.data.face || s.face };
+    } catch {
+      profileRefreshFailAt.set(s.sid, now);
+      return null;
+    }
+  })().finally(() => profileRefreshInflight.delete(s.sid));
+  profileRefreshInflight.set(s.sid, p);
+  return p;
+}
+
+/**
+ * 向 B站 nav 拉取最新昵称/头像并写回本地 store。
+ * 昵称/头像只在登录时取一次，之后在 B站 改名/换头像不会同步——此函数提供兜底刷新。
+ * 触发时机由调用方决定：切换账号（force: true）、客户端冷启动（进程内首次请求，
+ * 由 profileColdStartDone 保证每个账号只刷一次）；常规轮询不触发、不发任何请求。
+ * 只更新 uname/face：保持 currentSid、凭证与 updatedAt 不变；
+ * 失败静默沿用旧值，5 分钟内不重试。返回与入参顺序一致的最新会话列表。
+ */
+async function refreshLocalProfiles(
+  platform: Platform,
+  sessions: AuthSession[],
+  opts?: { force?: boolean },
+): Promise<AuthSession[]> {
+  const now = Date.now();
+  const updates = new Map<string, { uname: string; face?: string }>();
+
+  await Promise.all(
+    sessions.map(async (s) => {
+      // 非强制（冷启动）路径：本进程已刷过该账号 → 不再发请求
+      if (!opts?.force && profileColdStartDone.has(s.sid)) return;
+      const lastFail = profileRefreshFailAt.get(s.sid) ?? 0;
+      if (now - lastFail < PROFILE_REFRESH_RETRY_MS) return; // 失败防抖
+      const cookie = s.biliCookies?.length
+        ? s.biliCookies.filter(Boolean).join("; ")
+        : s.biliSessdata
+          ? `SESSDATA=${s.biliSessdata}`
+          : "";
+      if (!cookie) {
+        // 无凭证会话没有可刷的资料，直接计入冷启动完成，避免每次请求反复检查
+        profileColdStartDone.add(s.sid);
+        return;
+      }
+      const u = await navProfileOnce(platform, s);
+      if (u) {
+        profileColdStartDone.add(s.sid);
+        updates.set(s.sid, u);
+      }
+      // 失败不入 Set：5 分钟防抖到期后，下次冷启动路径会再次尝试
+    }),
+  );
+
+  if (updates.size > 0) {
+    const state = await platform.getSessionState();
+    state.sessions = state.sessions.map((item) => {
+      const u = updates.get(item.sid);
+      return u ? { ...item, ...u } : item;
+    });
+    await platform.setSessionState(state);
+  }
+
+  return sessions.map((s) => {
+    const u = updates.get(s.sid);
+    return u ? { ...s, ...u } : s;
+  });
+}
+
 // ==================== 账号列表 ====================
 
 export async function clientGetAccounts(platform: Platform): Promise<{
@@ -201,7 +304,8 @@ export async function clientGetAccounts(platform: Platform): Promise<{
   data: { accounts: unknown[]; hasAccounts: boolean };
 }> {
   const state = await platform.getSessionState();
-  const accounts = await Promise.all(state.sessions.map(async (s) => {
+  const sessions = await refreshLocalProfiles(platform, state.sessions);
+  const accounts = await Promise.all(sessions.map(async (s) => {
     // 读取本地 anchor-gifts-records.json 元数据中的 noRevenue 标记：
     // 首次全量收益探测为空后被置位，用于"无直播间/无收益账号"隐藏主播页且不再重复探测。
     let noRevenue = false;
@@ -254,10 +358,12 @@ export async function clientGetStatus(platform: Platform): Promise<{
   data: { loggedIn: boolean; reason?: string; expired?: boolean; sid?: string; uname?: string; mid?: number; face?: string };
 }> {
   const state = await platform.getSessionState();
-  const session = state.sessions.find((s) => s.sid === state.currentSid);
-  if (!session) {
+  const found = state.sessions.find((s) => s.sid === state.currentSid);
+  if (!found) {
     return { code: 0, message: "no active site session", data: { loggedIn: false, reason: "no session" } };
   }
+  // 冷启动（进程内首次请求）刷新一次昵称/头像（本地优先：仅到时机才发请求，失败静默沿用旧值）
+  const [session] = await refreshLocalProfiles(platform, [found]);
   // 本地优先：存在会话即视为已登录（凭证有效性由数据拉取时校验）
   return {
     code: 0,
@@ -280,6 +386,13 @@ export async function clientSwitch(platform: Platform, sid: string): Promise<{ c
     return { code: 1, message: "会话不存在" };
   }
   await platform.setSessionState({ ...state, currentSid: sid });
+  // 切换账号时强制刷新目标账号的昵称/头像（失败静默沿用旧值）。
+  // 必须放在 setSessionState 之后：本函数内部会重读 state 再写回，
+  // 若放在之前，这里持有的旧 state 快照会把刷新结果覆盖掉。
+  const target = (await platform.getSessionState()).sessions.find((s) => s.sid === sid);
+  if (target) {
+    await refreshLocalProfiles(platform, [target], { force: true }).catch(() => {});
+  }
   return { code: 0 };
 }
 

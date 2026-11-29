@@ -1,7 +1,8 @@
 import { randomUUID } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
-import { saveAccountInfo, upsertUserInList } from "@/lib/user-data";
+import { loadAccountInfo, saveAccountInfo, upsertUserInList } from "@/lib/user-data";
+import { fetchBilibiliJson } from "@/lib/bilibili/client";
 
 const STATE_DIR = path.join(process.cwd(), ".data");
 const STATE_FILE = path.join(STATE_DIR, "web-login-state.json");
@@ -251,4 +252,90 @@ export async function updateSessionCredentials(
     await fs.writeFile(STATE_FILE, JSON.stringify(state, null, 2), "utf8");
     return session;
   });
+}
+
+// ==================== 昵称/头像刷新 ====================
+
+/** nav 失败后的最短重试间隔，避免每次请求失败都反复打 B站 接口 */
+const PROFILE_REFRESH_RETRY_MS = 5 * 60 * 1000;
+
+/** sid → 最近一次 nav 失败时间（内存态，仅用于失败防抖） */
+const profileRefreshFailAt = new Map<string, number>();
+/** sid → 进行中的刷新 Promise（并发触发时共用同一次请求） */
+const profileRefreshInflight = new Map<string, Promise<AuthSession>>();
+
+type NavProfileResponse = {
+  code: number;
+  data?: { isLogin?: boolean; uname?: string; mid?: number; face?: string };
+};
+
+/**
+ * 调用即向 B站 nav 拉取最新昵称/头像并写回 session（及 account-info.json / users-list.json）。
+ *
+ * 背景：昵称/头像只在扫码登录时取一次，之后用户在 B站 改名/换头像，帮助页会一直显示旧值。
+ * 触发时机由调用方决定，只在两处调用：切换账号时、客户端冷启动（页面首次加载）时；
+ * 常规轮询/手动刷新不调用本函数，不发任何请求。
+ * - nav 失败 5 分钟内不重试（失败防抖）；
+ * - 只更新 uname/face：不改 currentSid、不动 updatedAt（账号列表按其排序）、不覆盖凭证。
+ * Tauri 端走 client-auth.ts 的同名逻辑，此函数仅供 Web 路由使用。
+ */
+export function refreshSessionProfile(session: AuthSession): Promise<AuthSession> {
+  const inflight = profileRefreshInflight.get(session.sid);
+  if (inflight) return inflight;
+  const task = doRefreshSessionProfile(session).finally(() => {
+    profileRefreshInflight.delete(session.sid);
+  });
+  profileRefreshInflight.set(session.sid, task);
+  return task;
+}
+
+async function doRefreshSessionProfile(session: AuthSession): Promise<AuthSession> {
+  const now = Date.now();
+  const lastFail = profileRefreshFailAt.get(session.sid) ?? 0;
+  if (now - lastFail < PROFILE_REFRESH_RETRY_MS) return session;
+
+  const cookie = session.biliCookies?.length
+    ? session.biliCookies.filter(Boolean).join("; ")
+    : session.biliSessdata
+      ? `SESSDATA=${session.biliSessdata}`
+      : "";
+  if (!cookie) return session;
+
+  let nav: NavProfileResponse;
+  try {
+    nav = await fetchBilibiliJson<NavProfileResponse>({
+      url: "https://api.bilibili.com/x/web-interface/nav",
+      cookie,
+    });
+  } catch {
+    profileRefreshFailAt.set(session.sid, now);
+    return session;
+  }
+  // mid 不匹配说明 cookie 对应了别的账号，跳过写入
+  if (nav.code !== 0 || !nav.data?.isLogin || (nav.data.mid && nav.data.mid !== session.mid)) {
+    profileRefreshFailAt.set(session.sid, now);
+    return session;
+  }
+  profileRefreshFailAt.delete(session.sid);
+
+  const uname = nav.data.uname || session.uname;
+  const face = nav.data.face || session.face;
+
+  const updated = await withWriteLock(async () => {
+    const state = await readState();
+    const item = state.sessions.find((s) => s.sid === session.sid);
+    if (!item) return null;
+    item.uname = uname;
+    item.face = face;
+    await ensureStateFile();
+    await fs.writeFile(STATE_FILE, JSON.stringify(state, null, 2), "utf8");
+    return { ...item } satisfies AuthSession;
+  });
+  if (!updated) return { ...session, uname, face };
+
+  // account-info.json 是整文件覆盖，先读回 noRevenue 再写，避免丢失标记
+  const prevInfo = await loadAccountInfo(updated.mid, updated.uname);
+  await saveAccountInfo(updated.mid, updated.uname, updated.face ?? prevInfo?.face ?? "", prevInfo?.noRevenue);
+  upsertUserInList(updated.mid, updated.uname).catch(() => {});
+  return updated;
 }

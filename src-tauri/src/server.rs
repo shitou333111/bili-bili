@@ -252,7 +252,7 @@ async fn proxy_request(base: &str, uri: Uri) -> Response {
     }
 }
 
-/// dev 反向代理 HMR WebSocket（Next Turbopack 路径为 `/_next/ln`）：
+/// dev 反向代理 HMR WebSocket（Next 16 路径为 `/_next/hmr`，旧版为 `/_next/webpack-hmr`）：
 /// 让展示页在 dev 下获得热更新；否则 HMR 客户端连不上会在重试 25 次后整页 reload。
 async fn handle_hmr_ws(
     ws: WebSocketUpgrade,
@@ -494,8 +494,11 @@ pub async fn start_display_server(
     let router = Router::new()
         .route("/ws", get(ws_handler))
         .route("/api/video", get(api_video))
-        // Next 16 (Turbopack/webpack) 的 HMR WebSocket 路径为 /_next/webpack-hmr，
-        // 老版本 /_next/ln 一并代理，缺失时静默重试而非 404 整页 reload。
+        // Next 16 的 HMR WebSocket 路径是 /_next/hmr（客户端见 page-bootstrap / app/web-socket.js），
+        // 旧版本路径 /_next/webpack-hmr、/_next/ln 一并保留兼容。
+        // 不注册新路径时，升级请求会落到 static_fallback 被当普通 GET 转发给 dev server，
+        // 表现为控制台持续刷 "GET /_next/hmr?id=... 404"，画布/浏览器源无法热更新。
+        .route("/_next/hmr", get(handle_hmr_ws))
         .route("/_next/webpack-hmr", get(handle_hmr_ws))
         .route("/_next/ln", get(handle_hmr_ws))
         .fallback(static_fallback)

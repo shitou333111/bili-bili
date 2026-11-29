@@ -5,7 +5,8 @@
  * 由服务器统一慢速持续扫描，结果供所有客户端读取，客户端只负责"抢"。
  *
  * 设计要点：
- * - 天选扫描使用匿名接口 getLotteryInfoWeb（实测无需登录、Wbi 签名即可），避免登录凭证高频消耗；
+ * - 天选扫描使用非 Web 版 getLotteryInfo + 扫描账号 Cookie：匿名请求拿不到天选数据
+ *   （实测 Web 版 anchor 恒为 null、非 Web 版直接 -352），必须带登录凭证；
  * - 红包扫描需要登录（RedPocketActiveList 匿名返回 -101），因此使用 admin 配置的专用扫描账号；
  * - 请求严格串行 + 固定间隔 + 命中风控(-352/-412)指数退避，频率慢但持续；
  * - 结果按"单份礼物价值"阈值过滤（默认 50 电池）；
@@ -40,6 +41,8 @@ const MAX_HISTORY_ROOMS = 2000;
 const HISTORY_HALF_LIFE_MS = 2 * 24 * 60 * 60 * 1000;
 /** 结果最多保留条数 */
 const MAX_RESULTS = 400;
+/** 天选接口连续进入几次冷却后放弃本轮（冷却 15/30/60/120/240 秒指数递增，累计试探约 4 分钟，覆盖 B站 约 5 分钟的封锁窗口） */
+const LOTTERY_MAX_COOLDOWN_STREAK = 5;
 /** 开奖后结果在快照中继续保留的秒数（供客户端暂留展示开奖结果） */
 const RESULT_LINGER_SEC = 8;
 /** 限流事件最多保留条数 */
@@ -577,14 +580,34 @@ type LotteryAnchor = {
 
 async function fetchLotteryAnchor(roomId: number): Promise<LotteryAnchor | null> {
   const e = engine();
+  // 匿名请求拿不到天选数据（实测：Web 版 anchor 恒为 null、非 Web 版直接 -352），
+  // 必须带扫描账号 Cookie；未配置账号时直接跳过，不发无效请求
+  if (!e.config.account) return null;
   const ok = await pace("lottery", e.config.requestIntervalMs);
   if (!ok) return null;
-  const signed = await signWbi({ roomid: String(roomId), web_location: "444.8", platform: "web" });
-  const url = `https://api.live.bilibili.com/xlive/lottery-interface/v1/lottery/getLotteryInfoWeb?${new URLSearchParams(signed).toString()}`;
-  const res = await biliGet<{ anchor?: LotteryAnchor | null }>(url, await anonCookie());
+  // 非 Web 版 getLotteryInfo：无需 Wbi 签名 / web_location / platform，
+  // 实测账号 + 500ms 间隔 200 连发无风控，data.anchor 字段与 LotteryAnchor 一致；
+  // Web 版 getLotteryInfoWeb 已被按接口维度风控（且匿名时静默返回 null anchor）
+  const url = `https://api.live.bilibili.com/xlive/lottery-interface/v1/lottery/getLotteryInfo?roomid=${roomId}`;
+  const res = await biliGet<{ anchor?: LotteryAnchor | null }>(url, (await scanAccountCookie()) ?? undefined);
   if (!res) return null;
   if (res.code === -352 || res.code === -412) {
     recordRateLimit("lottery", res.code, res.message || res.msg || "触发风控");
+    return null;
+  }
+  if (res.code === -101 || res.code === -111) {
+    // 扫描账号失效：与红包共用同一账号，置失效标记由红包扫描统一提示
+    const account = e.config.account;
+    if (account && e.state.accountStatus?.valid !== false) {
+      e.state.accountStatus = {
+        valid: false,
+        mid: account.uid,
+        uname: account.uname,
+        checkedAt: Date.now(),
+        message: "扫描账号登录已失效，请到管理后台重新配置 Cookie",
+      };
+      addLog("天选扫描账号登录已失效（-101），请到管理后台重新配置", "error");
+    }
     return null;
   }
   if (res.code !== 0) {
@@ -1203,23 +1226,31 @@ async function runRound(): Promise<void> {
         addLog("扫描已被管理后台终止", "warn");
         break;
       }
-      // 天选接口处于风控冷却或连续命中多次时，提前结束本轮，避免持续试探加深风控
-      if (Date.now() < e.lotteryRate.blockedUntil || e.lotteryRate.streak >= 4) {
-        addLog("天选接口处于限流冷却，提前结束本轮等待冷却", "warn");
-        break;
+      // 天选接口处于风控冷却：等待冷却结束后继续扫描本房间（原先遇到一次 -352 就整轮放弃，
+      // 导致后半段房间全部漏扫、天选结果极少）。连续多次冷却说明账号仍被封锁，才结束本轮。
+      if (Date.now() < e.lotteryRate.blockedUntil) {
+        if (e.lotteryRate.streak >= LOTTERY_MAX_COOLDOWN_STREAK) {
+          addLog(`天选接口连续 ${e.lotteryRate.streak} 次限流仍被封锁，提前结束本轮`, "warn");
+          break;
+        }
+        const wait = e.lotteryRate.blockedUntil - Date.now();
+        addLog(`天选接口限流冷却，等待 ${Math.round(wait / 1000)} 秒后继续扫描`, "warn");
+        await sleep(wait + 500);
       }
       const room = rooms[i];
       e.state.progress = { done: i, total: rooms.length, currentRoom: room.roomid };
       let added = 0;
-      // 天选（匿名）
-      try {
-        const lot = await scanRoomLottery(room);
-        if (lot) {
-          results.push(lot);
-          added += 1;
+      // 天选（扫描账号 + 非 Web 接口；匿名拿不到数据，未配置账号时跳过）
+      if (e.config.account) {
+        try {
+          const lot = await scanRoomLottery(room);
+          if (lot) {
+            results.push(lot);
+            added += 1;
+          }
+        } catch {
+          failed += 1;
         }
-      } catch {
-        failed += 1;
       }
       // 红包（专用账号）
       if (e.config.account) {

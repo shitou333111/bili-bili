@@ -1907,10 +1907,15 @@ export default function HomePage() {
   /** 快速加载本地缓存（不发 B站），用于本地优先的即时显示。返回是否存在活动会话 */
   async function loadCachedQuick() {
     try {
+      // 冷启动（完整页面加载只跑一次本函数）：附带 _profile_refresh=1 让服务端
+      // 强制刷新一次昵称/头像；后续 fetchData 轮询不带该参数，不发任何请求。
+      const accountsPath = await accountsApiPath();
+      const accountsRefreshUrl =
+        accountsPath + (accountsPath.includes("?") ? "&" : "?") + "_profile_refresh=1";
       const [accountsRes, snapshotRes, statusRes] = await Promise.all([
-        dataFetch(await accountsApiPath(), { cache: "no-store" }),
+        dataFetch(accountsRefreshUrl, { cache: "no-store" }),
         dataFetch("/api/revenue/pay-record?fast=1", { cache: "no-store" }),
-        dataFetch("/api/auth/status", { cache: "no-store" }),
+        dataFetch("/api/auth/status?_profile_refresh=1", { cache: "no-store" }),
       ]);
       const accountsData = await accountsRes.json();
       const snapshotData = await snapshotRes.json();

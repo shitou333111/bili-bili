@@ -5,9 +5,29 @@ import type { SynthGiftRecord } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), ".data", "synth");
 const FILE_RE = /^synth-(\d{4})-(\d{2})\.jsonl$/;
+const NOTICE_FILE_RE = /^notices-(\d{4})-(\d{2})-(\d{2})\.jsonl$/;
+/** 飘屏缓冲保留时长：回放只看最近 24 小时 */
+const NOTICE_TTL_MS = 24 * 3600_000;
 
 function monthOf(date: string): string {
   return date.slice(0, 7);
+}
+
+/** 24h 全站飘屏缓冲条目（原文，供 admin 保存配置后回放补算漏掉的合成礼物） */
+export type SynthNoticeEntry = {
+  ts: number;
+  cmd: string;
+  roomId: number;
+  text: string;
+  giftId: number;
+  giftIds: number[];
+  link: string;
+  raw: string;
+};
+
+/** 记录去重键：同一条广播（时间|房间|文案|数量）只落一条 */
+function dedupKey(rec: SynthGiftRecord): string {
+  return `${rec.ts}|${rec.roomId}|${rec.text}|${rec.count}`;
 }
 
 /**
@@ -20,6 +40,10 @@ class SynthStore {
   private loading: Promise<void> | null = null;
   private writeChain: Promise<void> = Promise.resolve();
   private latestSender = new Map<number, { name: string; face?: string }>();
+  /** 去重键集合：同一条广播只落一条（实时采集与回放共用） */
+  private dedupKeys = new Set<string>();
+  /** 飘屏缓冲上次清理的日期（每天最多清一次） */
+  private noticeCleanDate = "";
   /** 长轮询版本号：每写入一条记录 +1 */
   private generation = 0;
   private waiters = new Set<{ finish: (changed: boolean) => void }>();
@@ -61,6 +85,7 @@ class SynthStore {
     }
     all.sort((a, b) => a.ts - b.ts);
     this.records = all;
+    this.dedupKeys = new Set(all.map(dedupKey));
     this.latestSender.clear();
     for (const rec of all) {
       if (rec.senderUid && rec.sender) {
@@ -69,6 +94,67 @@ class SynthStore {
     }
     this.generation = all.length;
     this.loaded = true;
+    await this.cleanupNotices(shanghaiDate(Date.now()));
+  }
+
+  /** 只删「昨天以前」的飘屏缓冲日文件（今天/昨天的保留，配合 24h 回放窗口） */
+  private async cleanupNotices(today: string): Promise<void> {
+    const keep = new Set([today, shanghaiDate(Date.now() - NOTICE_TTL_MS)]);
+    let files: string[] = [];
+    try {
+      files = (await fs.readdir(DATA_DIR)).filter((f) => NOTICE_FILE_RE.test(f));
+    } catch {
+      return;
+    }
+    for (const file of files) {
+      const date = file.slice("notices-".length, -".jsonl".length);
+      if (keep.has(date)) continue;
+      await fs.rm(path.join(DATA_DIR, file), { force: true }).catch(() => undefined);
+    }
+  }
+
+  /** 追加一条飘屏原文到当日缓冲（fire-and-forget，不阻塞消息处理） */
+  async persistNotice(entry: SynthNoticeEntry): Promise<void> {
+    await this.ensureLoaded();
+    const date = shanghaiDate(entry.ts);
+    if (this.noticeCleanDate !== date) {
+      this.noticeCleanDate = date;
+      void this.cleanupNotices(date);
+    }
+    const file = path.join(DATA_DIR, `notices-${date}.jsonl`);
+    const line = JSON.stringify(entry) + "\n";
+    this.writeChain = this.writeChain
+      .then(() => fs.appendFile(file, line, "utf8"))
+      .catch((err) => console.error("[synth] 写入飘屏缓冲失败", err));
+  }
+
+  /** 最近 24h 的飘屏缓冲（按时间升序），用于 admin 保存配置后回放补算 */
+  async readRecentNotices(): Promise<SynthNoticeEntry[]> {
+    await this.ensureLoaded();
+    const now = Date.now();
+    const cutoff = now - NOTICE_TTL_MS;
+    const dates = [...new Set([shanghaiDate(now), shanghaiDate(cutoff)])];
+    const out: SynthNoticeEntry[] = [];
+    for (const date of dates) {
+      let raw = "";
+      try {
+        raw = await fs.readFile(path.join(DATA_DIR, `notices-${date}.jsonl`), "utf8");
+      } catch {
+        continue;
+      }
+      for (const line of raw.split("\n")) {
+        const text = line.trim();
+        if (!text) continue;
+        try {
+          const entry = JSON.parse(text) as SynthNoticeEntry;
+          if (entry && Number.isFinite(entry.ts) && entry.ts >= cutoff) out.push(entry);
+        } catch {
+          /* 跳过损坏行 */
+        }
+      }
+    }
+    out.sort((a, b) => a.ts - b.ts);
+    return out;
   }
 
   private decorate(rec: SynthGiftRecord): SynthGiftRecord {
@@ -80,6 +166,10 @@ class SynthStore {
 
   async add(record: SynthGiftRecord): Promise<boolean> {
     await this.ensureLoaded();
+    // check + insert 之间没有 await，单线程下原子；实时采集与回放共用同一键去重
+    const key = dedupKey(record);
+    if (this.dedupKeys.has(key)) return false;
+    this.dedupKeys.add(key);
     this.records.push(record);
     if (record.senderUid && record.sender) {
       this.latestSender.set(record.senderUid, { name: record.sender, face: record.senderFace });
@@ -138,6 +228,19 @@ class SynthStore {
   }
 }
 
-export const synthStore = new SynthStore();
+/**
+ * 必须挂到 globalThis：生产构建（Turbopack）会把 instrumentation 里的飘屏监听
+ * 与 API 路由拆成不同 bundle，模块级单例会出现两份。监听侧写入的记录只在它自己的
+ * 实例里，而 API 侧实例在首次请求时已加载过（当时为空）不会再读盘，表现为永远 0 条。
+ * 与 bao 通过 globalThis.__baoService 复用同一个 service 的做法一致。
+ *
+ * 热更新后缓存的实例可能是旧类创建的（缺少新增方法如 persistNotice）：
+ * 此时丢弃旧实例换新的，内存数据由 load() 从磁盘恢复（每条 add 都已落盘）。
+ */
+const G = globalThis as unknown as { __synthStore?: SynthStore };
+if (G.__synthStore && typeof (G.__synthStore as { persistNotice?: unknown }).persistNotice !== "function") {
+  delete G.__synthStore;
+}
+export const synthStore: SynthStore = (G.__synthStore ??= new SynthStore());
 
 export { shanghaiDate };

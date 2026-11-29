@@ -7,6 +7,7 @@ import {
   getSessionsByUserToken,
   getUserTokenCookieName,
   readState,
+  refreshSessionProfile,
   writeState,
 } from "@/lib/auth/session";
 import { loadAccountInfo, readAccountNoRevenue } from "@/lib/user-data";
@@ -63,7 +64,14 @@ export async function GET(request: NextRequest) {
   const uniqueSessions = Array.from(seen.values())
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
-  const accounts = await Promise.all(uniqueSessions.map(async (s) => {
+  // 冷启动（页面首次加载带 _profile_refresh=1）时刷新昵称/头像后再组装；
+  // 常规轮询不带该参数，不发任何请求
+  const wantProfileRefresh = url.searchParams.get("_profile_refresh") === "1";
+  const refreshed = wantProfileRefresh
+    ? await Promise.all(uniqueSessions.map((s) => refreshSessionProfile(s)))
+    : uniqueSessions;
+
+  const accounts = await Promise.all(refreshed.map(async (s) => {
     // 优先从 account-info.json 获取最新的 face（admin 模式下 session 中的 face 可能过时）
     let face = s.face ?? "";
     const accountInfo = await loadAccountInfo(s.mid, s.uname);

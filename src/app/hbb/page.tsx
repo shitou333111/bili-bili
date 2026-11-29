@@ -36,6 +36,14 @@ const MODES: Array<{
 const ROW_GRID =
   "grid grid-cols-[22px_150px_minmax(0,1fr)_44px] items-center gap-0.5 pl-0.5 pr-0.5 sm:grid-cols-[24px_150px_minmax(0,1fr)_48px] sm:gap-2 sm:pl-2 sm:pr-1 lg:grid-cols-[22px_142px_minmax(0,1fr)_44px] xl:grid-cols-[28px_166px_minmax(0,1fr)_58px]";
 
+/**
+ * 汇总行（全体主播 / 全部用户）专用列宽：仅窄屏（<640px）把昵称列从 150px 收窄到 110px，
+ * 让偏长的数据列整体左移 40px（约 3 个 13px 汉字）——窄屏昵称只有 4 个字、留白过多，
+ * 而数据列（收益-花费=盈亏 + 最大礼物）较长。sm 及以上与 ROW_GRID 完全一致，不影响其它情况。
+ */
+const SUMMARY_ROW_GRID =
+  "grid grid-cols-[22px_110px_minmax(0,1fr)_44px] items-center gap-0.5 pl-0.5 pr-0.5 sm:grid-cols-[24px_150px_minmax(0,1fr)_48px] sm:gap-2 sm:pl-2 sm:pr-1 lg:grid-cols-[22px_142px_minmax(0,1fr)_44px] xl:grid-cols-[28px_166px_minmax(0,1fr)_58px]";
+
 /** 榜单侧面：白 = 前 N 名，黑 = 倒数 N 名 */
 type BoardSide = "white" | "black" | "luxury";
 
@@ -613,14 +621,17 @@ export default function HeiBaiPage() {
 
                   {data && data.total > 0 && (
                     <div className="mt-3">
-                      <div className={`${ROW_GRID} mb-1 rounded-lg bg-[#f2edfa] py-[6px]`}>
+                      <div className={`${SUMMARY_ROW_GRID} mb-1 rounded-lg bg-[#f2edfa] py-[6px]`}>
                         <span className="flex h-5 w-5 items-center justify-center text-[12px] font-semibold text-[#5b3fa8]">
                           Σ
                         </span>
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#5b3fa8] text-[11px] font-semibold text-white">
-                            全
-                          </span>
+                          {/* 汇总行头像用软件 logo（昵称为「全体主播/全部用户」，不再用「全」字） */}
+                          <img
+                            src="/icon-512.png"
+                            alt=""
+                            className="h-6 w-6 shrink-0 rounded-full bg-white object-cover"
+                          />
                           <span className="min-w-0 truncate text-[13px] font-semibold text-[#3d2b70]">
                             {summaryLabel}
                             <span className="ml-1 hidden text-[11px] font-normal text-black/45 sm:inline">

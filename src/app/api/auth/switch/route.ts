@@ -4,6 +4,7 @@ import {
   getSessionBySid,
   getSessionCookieName,
   getUserTokenCookieName,
+  refreshSessionProfile,
   setCurrentSession,
 } from "@/lib/auth/session";
 import type { ApiResponse } from "@/lib/bilibili/types";
@@ -64,13 +65,15 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // 切换账号时强制刷新目标账号的昵称/头像（失败静默沿用旧值），再切过去
+  const fresh = await refreshSessionProfile(session).catch(() => session);
   await setCurrentSession(sid);
 
   const response = NextResponse.json<ApiResponse<{ success: boolean; sid: string; uname: string }>>(
     {
       code: 0,
       message: "switched",
-      data: { success: true, sid: session.sid, uname: session.uname },
+      data: { success: true, sid: fresh.sid, uname: fresh.uname },
     },
     { status: 200 },
   );

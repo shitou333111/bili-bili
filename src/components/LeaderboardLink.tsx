@@ -1,9 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import LeaderboardViewer, { type LeaderboardBoardMode } from "@/components/LeaderboardViewer";
+import { isTauri } from "@/lib/server-api";
 
 export type LeaderboardUploadResult = { ok: boolean; at?: number };
+
+/** 网页端不上传本地数据（数据由服务器自动上报）：按钮置灰，提示固定为该文案 */
+const WEB_UPLOAD_HINT = "网页端自动上传";
+
+/** 订阅函数恒定不变（环境在一次会话内不会切换） */
+const subscribeNoop = () => () => {};
+
+/** 是否网页端：SSR 快照按网页端渲染，Web 端首帧即为灰色，客户端水合后再切回可点 */
+const isWebClient = (): boolean => (typeof window === "undefined" ? true : !isTauri());
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -23,8 +33,10 @@ function hhmm(ts: number): string {
  * - 提供 upload 时，右侧显示「上传」按钮与最近一次上传时间（HH:MM）；
  * - 点击进入榜单时先自动上传一次，期间全屏提示「正在上传自己的数据···」，
  *   上传完成后再挂载榜单页面，确保看到的是自己最新的排名数据；
- * - 不提供 upload（如主播页在手机/Web 端）时按钮置灰并显示 uploadDisabledHint，
- *   且进入榜单不触发上传。
+ * - 不提供 upload（如主播页在手机端）时按钮置灰并显示 uploadDisabledHint，
+ *   且进入榜单不触发上传；
+ * - 网页端（非 Tauri 客户端）数据由服务器自动上报，不提供本地上传：
+ *   上传按钮一律置灰不可点，提示固定为「网页端自动上传」。
  */
 export default function LeaderboardLink({
   mode,
@@ -45,6 +57,9 @@ export default function LeaderboardLink({
   const [phase, setPhase] = useState<"idle" | "uploading" | "viewer">("idle");
   const [busy, setBusy] = useState(false);
   const [lastAt, setLastAt] = useState<number | null>(null);
+  // 网页端不上传本地数据（服务器自动上报），上传入口整体置灰
+  const webMode = useSyncExternalStore(subscribeNoop, isWebClient, () => true);
+  const uploadReady = webMode ? undefined : upload;
   const storageKey = `bili_live_lb_upload:${uploadKey ?? mode}`;
 
   useEffect(() => {
@@ -70,10 +85,10 @@ export default function LeaderboardLink({
   };
 
   const runUpload = async (): Promise<boolean> => {
-    if (!upload || busy) return false;
+    if (!uploadReady || busy) return false;
     setBusy(true);
     try {
-      const r = await upload();
+      const r = await uploadReady();
       if (r?.ok && r.at) {
         rememberTime(r.at);
         return true;
@@ -87,7 +102,7 @@ export default function LeaderboardLink({
   };
 
   const openViewer = async () => {
-    if (!upload) {
+    if (!uploadReady) {
       setPhase("viewer");
       return;
     }
@@ -96,14 +111,16 @@ export default function LeaderboardLink({
     setPhase("viewer");
   };
 
-  const disabled = !upload || busy;
-  const hint = uploadDisabledHint
-    ? uploadDisabledHint
-    : busy
-      ? "正在上传…"
-      : lastAt
-        ? `上传于 ${hhmm(lastAt)}`
-        : "未上传";
+  const disabled = !uploadReady || busy;
+  const hint = webMode
+    ? WEB_UPLOAD_HINT
+    : uploadDisabledHint
+      ? uploadDisabledHint
+      : busy
+        ? "正在上传…"
+        : lastAt
+          ? `上传于 ${hhmm(lastAt)}`
+          : "未上传";
 
   return (
     <>
@@ -126,7 +143,7 @@ export default function LeaderboardLink({
               type="button"
               onClick={() => void runUpload()}
               disabled={disabled}
-              title={uploadDisabledHint || undefined}
+              title={hint}
               className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition ${
                 disabled
                   ? "cursor-not-allowed bg-gray-200 text-gray-400"
@@ -137,7 +154,7 @@ export default function LeaderboardLink({
             </button>
             <span
               className={`whitespace-nowrap text-[11px] ${
-                uploadDisabledHint ? "text-black/30" : busy ? "text-[#5b3fa8]" : "text-black/40"
+                webMode || uploadDisabledHint ? "text-black/30" : busy ? "text-[#5b3fa8]" : "text-black/40"
               }`}
             >
               {hint}

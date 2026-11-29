@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getActiveSessionFromCookie, getSessionCookieName } from "@/lib/auth/session";
+import { getActiveSessionFromCookie, getSessionCookieName, refreshSessionProfile } from "@/lib/auth/session";
 import { ensureValidCredential } from "@/lib/bilibili/cookie-refresh";
 import { isOffline } from "@/lib/offline";
 import type { ApiResponse } from "@/lib/bilibili/types";
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const cookieHeader = request.headers.get("cookie") ?? "";
-  let sidMatch = cookieHeader.match(new RegExp(`${getSessionCookieName()}=([^;]+)`));
+  const sidMatch = cookieHeader.match(new RegExp(`${getSessionCookieName()}=([^;]+)`));
   let sid = sidMatch?.[1] ?? null;
   // fallback: query 参数 _sid（Tauri WebView 可能不发送 cookie）
   if (!sid) {
@@ -69,12 +69,15 @@ export async function GET(request: Request) {
     );
   }
 
-  // 凭证有效
+  // 冷启动（页面首次加载带 _profile_refresh=1）时强制刷新一次昵称/头像；
+  // 常规轮询不带该参数，不发任何请求
+  const wantProfileRefresh = url.searchParams.get("_profile_refresh") === "1";
+  const fresh = wantProfileRefresh ? await refreshSessionProfile(session) : session;
   return NextResponse.json<ApiResponse<{ loggedIn: true; sid: string; uname: string; mid: number; face?: string }>>(
     {
       code: 0,
       message: "active",
-      data: { loggedIn: true, sid: session.sid, uname: session.uname, mid: session.mid, face: session.face },
+      data: { loggedIn: true, sid: fresh.sid, uname: fresh.uname, mid: fresh.mid, face: fresh.face },
     },
     { status: 200 },
   );
