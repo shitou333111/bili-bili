@@ -1452,7 +1452,7 @@ export default function HomePage() {
         console.info("[点歌听]网易云插播已就绪（CDP 调试端口可用）");
       } else {
         console.warn(
-          "[点歌听]网易云插播未就绪：请用桌面「网易云音乐（点歌听）」快捷方式启动客户端（带 --remote-debugging-port=9229）",
+          "[点歌听]网易云插播未就绪：需以 --remote-debugging-port=19229 启动客户端（端口需避开 Windows 排除区间，9229 已被系统占用），插播会自动降级为 orpheus 协议",
         );
       }
     })();

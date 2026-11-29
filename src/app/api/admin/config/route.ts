@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
 import { readAdminConfig, writeAdminConfig, normalizeBlindBoxItem, normalizeOfficialEntryStyle, normalizeSpecialGiftItem, type AdminConfig, type SpecialGiftItem } from "@/lib/admin-config";
 import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
+import { invalidateSynthTargets } from "@/lib/synth/targets";
 
 export const dynamic = "force-dynamic";
 
@@ -157,6 +158,8 @@ export async function POST(request: Request) {
   };
 
   await writeAdminConfig(config);
+  // 勾选/取消勾选合成活动后，立即让飘屏监听按新的最大礼物重新匹配（无需重连）
+  invalidateSynthTargets();
 
   return NextResponse.json({ code: 0, message: "配置已保存" });
 }

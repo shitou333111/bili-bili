@@ -29,6 +29,7 @@
     "@tsparticles/ribbons": "^4.4.0",
     "@types/qrcode": "^1.5.6",
     "bili-live-listener": "^1.0.6",
+    "bilibili-live-ws": "^6.3.1",
     "buffer": "^6.0.3",
     "d3-array": "^3.2.4",
     "d3-delaunay": "^6.0.4",

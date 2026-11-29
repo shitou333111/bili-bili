@@ -19,6 +19,8 @@ const internalHost = process.env.TAURI_DEV_HOST || "localhost";
 const nextConfig: NextConfig = {
   // Tauri 构建时使用静态导出，Web 部署时使用 standalone
   output: isTauri ? "export" : "standalone",
+  // 飘屏监听直接用 Node 侧的 WebSocket 实现，避免被 Turbopack 打进 bundle
+  serverExternalPackages: ["bilibili-live-ws"],
   // Tauri 构建时排除 .ts 扩展名（API routes 都是 route.ts），避免与静态导出冲突
   pageExtensions: isTauri ? ["tsx", "jsx", "js"] : undefined,
   // Turbopack 根目录（消除多 lockfile 警告）

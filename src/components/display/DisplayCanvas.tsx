@@ -379,7 +379,7 @@ function PetLayer() {
     let timer = 0;
     const loop = () => {
       if (!alive) return;
-      setSrc(`http://127.0.0.1:9321/frame?t=${Date.now()}`);
+      setSrc(`http://127.0.0.1:19321/frame?t=${Date.now()}`);
       timer = window.setTimeout(loop, okRef.current ? 120 : 1500);
     };
     loop();

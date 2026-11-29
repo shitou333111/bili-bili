@@ -11,12 +11,43 @@
  *   2. 创建 .env.local 文件：NEXT_PUBLIC_SERVER_URL=http://...
  */
 import { execSync } from "child_process";
-import { existsSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
+
+// /bao 是纯服务端页面（force-dynamic + 构建期读磁盘配置），只给浏览器公开访问；
+// Tauri 静态导出（output: "export"）没有服务器，也没有它的入口（API routes 未打包），
+// 但 next build 仍会把 app 下所有页面都尝试预渲染 → force-dynamic 与 export 冲突直接中断打包。
+// 因此打包期间把整个路由目录临时挪出 app，构建结束后立刻挪回来。
+const BAO_ROUTE_DIR = path.join(root, "src", "app", "bao");
+const BAO_STASH_DIR = path.join(root, ".tauri-excluded", "bao");
+
+/** 构建期间把 /bao 挪走；返回是否执行了挪动（用于 finally 恢复） */
+function stashBaoRoute() {
+  if (!existsSync(BAO_ROUTE_DIR)) {
+    // 上次构建被中断（Ctrl+C / 断电）可能留下未恢复的目录，这里自愈
+    if (existsSync(BAO_STASH_DIR)) {
+      renameSync(BAO_STASH_DIR, BAO_ROUTE_DIR);
+      console.log("[build-tauri] 已恢复上次中断遗留的 src/app/bao");
+    }
+    return false;
+  }
+  mkdirSync(path.dirname(BAO_STASH_DIR), { recursive: true });
+  renameSync(BAO_ROUTE_DIR, BAO_STASH_DIR);
+  console.log("[build-tauri] 已临时移出 src/app/bao（客户端不含该页面，构建后自动恢复）");
+  return true;
+}
+
+/** 把 /bao 挪回 app（幂等） */
+function restoreBaoRoute() {
+  if (existsSync(BAO_STASH_DIR) && !existsSync(BAO_ROUTE_DIR)) {
+    renameSync(BAO_STASH_DIR, BAO_ROUTE_DIR);
+    console.log("[build-tauri] 已恢复 src/app/bao");
+  }
+}
 
 /** 从 .env.local 或 .env 中读取环境变量 */
 function readEnvFile(key) {
@@ -98,22 +129,29 @@ if (existsSync(devTypesDir)) {
 
 console.log("[build-tauri] 开始构建前端（output: export, 排除 API routes）...");
 
-execSync(
-  `cross-env TAURI_BUILD=1 NEXT_PUBLIC_SERVER_URL=${serverUrl} NEXT_PUBLIC_BUILD_DATE=${buildDate} NEXT_PUBLIC_IS_TAURI_PROD=1 NEXT_PUBLIC_BUILD_SEQ=${buildSeq} next build`,
-  {
-    stdio: "inherit",
-    cwd: root,
-    shell: process.platform === "win32" ? "cmd.exe" : "/bin/bash",
-    env: {
-      ...process.env,
-      TAURI_BUILD: "1",
-      NEXT_PUBLIC_SERVER_URL: serverUrl,
-      NEXT_PUBLIC_BUILD_DATE: buildDate,
-      NEXT_PUBLIC_IS_TAURI_PROD: "1",
-      NEXT_PUBLIC_BUILD_SEQ: String(buildSeq),
-      NEXT_TELEMETRY_DISABLED: "1",
+const baoStashed = stashBaoRoute();
+
+try {
+  execSync(
+    `cross-env TAURI_BUILD=1 NEXT_PUBLIC_SERVER_URL=${serverUrl} NEXT_PUBLIC_BUILD_DATE=${buildDate} NEXT_PUBLIC_IS_TAURI_PROD=1 NEXT_PUBLIC_BUILD_SEQ=${buildSeq} next build`,
+    {
+      stdio: "inherit",
+      cwd: root,
+      shell: process.platform === "win32" ? "cmd.exe" : "/bin/bash",
+      env: {
+        ...process.env,
+        TAURI_BUILD: "1",
+        NEXT_PUBLIC_SERVER_URL: serverUrl,
+        NEXT_PUBLIC_BUILD_DATE: buildDate,
+        NEXT_PUBLIC_IS_TAURI_PROD: "1",
+        NEXT_PUBLIC_BUILD_SEQ: String(buildSeq),
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
     },
-  },
-);
+  );
+} finally {
+  // 无论成功失败都把 /bao 放回去，避免源码目录长期处于被挪走的状态
+  if (baoStashed) restoreBaoRoute();
+}
 
 console.log("[build-tauri] 前端构建完成");

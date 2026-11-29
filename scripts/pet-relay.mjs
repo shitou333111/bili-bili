@@ -5,17 +5,18 @@
  * 背景：宠物是网易云 Electron 的独立窗口（subApp.html?route=pet-desktop，app:// 协议），
  * 且该窗口被设置了禁止画面捕获（窗口/游戏捕获都会得到黑屏）。
  * 本脚本通过 Electron 的调试端口（CDP）订阅宠物页面的帧，转成一个本地网页，
- * 直播姬里「添加素材 → 浏览器」填 http://127.0.0.1:9321/ 即可显示宠物，页面背景透明。
+ * 直播姬里「添加素材 → 浏览器」填 http://127.0.0.1:19321/ 即可显示宠物，页面背景透明。
  *
  * 用法：
- *   1. 用带调试端口的快捷方式启动网易云（本项目的 网易云音乐.lnk 已带 --remote-debugging-port=9229）
+ *   1. 用带调试端口的快捷方式启动网易云（本项目的 网易云音乐.lnk 已带 --remote-debugging-port=19229）
+ *      端口需避开 Windows 排除区间（当前 9148-9347 被占），否则 bind 会被系统拒绝
  *   2. node scripts/pet-relay.mjs            # 或 npm run pet-relay
- *   3. 直播姬 → 添加素材 → 浏览器 → URL 填 http://127.0.0.1:9321/
+ *   3. 直播姬 → 添加素材 → 浏览器 → URL 填 http://127.0.0.1:19321/
  *
  * 参数（可选）：
- *   --cdp=9229    网易云调试端口
- *   --http=9321   本地网页端口
- *   --width=800   截取帧的最大宽度
+ *   --cdp=19229     网易云调试端口
+ *   --http=19321    本地网页端口（同样要避开 Windows 排除区间，旧值 9321 已落在 9248-9347 禁区）
+ *   --width=800     截取帧的最大宽度
  */
 import http from "node:http";
 
@@ -25,8 +26,8 @@ const args = Object.fromEntries(
     return [k, v ?? "true"];
   }),
 );
-const CDP_PORT = Number(args.cdp || 9229);
-const HTTP_PORT = Number(args.http || 9321);
+const CDP_PORT = Number(args.cdp || 19229);
+const HTTP_PORT = Number(args.http || 19321);
 const MAX_WIDTH = Number(args.width || 800);
 
 /** 最新一帧（PNG base64）与尺寸 */

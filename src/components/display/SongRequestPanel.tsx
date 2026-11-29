@@ -217,7 +217,8 @@ export default function SongRequestPanel({
     setRestarting(true);
     const r = await restartNetease();
     if (!r.ok) {
-      setMusicNotice(`重启失败：${r.error || "未知错误"}`);
+      // 失败原因由后端给出（端口被排除区间占用等），直接展示，不再重复杀进程
+      setMusicNotice(r.unsupported ? String(r.error) : `重启失败：${r.error || "未知错误"}`);
       setRestarting(false);
       return;
     }
@@ -230,7 +231,7 @@ export default function SongRequestPanel({
     }
     setInsertSupport(next);
     if (!next.ready) {
-      setMusicNotice("已重启网易云，但调试端口仍未就绪（可能被安全软件拦截或端口被占用）");
+      setMusicNotice("已重启网易云，但调试端口仍未就绪（可点「重启网易云」重试，或检查端口是否被系统排除区间占用）");
     }
     setRestarting(false);
   };

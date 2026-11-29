@@ -321,7 +321,10 @@ function Get-SodaState {
 #   2) 能派发 addToPlayList，把歌插到「下一首播放」——不打断当前曲，
 #      播完继续主播原来的播放列表（orpheus 点播是 replace 语义，会劫持列表）。
 # 调试端口只能由启动参数开启，所以这里全部是「有就用、没有就退化」的可选增强。
-$script:CdpPorts = @(9229, 9222)
+# 端口必须避开 Windows 的端口排除区间（netsh int ipv4 show excludedportrange），
+# 否则 bind 会被系统以「访问权限禁止」拒绝——9229/9222 目前都在 9148-9347 的禁区里，
+# 网易云其实支持调试端口，只是端口开不起来。
+$script:CdpPorts = @(19229, 9229, 9222)
 try {
     $envCdpPort = [int]$env:BILI_MUSIC_CDP_PORT
     if ($envCdpPort -gt 0) { $script:CdpPorts = @($envCdpPort) }
@@ -552,10 +555,47 @@ function Test-PortOpen([int]$Port) {
     }
 }
 
+# 端口能否真正 bind：Windows 的端口排除区间（excludedportrange）会让 bind
+# 直接失败（WSAEACCES），此时网易云不是「不支持调试端口」，而是端口被系统占了禁区。
+function Test-PortBindable([int]$Port) {
+    $listener = $null
+    try {
+        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+        $listener.Start()
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($listener) { $listener.Stop() }
+    }
+}
+
+# 从候选端口里挑一个当前可用的：已在监听的优先，其次是能 bind 的；
+# 全被排除区间挡住时退回第一个（交由超时报错提示）。
+function Get-UsableCdpPort {
+    foreach ($p in $script:CdpPorts) {
+        if (Test-PortOpen ([int]$p)) { return [int]$p }
+    }
+    foreach ($p in $script:CdpPorts) {
+        if (Test-PortBindable ([int]$p)) { return [int]$p }
+    }
+    return [int]$script:CdpPorts[0]
+}
+
 function Invoke-NeteaseRestart {
-    $port = [int]$script:CdpPorts[0]
+    $port = Get-UsableCdpPort
     # 端口已经开着就不动它，避免白打断播放
     if (Test-PortOpen $port) { return [ordered]@{ ok = $true; already = $true; port = $port } }
+
+    # 端口落在系统排除区间里：换端口也开不起来，此时才提示降级，
+    # 而不是把「网易云版本不支持」当成结论。
+    if (-not (Test-PortBindable $port)) {
+        return [ordered]@{
+            ok          = $false
+            unsupported = $true
+            error       = "本机端口 $port 被 Windows 端口排除区间占用（netsh int ipv4 show excludedportrange 可查看），网易云无法开放调试端口；点歌会自动改用 orpheus 协议播放"
+        }
+    }
 
     $exe = Get-NeteaseExe
     if (-not $exe) { return [ordered]@{ ok = $false; error = '未找到网易云客户端（cloudmusic.exe）' } }
@@ -593,7 +633,7 @@ function Invoke-NeteaseRestart {
             return [ordered]@{ ok = $false; error = '网易云启动后立即退出（可能被安全软件拦截，或端口被占用）' }
         }
     }
-    return [ordered]@{ ok = $false; error = "网易云已启动，但 $port 端口未就绪" }
+    return [ordered]@{ ok = $false; unsupported = $true; error = "网易云已启动，但 $port 端口始终未开放；点歌将改用 orpheus 协议，无需再重启" }
 }
 
 # ==================== 播放 ====================

@@ -210,10 +210,12 @@ export async function probeInsertSupport(): Promise<InsertSupport> {
  * 带调试端口重启网易云（会中断当前播放）。
  * 端口已开时后端直接返回已就绪，不会白白重启。
  */
-export async function restartNetease(): Promise<{ ok: boolean; error?: string }> {
+export async function restartNetease(): Promise<{ ok: boolean; error?: string; unsupported?: boolean }> {
   try {
     const res = await invokeCmd<any>("music_restart", { platform: "netease" });
-    if (res?.ok === false) return { ok: false, error: String(res?.error || "重启失败") };
+    if (res?.ok === false) {
+      return { ok: false, error: String(res?.error || "重启失败"), unsupported: res?.unsupported === true };
+    }
     return { ok: true };
   } catch (e: any) {
     return { ok: false, error: e?.message || String(e) };

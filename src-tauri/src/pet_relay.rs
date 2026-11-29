@@ -3,7 +3,7 @@
 //! 宠物窗口是 Electron 透明窗口（WS_EX_NOREDIRECTIONBITMAP / TOOLWINDOW），
 //! 窗口捕获与游戏捕获都拿不到画面；这里通过网易云的调试端口订阅宠物页面
 //! （subApp.html?route=pet-desktop）的渲染帧，再由本地 HTTP 提供给画布/浏览器源：
-//!   GET http://127.0.0.1:9321/frame  → 最新一帧 PNG（未就绪时 503）
+//!   GET http://127.0.0.1:19321/frame  → 最新一帧 PNG（未就绪时 503）
 //!
 //! 由点歌机卡片的「网易云音乐宠物捕捉」开关按需启动；启动一次后常驻（幂等），
 //! 宠物窗口不存在时每 3 秒静默重试，不影响其它功能。
@@ -24,9 +24,11 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 
 /// 供画布拉帧的本地端口（与 scripts/pet-relay.mjs 默认一致）
-pub const PET_HTTP_PORT: u16 = 9321;
-/// 网易云调试端口（桌面快捷方式里带 --remote-debugging-port=9229）
-const CDP_PORTS: [u16; 2] = [9229, 9222];
+/// 注意要避开 Windows 端口排除区间：旧值 9321 落在 9248-9347 禁区里，bind 会被系统拒绝。
+pub const PET_HTTP_PORT: u16 = 19321;
+/// 网易云调试端口（桌面快捷方式里带 --remote-debugging-port=19229）
+/// 注意要避开 Windows 端口排除区间（当前 9148-9347 被系统占用），否则 bind 会被拒绝。
+const CDP_PORTS: [u16; 3] = [19229, 9229, 9222];
 
 type SharedFrame = Arc<Mutex<Vec<u8>>>;
 
@@ -49,7 +51,9 @@ pub async fn pet_relay_start(state: tauri::State<'_, PetRelay>) -> Result<u16, S
         Ok(l) => l,
         Err(e) => {
             state.started.store(false, Ordering::SeqCst);
-            return Err(format!("端口 {PET_HTTP_PORT} 被占用：{e}"));
+            return Err(format!(
+                "端口 {PET_HTTP_PORT} 无法监听（被占用，或落在 Windows 端口排除区间内，可用 netsh int ipv4 show excludedportrange protocol=tcp 查看）：{e}"
+            ));
         }
     };
     tokio::spawn(async move {
