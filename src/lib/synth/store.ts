@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { shanghaiDate } from "@/lib/bao/store";
+import { parseGiftCount } from "./targets";
 import type { SynthGiftRecord } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), ".data", "synth");
@@ -84,15 +85,28 @@ class SynthStore {
       }
     }
     all.sort((a, b) => a.ts - b.ts);
-    this.records = all;
-    this.dedupKeys = new Set(all.map(dedupKey));
-    this.latestSender.clear();
+    // 修复历史坏计数：昵称尾部数字与数量粘连（「月亮大王09121个」实为 0912+1个），
+    // 载入时按昵称之后的片段重算数量；无法解析的保留原值
     for (const rec of all) {
+      const fixed = parseGiftCount(rec.text, rec.anchor, rec.giftName);
+      if (fixed != null) rec.count = fixed;
+    }
+    // 计数修复后可能出现重复广播（坏计数与回放补算各存了一条），按去重键保留一条
+    this.records = [];
+    this.dedupKeys = new Set();
+    for (const rec of all) {
+      const key = dedupKey(rec);
+      if (this.dedupKeys.has(key)) continue;
+      this.dedupKeys.add(key);
+      this.records.push(rec);
+    }
+    this.latestSender.clear();
+    for (const rec of this.records) {
       if (rec.senderUid && rec.sender) {
         this.latestSender.set(rec.senderUid, { name: rec.sender, face: rec.senderFace });
       }
     }
-    this.generation = all.length;
+    this.generation = this.records.length;
     this.loaded = true;
     await this.cleanupNotices(shanghaiDate(Date.now()));
   }

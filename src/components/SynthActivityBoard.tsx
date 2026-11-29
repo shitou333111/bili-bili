@@ -739,6 +739,8 @@ export default function SynthActivityBoard() {
           onClose={() => setModal(null)}
           historyUrl={`/api/synth/history?activity=${encodeURIComponent(activityId)}`}
           unitLabel="礼物"
+          giftSrc={giftSrc}
+          giftName={giftName}
         />
       )}
     </>

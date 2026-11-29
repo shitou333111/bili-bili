@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { baoStore, shanghaiDate } from "./store";
-import { matchSynthTarget } from "@/lib/synth/targets";
+import { matchSynthTarget, parseGiftCount } from "@/lib/synth/targets";
 import { synthStore } from "@/lib/synth/store";
 import type { SynthGiftRecord, SynthTarget } from "@/lib/synth/types";
 import type { BaoCastleRecord, BaoListenerState, BaoSnapshot } from "./types";
@@ -520,9 +520,10 @@ class BaoService {
     if (!giftId) giftId = CASTLE_GIFT_ID;
     if (!link && roomId) link = `https://live.bilibili.com/${roomId}`;
 
-    // 一条广播可能包含多个城堡，例如「投喂3个浪漫城堡」
-    const countMatch = displayText.match(/(\d+)\s*个\s*浪漫城堡/);
-    const count = countMatch ? Math.max(1, Math.floor(Number(countMatch[1]))) : 1;
+    // 一条广播可能包含多个城堡，例如「投喂3个浪漫城堡」；
+    // 昵称可能以数字结尾且与数量无分隔符（「月亮大王0912」+「1个」=「09121个」），
+    // 需从昵称之后取数量，避免把昵称尾部数字算进城堡数
+    const count = parseGiftCount(displayText, anchor, "浪漫城堡") ?? 1;
 
     const anchorInfo = await this.resolveAnchor(roomId);
     const senderInfo = await this.resolveSenderUid(roomId, anchorInfo.uid, sender);
@@ -592,10 +593,10 @@ class BaoService {
       if (!roomId) roomId = parseLinkRoom(link);
       if (!link && roomId) link = `https://live.bilibili.com/${roomId}`;
 
-      // 一条广播可能包含多个，例如「投喂3个万象天衣」
-      const escaped = target.giftName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const countMatch = displayText.match(new RegExp(`(\\d+)\\s*个\\s*${escaped}`));
-      const count = countMatch ? Math.max(1, Math.floor(Number(countMatch[1]))) : 1;
+      // 一条广播可能包含多个，例如「投喂3个万象天衣」；
+      // 昵称可能以数字结尾且与数量无分隔符（「月亮大王0912」+「1个」=「09121个」），
+      // 需从昵称之后取数量，避免把昵称尾部数字算进礼物数
+      const count = parseGiftCount(displayText, anchor, target.giftName) ?? 1;
 
       // 回放不发网络请求（直接用文案里解析出的昵称），避免 24h 缓冲触发解析等待风暴
       let anchorInfo: { uid?: number; face?: string } = {};

@@ -913,6 +913,8 @@ export function HistoryModal({
   onClose,
   historyUrl = "/api/bao/history",
   unitLabel = "城堡",
+  giftSrc,
+  giftName,
 }: {
   target: ModalTarget;
   onClose: () => void;
@@ -920,6 +922,9 @@ export function HistoryModal({
   historyUrl?: string;
   /** 计数单位，默认“城堡” */
   unitLabel?: string;
+  /** 礼物图标/名称（默认浪漫城堡；合成活动页传入活动最大礼物，否则会被显示成城堡记录） */
+  giftSrc?: string;
+  giftName?: string;
 }) {
   const [data, setData] = useState<BaoHistoryResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1028,6 +1033,8 @@ export function HistoryModal({
                 rec={rec}
                 hideSender={isUser}
                 hideAnchor={!isUser}
+                giftSrc={giftSrc}
+                giftName={giftName}
               />
             ))
           )}

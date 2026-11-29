@@ -128,3 +128,28 @@ export async function matchSynthTarget(
   }
   return hit;
 }
+
+/**
+ * 从广播文案里解析礼物数量。
+ *
+ * 广播模板是「主播投喂{数量}个{礼物}」，昵称与数量之间没有分隔符，
+ * 而昵称可能以数字结尾（如「月亮大王0912」+「1个」写成「月亮大王09121个」），
+ * 直接全串匹配会把昵称尾部的数字算进数量（解析出 9121）。
+ * 因此优先从「主播昵称」之后的片段取数量；昵称不在文案里时退回全串匹配。
+ * 无法解析时返回 null，由调用方决定默认值或保留原值。
+ */
+export function parseGiftCount(text: string, anchor: string, giftName: string): number | null {
+  const esc = giftName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^(\\d+)\\s*个\\s*${esc}`);
+  if (anchor) {
+    const feed = text.indexOf("投喂");
+    const at = text.indexOf(anchor, feed >= 0 ? feed : 0);
+    if (at >= 0) {
+      const m = text.slice(at + anchor.length).match(re);
+      // 昵称之后没有「数量个礼物」：格式不符，交给调用方处理
+      return m ? Math.max(1, Math.floor(Number(m[1]))) : null;
+    }
+  }
+  const m = text.match(new RegExp(`(\\d+)\\s*个\\s*${esc}`));
+  return m ? Math.max(1, Math.floor(Number(m[1]))) : null;
+}
