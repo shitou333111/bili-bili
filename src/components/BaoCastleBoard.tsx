@@ -1345,9 +1345,6 @@ export default function BaoCastleBoard() {
           {status.text}
         </span>
         <span>{lastRecordText}</span>
-        <span className="text-black/35">
-          {health?.lastNoticeAt ? `最近飘屏 ${agoText(health.lastNoticeAt)}` : "最近飘屏 等待中"}
-        </span>
       </p>
 
       {/* 一张大卡片：时间段 / 图表 / 记录 */}
@@ -1673,7 +1670,7 @@ export default function BaoCastleBoard() {
               <path d="m6 9 6 6 6-6" />
             </svg>
           </summary>
-          <ul className="list-disc space-y-2 px-4 pb-5 pl-9 sm:px-6 sm:pl-11">
+          <ul className="list-disc space-y-2 px-4 pl-9 sm:px-6 sm:pl-11">
             <li>通过监听飘屏计算，数据可能不可靠。如果想获取准确的数据，可以点击下方链接使用[B瓜]软件，就能准确统计盲盒盈亏，然后能在
               <a
                 href="https://bili-bili.icu/hbb"
@@ -1689,6 +1686,10 @@ export default function BaoCastleBoard() {
             <li>不用刷新页面，数据会自动更新，大约有 1 分钟的延迟。</li>
             <li>如果识别到用户账号是公会号，会排除参与。</li>
           </ul>
+          {/* 工程状态信息：不作为列表项，折叠面板内末尾展示 */}
+          <p className="px-4 pb-5 pl-9 text-black/30 sm:px-6 sm:pl-11">
+            {health?.lastNoticeAt ? `最近飘屏 ${agoText(health.lastNoticeAt)}` : "最近飘屏 等待中"}
+          </p>
         </details>
 
         <SiteHomeButton />

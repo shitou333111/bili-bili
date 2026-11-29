@@ -360,9 +360,6 @@ export default function SynthActivityBoard() {
           {status.text}
         </span>
         <span>{stats?.lastTs ? `最近记录 ${agoText(stats.lastTs)}` : "暂无记录"}</span>
-        <span className="text-black/35">
-          {health?.lastNoticeAt ? `最近飘屏 ${agoText(health.lastNoticeAt)}` : "最近飘屏 等待中"}
-        </span>
       </p>
 
       <section className="mt-5 rounded-3xl border border-[#f1e3a6] bg-white/75 shadow-[0_12px_40px_-28px_rgba(180,140,0,0.45)]">
@@ -713,7 +710,7 @@ export default function SynthActivityBoard() {
               <path d="m6 9 6 6 6-6" />
             </svg>
           </summary>
-          <ul className="list-disc space-y-2 px-4 pb-5 pl-9 sm:px-6 sm:pl-11">
+          <ul className="list-disc space-y-2 px-4 pl-9 sm:px-6 sm:pl-11">
             <li>通过监听飘屏计算，数据可能不可靠，尤其是合成活动刚开始的几分钟会漏掉，因为有用户喜欢在活动最开始的几分钟抢送，那时候还没有配置礼物监听。如果想获取准确的数据，可以点击下方链接使用[B瓜]软件，就能准确统计合成活动盈亏，然后能在
               <a
                 href="https://bili-bili.icu/hbb"
@@ -727,8 +724,11 @@ export default function SynthActivityBoard() {
             <li>数据是通过公开飘屏获取的，不属于隐私信息，但如果粉丝/主播不想出现在榜上，可以微信联系 MRI_QA 删除。仅为娱乐...</li>
             <li>不用刷新页面，数据会自动更新，大约有 1 分钟的延迟。</li>
             <li>如果识别到用户账号是公会号，会排除参与。</li>
-
           </ul>
+          {/* 工程状态信息：不作为列表项，折叠面板内末尾展示 */}
+          <p className="px-4 pb-5 pl-9 text-black/30 sm:px-6 sm:pl-11">
+            {health?.lastNoticeAt ? `最近飘屏 ${agoText(health.lastNoticeAt)}` : "最近飘屏 等待中"}
+          </p>
         </details>
 
         <SiteHomeButton />
