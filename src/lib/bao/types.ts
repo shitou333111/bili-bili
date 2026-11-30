@@ -145,12 +145,16 @@ export type BaoListenerHealth = {
   anonymousSince: number | null;
   /** 风控退避截止时间（大于当前时间表示正在等待） */
   riskCooldownUntil: number | null;
+  /** 榜单起始日期（YYYY-MM-DD，含当天）；null=不限制 */
+  startDate: string | null;
 };
 
 export type BaoListenerAdminSnapshot = {
   config: BaoListenerAccountConfigView;
   health: BaoListenerHealth;
   monitor: BaoMonitorSnapshot;
+  /** 榜单起始日期（admin 可改） */
+  startDate: string | null;
 };
 
 export type BaoStats = {

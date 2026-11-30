@@ -365,6 +365,18 @@ type FaqItemData = { q: string; a: string };
 /** 主播活动素材条目 */
 type AnchorMaterialItemData = { name: string; url: string };
 
+/** 活动抽奖配置（与 /lib/activity-lottery.ts 保持一致） */
+type ActivityLotteryConfigData = {
+  title: string;
+  prize: string;
+  minRevenue: number;
+  status: "idle" | "open" | "closed";
+  startedAt: string | null;
+  closedAt: string | null;
+  participants: Array<{ uid: number; uname: string; time: string; revenue30d?: number }>;
+  winners: Array<{ uid: number; uname: string }>;
+};
+
 /** 读取本地保存的管理员会话 sid */
 function getStoredAdminSid(): string | null {
   try {
@@ -507,6 +519,16 @@ export default function AdminPage() {
   const [lotteryMode, setLotteryMode] = useState<"all" | "paused" | "anchor">("all");
   const [lotteryToggling, setLotteryToggling] = useState(false);
   const [lotteryGrantingMid, setLotteryGrantingMid] = useState<number | null>(null);
+  // ===== 活动抽奖（主播页「其他」tab，独立于上面的抽奖）=====
+  const [activityLottery, setActivityLottery] = useState<ActivityLotteryConfigData | null>(null);
+  const [activityTitleInput, setActivityTitleInput] = useState("");
+  const [activityPrizeInput, setActivityPrizeInput] = useState("");
+  const [activityMinRevenueInput, setActivityMinRevenueInput] = useState("0");
+  const [activityWinnerInput, setActivityWinnerInput] = useState("");
+  const [activitySaving, setActivitySaving] = useState(false);
+  const [activityStatusBusy, setActivityStatusBusy] = useState(false);
+  const [activityCopied, setActivityCopied] = useState(false);
+  const [activitySaved, setActivitySaved] = useState(false);
   // 全局访问开关：disabled=true 时切断所有客户端对 /api/* 的访问（放行 /api/admin/*），用于出 BUG 时紧急止损
   const [globalSwitchDisabled, setGlobalSwitchDisabled] = useState(false);
   const [globalSwitchToggling, setGlobalSwitchToggling] = useState(false);
@@ -1159,6 +1181,169 @@ export default function AdminPage() {
     } finally {
       setLotteryToggling(false);
     }
+  };
+
+  // ===== 活动抽奖（主播页「其他」tab）=====
+  /** 把服务器返回的活动配置同步到表单（syncParams=false 时保留正在编辑的标题/奖品/门槛） */
+  const applyActivityConfig = useCallback((cfg: ActivityLotteryConfigData, syncParams = false) => {
+    setActivityLottery(cfg);
+    if (syncParams) {
+      setActivityTitleInput(cfg.title);
+      setActivityPrizeInput(cfg.prize);
+      setActivityMinRevenueInput(String(cfg.minRevenue));
+    }
+    setActivityWinnerInput(cfg.winners.map((w) => w.uid).join(", "));
+  }, []);
+
+  const loadActivityLottery = useCallback(async () => {
+    try {
+      const res = await adminFetch(serverApiUrl("/api/admin/activity-lottery"));
+      const data = await res.json();
+      if (data.code === 0 && data.data?.config) {
+        applyActivityConfig(data.data.config as ActivityLotteryConfigData, true);
+      }
+    } catch {
+      /* 活动抽奖加载失败不影响其他模块 */
+    }
+  }, [applyActivityConfig]);
+
+  useEffect(() => {
+    if (!adminLoggedIn) return;
+    const timer = window.setTimeout(() => void loadActivityLottery(), 0);
+    return () => window.clearTimeout(timer);
+  }, [adminLoggedIn, loadActivityLottery]);
+
+  /** 提示"已保存"1.5秒 */
+  const flashActivitySaved = () => {
+    setActivitySaved(true);
+    window.setTimeout(() => setActivitySaved(false), 1500);
+  };
+
+  /** 保存抽奖标题 / 奖品名称 / 近30天流水门槛 */
+  const saveActivityParams = async () => {
+    const minRevenue = Math.floor(Number(activityMinRevenueInput || "0"));
+    if (!Number.isFinite(minRevenue) || minRevenue < 0) {
+      window.alert("流水门槛必须是不小于 0 的整数（单位：电池）");
+      return;
+    }
+    setActivitySaving(true);
+    try {
+      const res = await adminFetch(serverApiUrl("/api/admin/activity-lottery"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: activityTitleInput,
+          prize: activityPrizeInput,
+          minRevenue,
+        }),
+      });
+      const data = await res.json();
+      if (data.code === 0 && data.data?.config) {
+        applyActivityConfig(data.data.config as ActivityLotteryConfigData, true);
+        flashActivitySaved();
+      } else {
+        window.alert(data.message || "保存失败");
+      }
+    } catch {
+      window.alert("网络错误，保存失败");
+    } finally {
+      setActivitySaving(false);
+    }
+  };
+
+  /** 开始新一期（清空参与名单与中奖结果）/ 截止收集 */
+  const changeActivityStatus = async (action: "start" | "stop") => {
+    if (action === "start") {
+      const count = activityLottery?.participants.length ?? 0;
+      if (count > 0 && !window.confirm(`开始新一期会清空当前 ${count} 位参与者和中奖结果，确定开始？`)) {
+        return;
+      }
+    }
+    setActivityStatusBusy(true);
+    try {
+      // 开始新一期时同时把当前表单里的标题/奖品/门槛一并保存，避免忘记先点「保存参数」
+      const body: Record<string, unknown> = { action };
+      if (action === "start") {
+        const minRevenue = Math.floor(Number(activityMinRevenueInput || "0"));
+        body.title = activityTitleInput;
+        body.prize = activityPrizeInput;
+        body.minRevenue = Number.isFinite(minRevenue) && minRevenue >= 0 ? minRevenue : 0;
+      }
+      const res = await adminFetch(serverApiUrl("/api/admin/activity-lottery"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (data.code === 0 && data.data?.config) {
+        applyActivityConfig(data.data.config as ActivityLotteryConfigData, action === "start");
+      } else {
+        window.alert(data.message || "操作失败");
+      }
+    } catch {
+      window.alert("网络错误，操作失败");
+    } finally {
+      setActivityStatusBusy(false);
+    }
+  };
+
+  /** 保存中奖用户 UID（外部开奖后录入） */
+  const saveActivityWinners = async () => {
+    const uids = Array.from(
+      new Set((activityWinnerInput.match(/\d+/g) ?? []).map(Number).filter((n) => n > 0)),
+    );
+    setActivitySaving(true);
+    try {
+      const res = await adminFetch(serverApiUrl("/api/admin/activity-lottery"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ winners: uids }),
+      });
+      const data = await res.json();
+      if (data.code === 0 && data.data?.config) {
+        applyActivityConfig(data.data.config as ActivityLotteryConfigData);
+        flashActivitySaved();
+      } else {
+        window.alert(data.message || "保存失败");
+      }
+    } catch {
+      window.alert("网络错误，保存失败");
+    } finally {
+      setActivitySaving(false);
+    }
+  };
+
+  /** 一键复制所有参与用户 UID（每行一个） */
+  const copyActivityUids = async () => {
+    const uids = (activityLottery?.participants ?? []).map((p) => p.uid).join("\n");
+    if (!uids) {
+      window.alert("暂无参与用户");
+      return;
+    }
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(uids);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = uids;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      window.alert("复制失败，请手动复制");
+      return;
+    }
+    setActivityCopied(true);
+    window.setTimeout(() => setActivityCopied(false), 1600);
   };
 
   /**
@@ -4106,6 +4291,166 @@ export default function AdminPage() {
               ))}
             </div>
           )}
+        </div>
+
+        {/* 活动抽奖（主播页「其他」tab）：独立于上方「抽奖」，定期收集参与信息、线下开奖后录入结果 */}
+        <div className="mt-2 rounded-xl border border-black/10 bg-white/80 p-2">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-bold">活动抽奖</h2>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                  activityLottery?.winners.length
+                    ? "border-amber-200 bg-amber-50 text-amber-700"
+                    : activityLottery?.status === "open"
+                      ? "border-green-200 bg-green-50 text-green-600"
+                      : "border-black/10 bg-black/5 text-black/45"
+                }`}
+              >
+                {activityLottery?.winners.length
+                  ? "已开奖"
+                  : activityLottery?.status === "open"
+                    ? "进行中"
+                    : activityLottery?.status === "closed"
+                      ? "已截止"
+                      : "未开始"}
+              </span>
+              {activitySaved && <span className="text-[10px] text-[#2ecc71]">已保存 ✓</span>}
+            </div>
+            <span className="text-[10px] text-black/40">
+              参与 {activityLottery?.participants.length ?? 0} 人
+            </span>
+          </div>
+          <p className="mb-1.5 text-[10px] text-black/40">
+            显示在「主播-其他」页的「活动抽奖」卡片（位于「抽奖」下方）。点击「开始」收集参与主播 UID，「截止」停止收集；开奖在软件外进行，把中奖 UID 填入下方保存后即在主播页展示。
+          </p>
+
+          {/* 参数：标题 / 奖品 / 近30天流水门槛 */}
+          <div className="space-y-1.5 rounded-lg border border-black/10 bg-black/[0.02] px-2 py-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="shrink-0 text-[11px] text-black/50">抽奖标题</span>
+              <input
+                value={activityTitleInput}
+                onChange={(e) => setActivityTitleInput(e.target.value)}
+                placeholder="例如：主播回馈抽奖"
+                className="min-w-[140px] flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/80 outline-none focus:border-[#00a1d6]"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="shrink-0 text-[11px] text-black/50">奖品名称</span>
+              <input
+                value={activityPrizeInput}
+                onChange={(e) => setActivityPrizeInput(e.target.value)}
+                placeholder="例如：一个月舰长"
+                className="w-40 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/80 outline-none focus:border-[#00a1d6]"
+              />
+              <span className="shrink-0 text-[11px] text-black/50">近30天流水门槛</span>
+              <input
+                value={activityMinRevenueInput}
+                onChange={(e) => setActivityMinRevenueInput(e.target.value.replace(/[^\d]/g, ""))}
+                inputMode="numeric"
+                placeholder="0"
+                className="w-20 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/80 outline-none focus:border-[#00a1d6]"
+              />
+              <span className="text-[10px] text-black/35">电池（0=不设门槛）</span>
+              <button
+                onClick={saveActivityParams}
+                disabled={activitySaving}
+                className="ml-auto rounded bg-[#00a1d6] px-3 py-1 text-[11px] text-white hover:opacity-90 disabled:opacity-40"
+              >
+                {activitySaving ? "保存中…" : "保存参数"}
+              </button>
+            </div>
+          </div>
+
+          {/* 状态 + 开始/截止 + 复制 UID */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-black/10 px-2 py-1">
+            <span className="text-[11px] text-black/50">状态</span>
+            <span
+              className={`text-[11px] font-medium ${
+                activityLottery?.status === "open" ? "text-[#2ecc71]" : "text-black/45"
+              }`}
+            >
+              {activityLottery?.status === "open" ? "进行中" : activityLottery?.status === "closed" ? "已截止" : "未开始"}
+            </span>
+            <button
+              onClick={() => changeActivityStatus("start")}
+              disabled={activityStatusBusy}
+              className="rounded bg-[#2ecc71] px-3 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+            >
+              开始
+            </button>
+            <button
+              onClick={() => changeActivityStatus("stop")}
+              disabled={activityStatusBusy || activityLottery?.status !== "open"}
+              className="rounded bg-[#e74c3c] px-3 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+            >
+              截止
+            </button>
+            <button
+              onClick={copyActivityUids}
+              className={`ml-auto rounded-full border px-3 py-0.5 text-[10px] font-medium transition ${
+                activityCopied
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-600"
+                  : "border-black/10 bg-white text-black/60 hover:border-black/25"
+              }`}
+            >
+              {activityCopied ? "已复制 ✓" : "复制全部 UID"}
+            </button>
+          </div>
+
+          {/* 参与用户列表 */}
+          {(activityLottery?.participants.length ?? 0) === 0 ? (
+            <p className="py-2 text-center text-[10px] text-black/30">暂无参与用户</p>
+          ) : (
+            <div className="mt-1.5 max-h-48 space-y-1 overflow-y-auto">
+              {activityLottery!.participants.map((p, i) => (
+                <div key={p.uid} className="flex items-center gap-2 rounded-lg border border-black/10 px-2 py-1">
+                  <span className="w-5 shrink-0 text-right text-[10px] text-black/30">{i + 1}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium">{p.uname || "未知用户"}</span>
+                  <span className="shrink-0 text-[10px] text-black/35">UID {p.uid}</span>
+                  {p.revenue30d !== undefined && (
+                    <span className="shrink-0 text-[10px] text-black/25">近30天 {p.revenue30d} 电池</span>
+                  )}
+                  <span className="shrink-0 text-[10px] text-black/30">
+                    {p.time ? new Date(p.time).toLocaleString("zh-CN") : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 中奖用户录入 */}
+          <div className="mt-1.5 rounded-lg border border-black/10 px-2 py-1.5">
+            <div className="mb-1 flex items-center gap-1.5">
+              <span className="text-[11px] text-black/50">中奖用户 UID</span>
+              <span className="text-[10px] text-black/30">可多个，用空格 / 逗号 / 换行分隔</span>
+            </div>
+            <div className="flex items-start gap-2">
+              <textarea
+                value={activityWinnerInput}
+                onChange={(e) => setActivityWinnerInput(e.target.value)}
+                rows={2}
+                placeholder="例如：123456, 789012"
+                className="min-w-0 flex-1 resize-y rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/80 outline-none focus:border-[#00a1d6]"
+              />
+              <button
+                onClick={saveActivityWinners}
+                disabled={activitySaving}
+                className="shrink-0 rounded bg-[#1f1c17] px-3 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+              >
+                {activitySaving ? "保存中…" : "保存中奖名单"}
+              </button>
+            </div>
+            {activityLottery && activityLottery.winners.length > 0 && (
+              <p className="mt-1 text-[10px] text-black/40">
+                当前中奖：
+                {activityLottery.winners
+                  .map((w) => `${w.uname || "未知用户"}(UID ${w.uid})`)
+                  .join("、")}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* 全局访问开关（kill switch）：左侧按钮一键切断/恢复

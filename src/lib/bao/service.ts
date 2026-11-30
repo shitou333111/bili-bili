@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { baoStore, shanghaiDate } from "./store";
 import { loadListenerAccountPool } from "./accounts";
 import { baoMonitor } from "./monitor";
+import { getBaoStartDateCached, inRange, loadBaoStartDate } from "./settings";
 import { matchSynthTarget, parseGiftCount } from "@/lib/synth/targets";
 import { synthStore } from "@/lib/synth/store";
 import type { SynthGiftRecord, SynthIdentityPatch, SynthTarget } from "@/lib/synth/types";
@@ -602,6 +603,8 @@ class BaoService {
     this.customRooms = !!(process.env.BAO_ROOMS || process.env.BAO_ROOM_ID);
     // 先恢复历史异常时间段（若有上次进程遗留的未结束记录，会在此补上结束时间）
     await baoMonitor.ensureLoaded();
+    // 榜单起始日期：早于该日期（不含）的记录不再计入统计
+    await loadBaoStartDate(true);
     this.queue = rooms;
     this.queueIndex = 0;
     this.state.rooms = rooms;
@@ -1223,27 +1226,37 @@ class BaoService {
     });
   }
 
+  /** 榜单口径变化（如起始日期）时通知等待中的页面立即刷新 */
+  refresh(): void {
+    this.generation++;
+    this.resolveWaiters();
+  }
+
   snapshot(): BaoSnapshot {
+    const startDate = getBaoStartDateCached();
     return {
       generation: this.generation,
       listener: { ...this.state, connectedRooms: [...this.state.connectedRooms] },
-      recent: baoStore.recent(30),
-      stats: baoStore.stats(),
+      recent: baoStore.recent(30, startDate),
+      stats: baoStore.stats(startDate),
     };
   }
 
   /** 供统计/记录接口使用：必须走同一个全局 service 实例，避免 Turbopack 分包导致 store 两份 */
   async allRecords(): Promise<BaoCastleRecord[]> {
     await baoStore.ensureLoaded();
-    return baoStore.all();
+    const startDate = await loadBaoStartDate();
+    return startDate ? baoStore.all().filter((r) => inRange(r.date, startDate)) : baoStore.all();
   }
 
   async list(q: string, limit: number, offset: number) {
     await baoStore.ensureLoaded();
-    return baoStore.list(q, limit, offset);
+    const startDate = await loadBaoStartDate();
+    return baoStore.list(q, limit, offset, startDate);
   }
 
   health(): BaoListenerHealth {
+    const startDate = getBaoStartDateCached();
     return {
       enabled: this.state.enabled,
       connected: this.state.connected,
@@ -1259,13 +1272,15 @@ class BaoService {
       noticeCount: this.state.noticeCount,
       reconnects: this.state.reconnects,
       lastError: this.state.lastError,
-      total: baoStore.stats().total,
-      latestAt: baoStore.recent(1)[0]?.ts ?? null,
+      total: baoStore.stats(startDate).total,
+      latestAt: baoStore.recent(1, startDate)[0]?.ts ?? null,
       accountLabel: this.activeAccountLabel,
       accountSource: this.activeAccountSource,
       accountRole: this.activeAccountRole,
       anonymousSince: baoMonitor.activeWindow("anonymous")?.start ?? null,
       riskCooldownUntil: this.active?.getRiskCooldownUntil() || null,
+      /** 榜单起始日期（含当天）；null=不限制 */
+      startDate,
     };
   }
 }
@@ -1277,7 +1292,8 @@ export function getBaoService(): BaoService {
     G.__baoService = new BaoService();
   } else if (
     typeof G.__baoService.replaySynthNotices !== "function" ||
-    typeof G.__baoService.enrichSynthIdentities !== "function"
+    typeof G.__baoService.enrichSynthIdentities !== "function" ||
+    typeof G.__baoService.refresh !== "function"
   ) {
     // Turbopack 热更新后缓存的实例还是旧类创建的：把新原型挂上去。
     // 只换原型不换实例，已建立的飘屏连接与全部状态都保留。

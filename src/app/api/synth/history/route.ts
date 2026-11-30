@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { history } from "@/lib/bao/analytics";
 import { byActivity } from "@/lib/synth/analytics";
-import { ensureSynthLoaded } from "@/lib/synth/ensure";
+import { ensureSynthLoadedInRange } from "@/lib/synth/ensure";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   if (!activity) return NextResponse.json({ code: -1, message: "缺少 activity" }, { status: 400 });
   if (!key) return NextResponse.json({ code: -1, message: "缺少 key" }, { status: 400 });
   try {
-    const records = byActivity(await ensureSynthLoaded(), activity);
+    const records = byActivity(await ensureSynthLoadedInRange(), activity);
     return NextResponse.json({ code: 0, data: history(records, kind, key) });
   } catch (err) {
     return NextResponse.json(

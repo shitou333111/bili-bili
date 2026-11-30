@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { groupDetail } from "@/lib/bao/analytics";
 import { byActivity } from "@/lib/synth/analytics";
-import { ensureSynthLoaded } from "@/lib/synth/ensure";
+import { ensureSynthLoadedInRange } from "@/lib/synth/ensure";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   const from = Number.isFinite(rawFrom) && rawFrom > 0 ? rawFrom : undefined;
   const to = Number.isFinite(rawTo) && rawTo > 0 ? rawTo : undefined;
   try {
-    const records = byActivity(await ensureSynthLoaded(), activity);
+    const records = byActivity(await ensureSynthLoadedInRange(), activity);
     return NextResponse.json({
       code: 0,
       data: groupDetail(records, "all", kind, key, { from, to }),

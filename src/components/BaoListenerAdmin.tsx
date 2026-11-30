@@ -101,6 +101,9 @@ export default function BaoListenerAdmin() {
   const [saving, setSaving] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [sessions, setSessions] = useState<AuthSession[]>([]);
+  /** 榜单起始日期编辑态 */
+  const [startDateDraft, setStartDateDraft] = useState("");
+  const [startDateDirty, setStartDateDirty] = useState(false);
   const [tvCookie, setTvCookie] = useState<{
     cookie: string;
     mid: number;
@@ -167,6 +170,8 @@ export default function BaoListenerAdmin() {
     const t = setTimeout(() => void loadAccounts(), 0);
     return () => clearTimeout(t);
   }, [loadAccounts]);
+
+  // 轮询刷新时不覆盖正在编辑的内容：未编辑时直接展示服务端值
 
   const post = useCallback(
     async (body: Record<string, unknown>) => {
@@ -341,6 +346,49 @@ export default function BaoListenerAdmin() {
                 最近错误：{health.lastError}
               </span>
             ) : null}
+          </div>
+
+          {/* 榜单起始日期：该日期（含当天）之前的数据不计入榜单 */}
+          <div className="rounded-lg border border-black/10 p-2 space-y-1.5">
+            <span className="text-[11px] font-medium">榜单起始日期</span>
+            <p className="text-[10px] text-black/40">
+              只统计该日期（含当天）之后的城堡记录；此前数据仍保留在服务器，但不计入榜单统计与列表。
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="date"
+                value={startDateDirty ? startDateDraft : (data?.startDate ?? "")}
+                onChange={(e) => {
+                  setStartDateDraft(e.target.value);
+                  setStartDateDirty(true);
+                }}
+                className="rounded border border-black/10 bg-white px-2 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+              />
+              <button
+                onClick={() => {
+                  setStartDateDirty(false);
+                  void post({ action: "setStartDate", date: startDateDraft });
+                }}
+                disabled={saving}
+                className="rounded border border-black/10 px-2 py-1 text-[10px] text-black/60 hover:bg-black/5 disabled:opacity-40"
+              >
+                保存
+              </button>
+              <button
+                onClick={() => {
+                  setStartDateDraft("");
+                  setStartDateDirty(false);
+                  void post({ action: "setStartDate", date: "" });
+                }}
+                disabled={saving || !data?.startDate}
+                className="rounded border border-black/10 px-2 py-1 text-[10px] text-black/60 hover:bg-black/5 disabled:opacity-40"
+              >
+                清除
+              </button>
+              <span className="text-[10px] text-black/40">
+                {data?.startDate ? `当前：${data.startDate}（含当天）` : "当前：未设置（统计全部历史数据）"}
+              </span>
+            </div>
           </div>
 
           {/* 监听主账号 */}

@@ -266,6 +266,12 @@ class SynthStore {
     return this.records.map((r) => this.decorate(r));
   }
 
+  /** 榜单口径变化（如起始日期）时通知等待中的页面立即刷新 */
+  refresh(): void {
+    this.generation++;
+    this.resolveWaiters();
+  }
+
   waitForUpdate(
     since: number,
     timeoutMs: number,
@@ -316,11 +322,15 @@ class SynthStore {
  */
 const G = globalThis as unknown as { __synthStore?: SynthStore };
 if (G.__synthStore) {
-  const stale = G.__synthStore as { persistNotice?: unknown; patchIdentities?: unknown };
+  const stale = G.__synthStore as {
+    persistNotice?: unknown;
+    patchIdentities?: unknown;
+    refresh?: unknown;
+  };
   // 缺新方法时优先换原型保留内存数据（与 bao service 同样做法）；太旧的实例直接丢弃
   if (typeof stale.persistNotice !== "function") {
     delete G.__synthStore;
-  } else if (typeof stale.patchIdentities !== "function") {
+  } else if (typeof stale.patchIdentities !== "function" || typeof stale.refresh !== "function") {
     Object.setPrototypeOf(G.__synthStore, SynthStore.prototype);
   }
 }

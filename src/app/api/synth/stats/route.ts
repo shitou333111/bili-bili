@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ensureBaoService } from "@/lib/bao/service";
 import { buildSynthStats } from "@/lib/synth/analytics";
-import { ensureSynthLoaded } from "@/lib/synth/ensure";
+import { ensureSynthLoadedInRange } from "@/lib/synth/ensure";
 import { getSynthTargets } from "@/lib/synth/targets";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   try {
     // 顺带确保飘屏监听已启动：统计页不依赖城堡接口也能持续采集
     await ensureBaoService();
-    const records = await ensureSynthLoaded();
+    const records = await ensureSynthLoadedInRange();
     const targets = await getSynthTargets();
     return NextResponse.json({
       code: 0,

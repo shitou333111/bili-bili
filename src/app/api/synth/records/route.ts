@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { ensureBaoService } from "@/lib/bao/service";
 import { queryGroups, queryRecords } from "@/lib/bao/analytics";
 import { byActivity } from "@/lib/synth/analytics";
-import { ensureSynthLoaded } from "@/lib/synth/ensure";
+import { ensureSynthLoadedInRange } from "@/lib/synth/ensure";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -29,7 +29,7 @@ export async function GET(request: Request) {
 
   try {
     await ensureBaoService();
-    const records = byActivity(await ensureSynthLoaded(), activity);
+    const records = byActivity(await ensureSynthLoadedInRange(), activity);
     const query = { period: "all" as const, q, sort, dir, limit, offset, from, to };
     if (sort === "time") {
       return NextResponse.json({ code: 0, data: queryRecords(records, query) });

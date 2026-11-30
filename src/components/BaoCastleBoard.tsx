@@ -907,6 +907,8 @@ export type BaoHealth = {
   anonymous?: boolean;
   /** 当前登录监听账号角色：主账号 / 备用账号 */
   accountRole?: "primary" | "backup" | null;
+  /** 榜单起始日期（YYYY-MM-DD，含当天）；null=不限制 */
+  startDate?: string | null;
   lastError?: string;
 };
 
@@ -1694,7 +1696,10 @@ export default function BaoCastleBoard() {
               </a>
               中排名。</li>
             <li>数据是通过公开飘屏获取的，不属于隐私信息，但如果粉丝/主播不想出现在榜上，可以微信联系 MRI_QA 删除。仅为娱乐...</li>
-            <li>开始收集日期：2026.12.01，此前的数据没有记录。</li>
+            <li>
+              开始收集日期：{health?.startDate ? health.startDate.replace(/-/g, ".") : "未设置"}（含当天），
+              此前的数据不计入榜单统计。
+            </li>
             <li>不用刷新页面，数据会自动更新，大约有 1 分钟的延迟。</li>
             <li>如果识别到用户账号是公会号，会排除参与。</li>
           </ul>

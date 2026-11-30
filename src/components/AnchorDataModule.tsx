@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, memo, Fragment, type MutableRefObject, type ReactNode } from "react";
+import { useState, useEffect, useRef, useMemo, memo, Fragment, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { BarChart, Bar, XAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { toPng } from "html-to-image";
@@ -21,6 +21,7 @@ import GiftReplayPanel from "@/components/GiftReplayPanel";
 import RawRecordPanel from "@/components/RawRecordPanel";
 import PieTooltip from "@/components/PieTooltip";
 import DisplayPanel from "@/components/display/DisplayPanel";
+import ActivityLotteryCard from "@/components/ActivityLotteryCard";
 import { showToast } from "@/lib/toast";
 import { saveMobileOrDownload } from "@/lib/save-image";
 import { saveToMaterialFolder, usesOutputFolder } from "@/lib/output-folder";
@@ -463,6 +464,19 @@ const AnchorDataModule = memo(function AnchorDataModule({
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const pieIsMobile = mounted && isMobileDevice();
+
+  /** 活动抽奖门槛：近30天流水（电池），由本地主播收益记录计算（1 电池 = 100 金仓鼠） */
+  const activityRevenue30d = useMemo(() => {
+    const records = stats?.records ?? [];
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    let hamster = 0;
+    for (const r of records) {
+      const ts = new Date(String(r.time).replace(" ", "T") + "+08:00").getTime();
+      if (!Number.isFinite(ts) || ts < cutoff) continue;
+      hamster += Number(r.hamster) || 0;
+    }
+    return Math.floor(hamster / 100);
+  }, [stats?.records]);
 
   // 展示（投屏）仅 Windows 桌面 Tauri 可用；非 Windows（Web/Android/iOS 等）不显示"展示"tab 与面板
   const [displaySupported, setDisplaySupported] = useState(false);
@@ -2066,6 +2080,14 @@ const AnchorDataModule = memo(function AnchorDataModule({
 
                   {/* 从帮助页迁移过来的工具卡片（复活区截图 / 多人接力PK医药费） */}
                   {otherToolsExtra}
+
+                  {/* 活动抽奖：紧跟在「抽奖」卡片下方；与「抽奖」互不相关，定期收集参与信息、线下开奖后公布 */}
+                  <ActivityLotteryCard
+                    mid={mid ?? 0}
+                    uname={uname ?? ""}
+                    revenue30d={activityRevenue30d}
+                    isServerAccount={isServerAccount}
+                  />
 
                   {stats.otherStats ? (
                     <>

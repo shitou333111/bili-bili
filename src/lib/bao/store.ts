@@ -35,7 +35,7 @@ class BaoStore {
   private loaded = false;
   private loading: Promise<void> | null = null;
   private writeChain: Promise<void> = Promise.resolve();
-  private statsCache: BaoStats | null = null;
+  private statsCache: { key: string; stats: BaoStats } | null = null;
   private statsDirty = true;
   /** uid → 最近一次观察到的昵称/头像，用于把同一用户的历史记录统一显示为最新昵称 */
   private latestSender = new Map<number, { name: string; face?: string }>();
@@ -110,8 +110,11 @@ class BaoStore {
     return true;
   }
 
-  recent(limit: number): BaoCastleRecord[] {
-    return this.records.slice(-Math.max(1, limit)).reverse().map((r) => this.decorate(r));
+  recent(limit: number, startDate: string | null = null): BaoCastleRecord[] {
+    const list = startDate
+      ? this.records.filter((r) => r.date >= startDate)
+      : this.records;
+    return list.slice(-Math.max(1, limit)).reverse().map((r) => this.decorate(r));
   }
 
   /** 全量记录（已按 uid 替换为最新昵称） */
@@ -119,15 +122,18 @@ class BaoStore {
     return this.records.map((r) => this.decorate(r));
   }
 
-  list(q: string, limit: number, offset: number): BaoListResult {
+  list(q: string, limit: number, offset: number, startDate: string | null = null): BaoListResult {
     const query = q.trim().toLowerCase();
+    const inScope = startDate
+      ? this.records.filter((r) => r.date >= startDate)
+      : this.records;
     const filtered = query
-      ? this.records.filter((r) => {
+      ? inScope.filter((r) => {
           const latest = r.senderUid ? this.latestSender.get(r.senderUid)?.name : "";
           const hay = `${r.sender}\n${latest ?? ""}\n${r.anchor}\n${r.roomId}\n${r.date}\n${r.text}`.toLowerCase();
           return hay.includes(query);
         })
-      : this.records;
+      : inScope;
     const items = filtered
       .slice(Math.max(0, filtered.length - offset - limit), Math.max(0, filtered.length - offset))
       .reverse()
@@ -135,8 +141,9 @@ class BaoStore {
     return { items, total: filtered.length };
   }
 
-  stats(): BaoStats {
-    if (!this.statsDirty && this.statsCache) return this.statsCache;
+  stats(startDate: string | null = null): BaoStats {
+    const cacheKey = startDate ?? "";
+    if (!this.statsDirty && this.statsCache?.key === cacheKey) return this.statsCache.stats;
 
     const now = Date.now();
     const todayKey = shanghaiDate(now);
@@ -157,8 +164,14 @@ class BaoStore {
     let today = 0;
     let yesterday = 0;
     let total = 0;
+    let firstTs: number | null = null;
+    let lastTs: number | null = null;
 
     for (const rec of this.records) {
+      // 起始日期（含当天）之前的数据不计入榜单统计
+      if (startDate && rec.date < startDate) continue;
+      if (firstTs === null) firstTs = rec.ts;
+      lastTs = rec.ts;
       const n = Math.max(1, Number(rec.count) || 1);
       total += n;
       if (rec.date === todayKey) today += n;
@@ -195,19 +208,22 @@ class BaoStore {
       .slice(0, 10);
 
     this.statsCache = {
-      total,
-      today,
-      yesterday,
-      last7,
-      firstTs: this.records.length ? this.records[0].ts : null,
-      lastTs: this.records.length ? this.records[this.records.length - 1].ts : null,
-      byDate,
-      byHour,
-      topAnchors,
-      topSenders,
+      key: cacheKey,
+      stats: {
+        total,
+        today,
+        yesterday,
+        last7,
+        firstTs,
+        lastTs,
+        byDate,
+        byHour,
+        topAnchors,
+        topSenders,
+      },
     };
     this.statsDirty = false;
-    return this.statsCache;
+    return this.statsCache.stats;
   }
 }
 
