@@ -1,0 +1,91 @@
+import { NextResponse } from "next/server";
+import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
+import { ensureBaoService } from "@/lib/bao/service";
+import {
+  addListenerBackup,
+  clearListenerAccounts,
+  getListenerAccountConfigView,
+  removeListenerBackup,
+  setListenerPrimary,
+} from "@/lib/bao/accounts";
+import { baoMonitor } from "@/lib/bao/monitor";
+import type { BaoListenerAdminSnapshot } from "@/lib/bao/types";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+async function snapshot(): Promise<BaoListenerAdminSnapshot> {
+  const service = await ensureBaoService();
+  return {
+    config: await getListenerAccountConfigView(),
+    health: service.health(),
+    monitor: await baoMonitor.snapshot(),
+  };
+}
+
+/** 管理后台：读取 bao 监听账号配置 / 连接状态 / 异常时间段 */
+export async function GET(request: Request) {
+  if (!(await validateAdminSession(getAdminSid(request)))) {
+    return NextResponse.json({ code: 403, message: "forbidden" }, { status: 403 });
+  }
+  return NextResponse.json({ code: 0, data: await snapshot() });
+}
+
+type Body = {
+  action?: "setPrimary" | "addBackup" | "removeBackup" | "clear" | "reconnect";
+  cookie?: string;
+  source?: "session" | "tv";
+  id?: string;
+};
+
+/** 管理后台：设置监听主账号 / 备用账号、清空、立即按新账号重连 */
+export async function POST(request: Request) {
+  if (!(await validateAdminSession(getAdminSid(request)))) {
+    return NextResponse.json({ code: 403, message: "forbidden" }, { status: 403 });
+  }
+  let body: Body;
+  try {
+    body = (await request.json()) as Body;
+  } catch {
+    return NextResponse.json({ code: -1, message: "请求体格式错误" }, { status: 400 });
+  }
+
+  const source = body.source === "tv" ? "tv" : "session";
+  let result: { ok: boolean; message: string };
+  switch (body.action) {
+    case "setPrimary":
+      result = await setListenerPrimary(body.cookie ?? "", source);
+      break;
+    case "addBackup":
+      result = await addListenerBackup(body.cookie ?? "", source);
+      break;
+    case "removeBackup":
+      result = await removeListenerBackup(String(body.id ?? ""));
+      break;
+    case "clear":
+      result = await clearListenerAccounts();
+      break;
+    case "reconnect": {
+      const service = await ensureBaoService();
+      const ok = service.restartWithLogin("后台手动触发登录态重连");
+      result = { ok, message: ok ? "已触发登录态重连" : "监听服务未开启" };
+      break;
+    }
+    default:
+      return NextResponse.json({ code: -1, message: "未知操作" }, { status: 400 });
+  }
+
+  if (!result.ok) {
+    return NextResponse.json({ code: -1, message: result.message });
+  }
+  if (body.action !== "reconnect") {
+    // 账号变更立即生效：放弃旧连接，按新账号池重建
+    const service = await ensureBaoService();
+    service.restartWithLogin(`后台更新监听账号：${result.message}`);
+  }
+  return NextResponse.json({
+    code: 0,
+    message: result.message,
+    data: await snapshot(),
+  });
+}

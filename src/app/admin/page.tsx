@@ -8,6 +8,7 @@ import { dataFetch } from "@/lib/client-fetch";
 import SafeAreaStyler from "@/components/SafeAreaStyler";
 import WindowTitleBar from "@/components/WindowTitleBar";
 import LotteryScanAdmin from "@/components/LotteryScanAdmin";
+import BaoListenerAdmin from "@/components/BaoListenerAdmin";
 import MusicAccountAdmin from "@/components/MusicAccountAdmin";
 import { DESKTOP_TITLEBAR_H } from "@/lib/layout";
 // 模拟器活动算法注册表：作为下拉框选项的唯一数据源（新增算法只需在注册表登记）
@@ -2208,6 +2209,9 @@ export default function AdminPage() {
 
         {/* 自动抢天选/红包：服务器扫描管理 */}
         <LotteryScanAdmin />
+
+        {/* bao 飘屏监听：监听账号（主账号/备用）与数据异常时间段 */}
+        <BaoListenerAdmin />
 
         {/* 点歌听「软件内播放」：服务器音乐账号（扫码登录） */}
         <MusicAccountAdmin />

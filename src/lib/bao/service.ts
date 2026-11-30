@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { baoStore, shanghaiDate } from "./store";
+import { loadListenerAccountPool } from "./accounts";
+import { baoMonitor } from "./monitor";
 import { matchSynthTarget, parseGiftCount } from "@/lib/synth/targets";
 import { synthStore } from "@/lib/synth/store";
 import type { SynthGiftRecord, SynthIdentityPatch, SynthTarget } from "@/lib/synth/types";
-import type { BaoCastleRecord, BaoListenerState, BaoSnapshot } from "./types";
+import type {
+  BaoAccountSource,
+  BaoCastleRecord,
+  BaoListenerHealth,
+  BaoListenerState,
+  BaoSnapshot,
+} from "./types";
 
 const CASTLE_GIFT_ID = 32132;
 /** 用户指定的首选承载房间 */
@@ -16,6 +22,16 @@ const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
 /** 连上后长时间收不到任何飘屏广播，视为流已静默失效，主动重连 */
 const NOTICE_TIMEOUT_MS = 12 * 60_000;
+/** 有连接但持续多久收不到飘屏，记一段「静默」异常时间段（只记录，不立即重连） */
+const SILENT_WINDOW_MS = 5 * 60_000;
+/** 匿名态恢复探测：首次等待、退避上限 */
+const PROBE_BASE_MS = 3 * 60_000;
+const PROBE_MAX_MS = 30 * 60_000;
+/** 风控(-352/-412)退避：15s 起指数递增，上限 10 分钟（与红包扫描一致） */
+const RISK_BASE_MS = 15_000;
+const RISK_MAX_MS = 10 * 60_000;
+/** 账号被判定失效后的冷却：这段时间内跳过该账号 */
+const BAD_ACCOUNT_TTL_MS = 10 * 60_000;
 
 type KeepLiveCtor = new (
   roomId: number,
@@ -86,6 +102,30 @@ export type BaoNoticeDebug = {
   activityId: string | null;
 };
 
+/**
+ * 取弹幕 token 失败的原因分类。
+ * 关键：-352/-412 是风控，不是「账号失效」——若按失效处理会误切账号；
+ * 反之把凭证失效当网络错误，会一直用死 Cookie 重试。
+ */
+type DanmuAuthErrorKind = "credential" | "risk" | "network" | "unknown";
+
+class DanmuAuthError extends Error {
+  constructor(
+    readonly kind: DanmuAuthErrorKind,
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+    this.name = "DanmuAuthError";
+  }
+}
+
+function classifyAuthCode(code: number): DanmuAuthErrorKind {
+  if (code === -352 || code === -412) return "risk";
+  if (code === -101 || code === -111 || code === 3) return "credential";
+  return "unknown";
+}
+
 async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth> {
   const useCookie = !!cookie;
   const headers: Record<string, string> = {
@@ -97,10 +137,21 @@ async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth
   const url =
     `https://api.live.bilibili.com/room/v1/Danmu/getConf?room_id=${roomId}` +
     `&platform=pc&player=web`;
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
-  const json = (await res.json()) as { code?: number; data?: { token?: string } };
+  let json: { code?: number; data?: { token?: string } };
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    json = (await res.json()) as typeof json;
+  } catch (err) {
+    throw new DanmuAuthError(
+      "network",
+      `getConf 网络异常: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  const code = Number(json?.code);
   const token = json?.data?.token;
-  if (json?.code !== 0 || !token) throw new Error(`getConf failed: code=${json?.code}`);
+  if (code !== 0 || !token) {
+    throw new DanmuAuthError(classifyAuthCode(code), `getConf failed: code=${json?.code}`, code);
+  }
 
   let uid = 0;
   if (useCookie) {
@@ -109,34 +160,36 @@ async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth
         headers: { ...headers, referer: "https://www.bilibili.com/" },
         signal: AbortSignal.timeout(5000),
       });
-      const nav = (await navRes.json()) as { data?: { isLogin?: boolean; mid?: number } };
-      if (nav?.data?.isLogin) uid = Number(nav.data.mid) || 0;
-    } catch {
-      /* Cookie 校验失败时退回匿名 token 对应的 uid=0 */
+      const nav = (await navRes.json()) as {
+        code?: number;
+        data?: { isLogin?: boolean; mid?: number };
+      };
+      // nav 明确判定未登录才算凭证失效；-352/-412 等风控码不能作为失效依据
+      if (nav?.code === 0 && nav.data?.isLogin) {
+        uid = Number(nav.data.mid) || 0;
+      } else if (
+        nav?.code === -101 ||
+        nav?.code === -111 ||
+        (nav?.code === 0 && nav.data?.isLogin === false)
+      ) {
+        throw new DanmuAuthError("credential", `nav 未登录: code=${nav.code}`, nav.code);
+      }
+    } catch (err) {
+      if (err instanceof DanmuAuthError) throw err;
+      /* 网络抖动时沿用 token，uid=0（匿名 uid），不阻断连接 */
     }
   }
   return { token, uid };
 }
 
-/** 天选红包扫描账号的 Cookie（admin 页面配置），作为匿名失败后的登录兜底 */
-let scanCookieCache: { at: number; cookie: string } | null = null;
-async function readFallbackCookie(): Promise<string> {
-  const env = (process.env.BAO_COOKIE ?? "").trim();
-  if (env) return env;
-  if (scanCookieCache && Date.now() - scanCookieCache.at < 60_000) return scanCookieCache.cookie;
-  let cookie = "";
+/** 监听账号池（主账号 + 备用账号；未单独配置时沿用红包扫描账号） */
+async function loadAccounts() {
   try {
-    const raw = await fs.readFile(
-      path.join(process.cwd(), ".data", "lottery-scan-config.json"),
-      "utf8",
-    );
-    const cfg = JSON.parse(raw) as { account?: { cookie?: string } | null };
-    cookie = (cfg?.account?.cookie ?? "").trim();
-  } catch {
-    /* 未配置扫描账号时保持匿名 */
+    return await loadListenerAccountPool();
+  } catch (err) {
+    console.warn("[bao] 读取监听账号配置失败，按匿名处理", err);
+    return [];
   }
-  scanCookieCache = { at: Date.now(), cookie };
-  return cookie;
 }
 
 function parseRooms(): number[] {
@@ -166,14 +219,23 @@ class RoomConnection {
   /** 最近一次收到飘屏（NOTICE_MSG / COMMON_NOTICE_DANMAKU）的时间 */
   private lastNotice = 0;
   /**
-   * 是否使用登录账号连接。
-   * 实测匿名连接只能收到约 1/10 的消息，且会漏掉全站飘屏（含浪漫城堡），
-   * 因此默认用配置里的账号连接；账号连不上时自动回退匿名。
+   * 是否尝试使用登录账号连接。
+   * 实测匿名连接只能收到约 1/10 的消息，且会漏掉全站飘屏（含浪漫城堡）。
+   * 匿名只作为短时兜底：进入匿名后会定期探测恢复登录态，不再永久降级。
    */
   private useCookie = true;
-  private cookieFailures = 0;
+  /** 当前尝试的账号在账号池中的下标（主账号 → 备用账号） */
+  private accountIndex = 0;
   /** 当前连接是否匿名（未使用登录账号） */
   private anonymous = true;
+  /** 当前连接是否已通过鉴权（区分「连接中」与「已连上」） */
+  private authed = false;
+  /** 风控退避状态：-352/-412 是限流而不是账号失效 */
+  private riskStreak = 0;
+  private riskCooldownUntil = 0;
+  /** 匿名态恢复探测 */
+  private nextProbeAt = 0;
+  private probeDelay = PROBE_BASE_MS;
 
   constructor(
     private readonly service: BaoService,
@@ -192,6 +254,7 @@ class RoomConnection {
     this.retryTimer = null;
     this.healthTimer = null;
     this.instance++;
+    this.authed = false;
     try {
       this.live?.close();
     } catch {
@@ -201,11 +264,51 @@ class RoomConnection {
     this.service.setRoomConnected(this.roomId, false);
   }
 
+  /** 后台切换监听账号后调用：立即放弃当前连接并按登录态重建 */
+  restartLogin() {
+    if (this.stopped) return;
+    this.useCookie = true;
+    this.accountIndex = 0;
+    this.riskStreak = 0;
+    this.riskCooldownUntil = 0;
+    this.probeDelay = PROBE_BASE_MS;
+    this.nextProbeAt = 0;
+    this.service.clearAccountFailures();
+    baoMonitor.log("login_restored", "后台切换监听账号，立即重建登录态连接", {
+      roomId: this.roomId,
+    });
+    if (this.live) {
+      this.dropAndRetry(0);
+      return;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.retry = 0;
+    void this.connect();
+  }
+
+  getRiskCooldownUntil(): number {
+    return this.riskCooldownUntil > Date.now() ? this.riskCooldownUntil : 0;
+  }
+
   private async connect() {
     if (this.stopped) return;
+    const now = Date.now();
+    // 风控退避只约束「登录账号」连接；匿名兜底不应被风控冷却阻塞
+    if (this.useCookie && this.riskCooldownUntil > now) {
+      this.scheduleRetry(this.riskCooldownUntil - now);
+      return;
+    }
+
+    const pool = await loadAccounts();
+    let entry = pool.length ? pool[Math.min(this.accountIndex, pool.length - 1)] : null;
+    if (!this.useCookie) entry = null;
+    const cookie = entry?.cookie ?? "";
+    this.anonymous = !cookie;
+
     try {
-      const cookie = this.useCookie ? await readFallbackCookie() : "";
-      this.anonymous = !cookie;
       const auth = await fetchDanmuAuth(this.roomId, cookie);
       if (this.stopped) return;
       const KeepLiveWS = await loadKeepLive();
@@ -226,12 +329,36 @@ class RoomConnection {
       live.on("live", () => {
         if (inst !== this.instance) return;
         this.retry = 0;
-        this.cookieFailures = 0;
+        this.riskStreak = 0;
+        this.riskCooldownUntil = 0;
+        this.authed = true;
         this.lastHeartbeat = Date.now();
         this.lastNotice = Date.now();
         this.service.setAnonymous(this.anonymous);
+        this.service.setActiveAccount(
+          entry
+            ? {
+                label: entry.label,
+                source: entry.source,
+                role: this.accountIndex === 0 ? "primary" : "backup",
+              }
+            : null,
+        );
+        if (entry) this.service.clearAccountFailure(entry.cookie);
         this.service.setRoomConnected(this.roomId, true);
-        console.log("[bao] WS auth ok", this.roomId);
+        baoMonitor.markConnected(
+          this.roomId,
+          this.anonymous,
+          this.anonymous ? "未配置可用监听账号，暂以匿名连接" : undefined,
+        );
+        if (this.anonymous && pool.length) {
+          // 匿名只是兜底：安排一次恢复探测（失败后指数退避）
+          this.nextProbeAt = Date.now() + this.probeDelay;
+        } else {
+          this.nextProbeAt = 0;
+          this.probeDelay = PROBE_BASE_MS;
+        }
+        console.log("[bao] WS auth ok", this.roomId, this.anonymous ? "(匿名)" : "(登录)");
       });
       live.on("heartbeat", () => {
         if (inst !== this.instance) return;
@@ -252,6 +379,8 @@ class RoomConnection {
       });
       live.on("close", () => {
         if (inst !== this.instance) return;
+        this.authed = false;
+        // setRoomConnected(false) 内部会立即开启/延续断连时间段
         this.service.setRoomConnected(this.roomId, false);
         this.dropAndRetry();
       });
@@ -259,35 +388,126 @@ class RoomConnection {
       if (this.healthTimer) clearInterval(this.healthTimer);
       this.healthTimer = setInterval(() => {
         if (this.stopped) return;
+        const tick = Date.now();
         // 30s 一次心跳；超过 90s 没有任何心跳视为假死
-        if (Date.now() - this.lastHeartbeat > 90_000) {
+        if (tick - this.lastHeartbeat > 90_000) {
           console.warn("[bao] 心跳超时，重建连接", this.roomId);
+          baoMonitor.log("disconnected", "心跳超时，重建连接", { roomId: this.roomId });
           this.dropAndRetry();
           return;
         }
         // 心跳正常但长时间收不到飘屏：连接还在、广播流已静默，主动重连刷新订阅
-        if (Date.now() - this.lastNotice > NOTICE_TIMEOUT_MS) {
+        if (tick - this.lastNotice > NOTICE_TIMEOUT_MS) {
           console.warn("[bao] 超过 12 分钟未收到飘屏广播，重建连接", this.roomId);
+          baoMonitor.log("disconnected", "超过 12 分钟未收到飘屏，重建连接", {
+            roomId: this.roomId,
+          });
           this.dropAndRetry();
+          return;
+        }
+        // 匿名态自愈：定时探测登录账号，成功即切回登录态监听
+        if (!this.useCookie && this.nextProbeAt && tick >= this.nextProbeAt) {
+          if (this.riskCooldownUntil > tick) {
+            this.nextProbeAt = this.riskCooldownUntil + 5_000;
+            return;
+          }
+          void this.probeLogin();
         }
       }, 30_000);
     } catch (err) {
-      this.service.recordError(`room ${this.roomId}: ${err instanceof Error ? err.message : String(err)}`);
-      if (this.useCookie) {
-        this.cookieFailures++;
-        if (this.cookieFailures >= 2) {
-          this.useCookie = false;
-          this.cookieFailures = 0;
-          console.warn("[bao] 账号连接失败，回退匿名连接", this.roomId);
+      const kind = err instanceof DanmuAuthError ? err.kind : "network";
+      const code = err instanceof DanmuAuthError ? err.code : undefined;
+      const text = err instanceof Error ? err.message : String(err);
+      this.service.recordError(`room ${this.roomId}: ${text}`);
+      baoMonitor.log(kind === "risk" ? "risk" : "auth_failed", text, {
+        roomId: this.roomId,
+        code,
+      });
+
+      if (this.useCookie && entry) {
+        if (kind === "credential") {
+          // 凭证失效：标记该账号并切换备用账号
+          this.service.markAccountFailed(entry.cookie, text);
+          this.accountIndex += 1;
+          const remaining = pool.filter((e) => !this.service.isAccountFailed(e.cookie));
+          if (!remaining.length) this.enterAnonymous("所有监听账号均不可用");
+        } else if (kind === "risk") {
+          // 风控：退避等待，不判定账号失效；连续风控时切换下一个账号
+          this.riskStreak += 1;
+          const delay = Math.min(RISK_MAX_MS, RISK_BASE_MS * 2 ** (this.riskStreak - 1));
+          this.riskCooldownUntil = Date.now() + delay;
+          if (this.riskStreak >= 2) {
+            this.accountIndex = (this.accountIndex + 1) % Math.max(1, pool.length);
+            // 尚未连上时先匿名兜底，冷却结束再探测登录
+            if (!this.authed) this.enterAnonymous(`账号持续风控（${code ?? "risk"}）`);
+          }
         }
       }
       this.scheduleRetry();
     }
   }
 
-  private dropAndRetry() {
+  /**
+   * 进入匿名兜底。
+   * 注意：这里只切换「下一次连接」的策略，真正的匿名连接仍由 connect() 建立；
+   * 随后会按 probeDelay 指数退避地探测登录账号，恢复后立即沿用登录态。
+   */
+  private enterAnonymous(reason: string) {
+    this.useCookie = false;
+    this.accountIndex = 0;
+    this.anonymous = true;
+    this.nextProbeAt = Date.now() + Math.max(this.probeDelay, this.riskCooldownUntil - Date.now());
+    this.service.setAnonymous(true);
+    baoMonitor.log("anonymous", `回退匿名监听：${reason}`, { roomId: this.roomId });
+  }
+
+  /**
+   * 匿名态恢复探测：先用账号池里的账号单独验证一次（不打断当前匿名连接），
+   * 验证通过后再重建为登录连接。避免「探测失败就把仍在工作的匿名连接踢掉」。
+   */
+  private async probeLogin() {
+    if (this.stopped || !this.live || !this.authed || !this.anonymous) return;
+    const pool = await loadAccounts();
+    if (this.stopped || !pool.length) return;
+    const entry = pool[0];
+    try {
+      await fetchDanmuAuth(this.roomId, entry.cookie);
+      console.log("[bao] 匿名态探测成功，切回登录态监听", this.roomId);
+      this.useCookie = true;
+      this.accountIndex = 0;
+      this.riskStreak = 0;
+      this.riskCooldownUntil = 0;
+      this.probeDelay = PROBE_BASE_MS;
+      this.nextProbeAt = 0;
+      this.service.clearAccountFailures();
+      baoMonitor.log("login_restored", "匿名态探测成功，重建登录态连接", {
+        roomId: this.roomId,
+      });
+      this.dropAndRetry(0);
+    } catch (err) {
+      const kind = err instanceof DanmuAuthError ? err.kind : "network";
+      const code = err instanceof DanmuAuthError ? err.code : undefined;
+      const text = err instanceof Error ? err.message : String(err);
+      baoMonitor.log("probe_failed", `匿名态探测登录失败：${text}`, {
+        roomId: this.roomId,
+        code,
+      });
+      if (kind === "credential") this.service.markAccountFailed(entry.cookie, text);
+      if (kind === "risk") {
+        this.riskStreak += 1;
+        this.riskCooldownUntil =
+          Date.now() + Math.min(RISK_MAX_MS, RISK_BASE_MS * 2 ** (this.riskStreak - 1));
+      }
+      this.probeDelay = Math.min(PROBE_MAX_MS, this.probeDelay * 2);
+      this.nextProbeAt =
+        Date.now() + Math.max(this.probeDelay, this.riskCooldownUntil - Date.now());
+    }
+  }
+
+  private dropAndRetry(delayMs?: number) {
     if (this.stopped) return;
     this.instance++;
+    this.authed = false;
     try {
       this.live?.close();
     } catch {
@@ -296,18 +516,21 @@ class RoomConnection {
     this.live = null;
     if (this.healthTimer) clearInterval(this.healthTimer);
     this.healthTimer = null;
-    this.scheduleRetry();
+    this.scheduleRetry(delayMs);
   }
 
-  private scheduleRetry() {
+  private scheduleRetry(delayMs?: number) {
     if (this.stopped || this.retryTimer) return;
     this.retry++;
-    // 同一个房间连续失败 3 次就不再耗在这里，交给 service 切换到下一个房间
-    if (this.retry > 3) {
+    // 同一个房间连续失败多次就不再耗在这里，交给 service 切换到下一个房间
+    if (this.retry > 5) {
       this.service.roomFailed(this.roomId);
       return;
     }
-    const delay = Math.min(60_000, 2_000 * 2 ** Math.min(5, this.retry - 1));
+    const base =
+      delayMs !== undefined ? delayMs : Math.min(60_000, 2_000 * 2 ** Math.min(5, this.retry - 1));
+    const riskWait = this.useCookie ? Math.max(0, this.riskCooldownUntil - Date.now()) : 0;
+    const delay = Math.max(base, riskWait);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       void this.connect();
@@ -330,11 +553,25 @@ class BaoService {
   private rankCache = new Map<number, { at: number; items: RankItem[] }>();
   /** 当前承载连接是否匿名 */
   private anonymous = true;
+  /** 当前登录监听的账号（匿名时为 null） */
+  private activeAccountLabel: string | null = null;
+  private activeAccountSource: BaoAccountSource | null = null;
+  /** 当前账号角色：主账号 / 备用账号（匿名时 null） */
+  private activeAccountRole: "primary" | "backup" | null = null;
+  /** 被判定凭证失效的账号：冷却期内跳过（风控不算失效，不进入这里） */
+  private badAccounts = new Map<string, number>();
+  /** 最近一次成功连接时间：用于判断「长时间未连上」 */
+  private lastConnectedAt: number | null = null;
+  /** 本次断开的起始时间（连接成功时清空；从未连上时为 null） */
+  private disconnectedSince: number | null = null;
+  /** 服务级巡检：识别断连/静默时间段（与单连接的 30s 健康检查互补） */
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
   /** 最近飘屏原始消息（内存环形缓冲，用于排查合成礼物未采集的问题） */
   private noticeLog: BaoNoticeDebug[] = [];
   private state: BaoListenerState = {
     enabled: true,
     connected: false,
+    anonymous: true,
     rooms: [],
     connectedRooms: [],
     startedAt: null,
@@ -363,11 +600,23 @@ class BaoService {
     }
     const rooms = parseRooms();
     this.customRooms = !!(process.env.BAO_ROOMS || process.env.BAO_ROOM_ID);
+    // 先恢复历史异常时间段（若有上次进程遗留的未结束记录，会在此补上结束时间）
+    await baoMonitor.ensureLoaded();
     this.queue = rooms;
     this.queueIndex = 0;
     this.state.rooms = rooms;
     this.state.startedAt = Date.now();
+    baoMonitor.setStartedAt(this.state.startedAt);
+    baoMonitor.log("start", "飘屏监听服务启动", { roomId: rooms[0] });
+    // 从启动瞬间开始就是「没有监听」：先开一段断连时间段，连上后自动结束
+    this.disconnectedSince = this.state.startedAt;
+    baoMonitor.openWindow("disconnected", {
+      start: this.state.startedAt,
+      roomId: rooms[0],
+      reason: "监听服务启动，等待连接",
+    });
     this.connectNext();
+    this.startWatch();
     console.log("[bao] 飘屏监听已启动", { rooms, custom: this.customRooms });
     // 启动后异步回填历史回放记录缺失的 uid/头像，不阻塞监听启动
     void this.enrichSynthIdentities().catch((err) =>
@@ -402,8 +651,118 @@ class BaoService {
     this.state.rooms = [...this.queue];
     const conn = new RoomConnection(this, roomId);
     this.active = conn;
+    baoMonitor.log("room_switch", `当前承载房间 ${roomId}`, { roomId });
     console.log("[bao] 当前承载房间", roomId);
     conn.start();
+  }
+
+  /** 服务级巡检：断连、长时间无飘屏（静默）写入异常时间段 */
+  private startWatch() {
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = setInterval(() => {
+      if (!this.state.enabled) return;
+      const now = Date.now();
+      if (!this.state.connected) {
+        // 任何没有监听的时间段都要留痕：从断开瞬间开始，不设最小间隔
+        if (this.disconnectedSince == null) this.disconnectedSince = now;
+        baoMonitor.openWindow("disconnected", {
+          start: this.disconnectedSince,
+          roomId: this.active?.roomId,
+          reason: this.state.lastError || "连接已断开",
+        });
+        baoMonitor.closeWindow("silent");
+        return;
+      }
+      if (this.state.lastNoticeAt) {
+        // 静默只统计「连上之后没有飘屏」的时长，不把断连期间算进来
+        const silentSince = Math.max(this.state.lastNoticeAt, this.lastConnectedAt ?? 0);
+        if (now - silentSince >= SILENT_WINDOW_MS) {
+          baoMonitor.openWindow("silent", {
+            start: silentSince,
+            roomId: this.active?.roomId,
+            reason: "长时间未收到飘屏广播",
+          });
+        }
+      }
+    }, 30_000);
+  }
+
+  /**
+   * 后台切换监听账号后立即生效：放弃当前连接，按新的账号池重建登录态连接。
+   * 这是「重扫码/改配置后无需重启进程」的关键入口。
+   */
+  restartWithLogin(reason = "后台更新监听账号"): boolean {
+    if (!this.state.enabled) return false;
+    baoMonitor.log("login_restored", reason, { roomId: this.active?.roomId });
+    if (!this.active) {
+      this.connectNext();
+      return true;
+    }
+    this.active.restartLogin();
+    return true;
+  }
+
+  /** 账号凭证失效：冷却期内跳过（仅 credential 类错误，不含风控码） */
+  markAccountFailed(cookie: string, reason: string) {
+    this.badAccounts.set(cookie, Date.now());
+    console.warn("[bao] 监听账号失效，切换备用账号", reason);
+  }
+
+  isAccountFailed(cookie: string): boolean {
+    const at = this.badAccounts.get(cookie);
+    if (!at) return false;
+    if (Date.now() - at > BAD_ACCOUNT_TTL_MS) {
+      this.badAccounts.delete(cookie);
+      return false;
+    }
+    return true;
+  }
+
+  clearAccountFailure(cookie: string) {
+    this.badAccounts.delete(cookie);
+  }
+
+  clearAccountFailures() {
+    this.badAccounts.clear();
+  }
+
+  setAnonymous(anonymous: boolean) {
+    this.anonymous = anonymous;
+    this.state.anonymous = anonymous;
+  }
+
+  setActiveAccount(account: {
+    label: string;
+    source: BaoAccountSource;
+    role: "primary" | "backup";
+  } | null) {
+    this.activeAccountLabel = account?.label ?? null;
+    this.activeAccountSource = account?.source ?? null;
+    this.activeAccountRole = account?.role ?? null;
+  }
+
+  setRoomConnected(roomId: number, connected: boolean) {
+    const set = new Set(this.state.connectedRooms);
+    if (connected) set.add(roomId);
+    else set.delete(roomId);
+    this.state.connectedRooms = [...set];
+    this.state.connected = set.size > 0;
+    if (connected) {
+      this.state.lastError = "";
+      this.lastConnectedAt = Date.now();
+      this.disconnectedSince = null;
+      // 恢复监听：结束断连时间段（切房导致的短暂中断也一并结束）
+      baoMonitor.closeWindow("disconnected");
+    } else {
+      this.state.reconnects++;
+      // 任何原因导致的没有监听都立即留痕：断开瞬间开始计时，不做 60 秒过滤
+      if (this.disconnectedSince == null) this.disconnectedSince = Date.now();
+      baoMonitor.openWindow("disconnected", {
+        start: this.disconnectedSince,
+        roomId,
+        reason: this.state.lastError || "连接断开",
+      });
+    }
   }
 
   /** 由 RoomConnection 在同一房间连续连接失败时调用 */
@@ -415,20 +774,6 @@ class BaoService {
     this.queueIndex++;
     console.warn("[bao] 切换下一个承载房间，当前失败", roomId);
     this.connectNext();
-  }
-
-  setAnonymous(anonymous: boolean) {
-    this.anonymous = anonymous;
-  }
-
-  setRoomConnected(roomId: number, connected: boolean) {
-    const set = new Set(this.state.connectedRooms);
-    if (connected) set.add(roomId);
-    else set.delete(roomId);
-    this.state.connectedRooms = [...set];
-    this.state.connected = set.size > 0;
-    if (connected) this.state.lastError = "";
-    else this.state.reconnects++;
   }
 
   recordError(message: string) {
@@ -475,6 +820,8 @@ class BaoService {
     }
     this.state.noticeCount++;
     this.state.lastNoticeAt = noticeTs;
+    // 飘屏恢复：结束「静默」异常时间段（未开启时是空操作）
+    baoMonitor.closeWindow("silent");
 
     const rawText = JSON.stringify(msg);
     const debug: BaoNoticeDebug = {
@@ -896,12 +1243,13 @@ class BaoService {
     return baoStore.list(q, limit, offset);
   }
 
-  health() {
+  health(): BaoListenerHealth {
     return {
       enabled: this.state.enabled,
       connected: this.state.connected,
       /** true=匿名连接（未用登录账号），页面据此提示“昵称收集中” */
       anonymous: this.anonymous,
+      roomId: this.active?.roomId ?? null,
       rooms: this.state.rooms,
       connectedRooms: this.state.connectedRooms,
       startedAt: this.state.startedAt,
@@ -913,6 +1261,11 @@ class BaoService {
       lastError: this.state.lastError,
       total: baoStore.stats().total,
       latestAt: baoStore.recent(1)[0]?.ts ?? null,
+      accountLabel: this.activeAccountLabel,
+      accountSource: this.activeAccountSource,
+      accountRole: this.activeAccountRole,
+      anonymousSince: baoMonitor.activeWindow("anonymous")?.start ?? null,
+      riskCooldownUntil: this.active?.getRiskCooldownUntil() || null,
     };
   }
 }

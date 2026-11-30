@@ -1,0 +1,370 @@
+/**
+ * bao 飘屏监听的账号配置（与红包扫描账号完全独立）
+ *
+ * 为什么独立：红包扫描是高频请求，容易触发 -352/-412，风控按账号/设备维度累积；
+ * 若监听复用扫描账号，扫描被风控时监听会取不到弹幕 token 而被迫降级匿名（覆盖率只剩约 1/10）。
+ * 因此监听使用单独选择的主账号 + 备用账号，后台可随时切换。
+ *
+ * 存储：.data/bao/listener-config.json
+ * 兼容：未单独配置时，回退沿用 .data/lottery-scan-config.json 里的红包扫描账号（旧行为）。
+ */
+import fs from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { getBuvidCookie } from "@/lib/bilibili/client";
+import type {
+  BaoAccountSource,
+  BaoListenerAccountConfigView,
+  BaoListenerAccountView,
+} from "./types";
+
+const DATA_DIR = path.join(process.cwd(), ".data", "bao");
+const CONFIG_FILE = path.join(DATA_DIR, "listener-config.json");
+const LEGACY_SCAN_CONFIG = path.join(process.cwd(), ".data", "lottery-scan-config.json");
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
+/** 账号池缓存：短缓存避免重连抖动时反复读盘；后台写入时立即失效 */
+const CACHE_MS = 15_000;
+/** 备用账号上限 */
+export const MAX_BACKUP_ACCOUNTS = 3;
+
+export type StoredBaoAccount = {
+  cookie: string;
+  uid: number;
+  uname: string;
+  face?: string;
+  source: Exclude<BaoAccountSource, "env" | "legacy">;
+  updatedAt: string;
+};
+
+export type StoredBaoAccountConfig = {
+  primary: StoredBaoAccount | null;
+  backups: StoredBaoAccount[];
+  updatedAt?: string;
+};
+
+export type ListenerPoolEntry = {
+  cookie: string;
+  label: string;
+  source: BaoAccountSource;
+};
+
+let configCache: { at: number; config: StoredBaoAccountConfig } | null = null;
+let poolCache: { at: number; entries: ListenerPoolEntry[] } | null = null;
+
+export function invalidateListenerAccountCache(): void {
+  configCache = null;
+  poolCache = null;
+}
+
+async function readJson<T>(file: string, fallback: T): Promise<T> {
+  try {
+    const raw = await fs.readFile(file, "utf8");
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeStored(value: unknown): StoredBaoAccount | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const cookie = typeof v.cookie === "string" ? v.cookie.trim() : "";
+  if (!cookie) return null;
+  return {
+    cookie,
+    uid: Number(v.uid) || 0,
+    uname: String(v.uname ?? ""),
+    face: typeof v.face === "string" && v.face ? v.face : undefined,
+    source: v.source === "tv" ? "tv" : "session",
+    updatedAt: typeof v.updatedAt === "string" ? v.updatedAt : new Date().toISOString(),
+  };
+}
+
+async function readConfig(): Promise<StoredBaoAccountConfig> {
+  if (configCache && Date.now() - configCache.at < CACHE_MS) return configCache.config;
+  const raw = await readJson<Record<string, unknown>>(CONFIG_FILE, {});
+  const config: StoredBaoAccountConfig = {
+    primary: normalizeStored(raw.primary),
+    backups: Array.isArray(raw.backups)
+      ? raw.backups.map(normalizeStored).filter((a): a is StoredBaoAccount => !!a)
+      : [],
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+  };
+  configCache = { at: Date.now(), config };
+  return config;
+}
+
+async function writeConfig(config: StoredBaoAccountConfig): Promise<void> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const payload: StoredBaoAccountConfig = { ...config, updatedAt: new Date().toISOString() };
+  const tmp = `${CONFIG_FILE}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(payload, null, 2), "utf8");
+  await fs.rename(tmp, CONFIG_FILE);
+  invalidateListenerAccountCache();
+}
+
+/** 凭证指纹：用于后台标识/移除账号，不暴露 Cookie 本身 */
+export function accountId(cookie: string): string {
+  return createHash("sha1").update(cookie).digest("hex").slice(0, 12);
+}
+
+function cookieTail(cookie: string): string {
+  return cookie.slice(-6);
+}
+
+function viewOf(account: StoredBaoAccount): BaoListenerAccountView {
+  return {
+    id: accountId(account.cookie),
+    uid: account.uid,
+    uname: account.uname,
+    face: account.face,
+    source: account.source,
+    updatedAt: account.updatedAt,
+    cookieTail: cookieTail(account.cookie),
+  };
+}
+
+function envCookie(): string {
+  return (process.env.BAO_COOKIE ?? "").trim();
+}
+
+/** 旧行为：未单独配置监听账号时，沿用红包扫描账号 */
+async function readLegacyAccount(): Promise<StoredBaoAccount | null> {
+  const raw = await readJson<{ account?: Record<string, unknown> | null }>(LEGACY_SCAN_CONFIG, {});
+  const account = raw.account;
+  if (!account) return null;
+  const cookie = typeof account.cookie === "string" ? account.cookie.trim() : "";
+  if (!cookie) return null;
+  return {
+    cookie,
+    uid: Number(account.uid) || 0,
+    uname: String(account.uname ?? ""),
+    face: typeof account.face === "string" && account.face ? account.face : undefined,
+    source: account.source === "tv" ? "tv" : "session",
+    updatedAt: typeof account.updatedAt === "string" ? account.updatedAt : "",
+  };
+}
+
+/**
+ * 监听账号池（按优先级：主账号 → 备用账号）。
+ * 环境变量 BAO_COOKIE 优先级最高，设置后后台选择的账号不生效。
+ */
+export async function loadListenerAccountPool(): Promise<ListenerPoolEntry[]> {
+  if (poolCache && Date.now() - poolCache.at < CACHE_MS) return poolCache.entries;
+  const env = envCookie();
+  if (env) {
+    const entries: ListenerPoolEntry[] = [{ cookie: env, label: "环境变量 BAO_COOKIE", source: "env" }];
+    poolCache = { at: Date.now(), entries };
+    return entries;
+  }
+  const config = await readConfig();
+  const stored = [config.primary, ...config.backups].filter(
+    (a): a is StoredBaoAccount => !!a,
+  );
+  if (stored.length) {
+    const entries = stored.map((a) => ({
+      cookie: a.cookie,
+      label: a.uname || `UID${a.uid || "?"}`,
+      source: a.source as BaoAccountSource,
+    }));
+    poolCache = { at: Date.now(), entries };
+    return entries;
+  }
+  const legacy = await readLegacyAccount();
+  const entries: ListenerPoolEntry[] = legacy
+    ? [
+        {
+          cookie: legacy.cookie,
+          label: `${legacy.uname || `UID${legacy.uid || "?"}`}（沿用红包扫描账号）`,
+          source: "legacy",
+        },
+      ]
+    : [];
+  poolCache = { at: Date.now(), entries };
+  return entries;
+}
+
+/** 后台展示用：账号配置（不含 Cookie 明文） */
+export async function getListenerAccountConfigView(): Promise<BaoListenerAccountConfigView> {
+  const env = envCookie();
+  if (env) {
+    return {
+      primary: {
+        id: accountId(env),
+        uid: 0,
+        uname: "环境变量 BAO_COOKIE",
+        source: "env",
+        updatedAt: "",
+        cookieTail: cookieTail(env),
+        env: true,
+      },
+      backups: [],
+      origin: "env",
+    };
+  }
+  const config = await readConfig();
+  if (config.primary || config.backups.length) {
+    return {
+      primary: config.primary ? viewOf(config.primary) : null,
+      backups: config.backups.map(viewOf),
+      origin: "config",
+    };
+  }
+  const legacy = await readLegacyAccount();
+  if (legacy) {
+    return {
+      primary: { ...viewOf(legacy), source: "legacy" },
+      backups: [],
+      origin: "legacy",
+    };
+  }
+  return { primary: null, backups: [], origin: "none" };
+}
+
+type VerifyResult =
+  | { ok: true; uid: number; uname: string; face?: string; warning?: string }
+  | { ok: false; message: string };
+
+/** 校验 Cookie 是否登录有效；风控码(-352/-412)不算失败，只提示稍后验证 */
+async function verifyAccountCookie(cookie: string): Promise<VerifyResult> {
+  if (!/SESSDATA=/i.test(cookie)) {
+    return { ok: false, message: "Cookie 中缺少 SESSDATA，无法用于登录监听" };
+  }
+  const buvid = await getBuvidCookie().catch(() => "");
+  const full = buvid && !/buvid3=/i.test(cookie) ? `${buvid}; ${cookie}` : cookie;
+  const fallbackUid = Number(cookie.match(/DedeUserID=(\d+)/i)?.[1] ?? 0);
+  let json: {
+    code?: number;
+    message?: string;
+    data?: { isLogin?: boolean; mid?: number; uname?: string; face?: string };
+  };
+  try {
+    const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+      headers: {
+        "user-agent": UA,
+        referer: "https://www.bilibili.com/",
+        cookie: full,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    json = (await res.json()) as typeof json;
+  } catch (err) {
+    return {
+      ok: false,
+      message: `无法校验账号（网络错误）：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (json?.code === -352 || json?.code === -412) {
+    return {
+      ok: true,
+      uid: fallbackUid,
+      uname: `UID${fallbackUid || "?"}`,
+      warning: `B站风控中（${json.code}），账号已保存但暂未完成验证`,
+    };
+  }
+  if (json?.code === 0 && json.data?.isLogin) {
+    return {
+      ok: true,
+      uid: Number(json.data.mid) || fallbackUid,
+      uname: String(json.data.uname ?? "") || `UID${fallbackUid || "?"}`,
+      face: json.data.face || undefined,
+    };
+  }
+  return {
+    ok: false,
+    message: `Cookie 无效或登录已失效（code=${json?.code ?? "unknown"}）`,
+  };
+}
+
+async function buildStoredAccount(
+  cookie: string,
+  source: Exclude<BaoAccountSource, "env" | "legacy">,
+): Promise<{ ok: true; account: StoredBaoAccount; warning?: string } | { ok: false; message: string }> {
+  const trimmed = cookie.trim();
+  if (!trimmed) return { ok: false, message: "Cookie 不能为空" };
+  const verified = await verifyAccountCookie(trimmed);
+  if (!verified.ok) return verified;
+  return {
+    ok: true,
+    warning: verified.warning,
+    account: {
+      cookie: trimmed,
+      uid: verified.uid,
+      uname: verified.uname,
+      face: verified.face,
+      source: source === "tv" ? "tv" : "session",
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+export async function setListenerPrimary(
+  cookie: string,
+  source: "session" | "tv",
+): Promise<{ ok: boolean; message: string }> {
+  const config = await readConfig();
+  const trimmed = cookie.trim();
+  if (!trimmed) {
+    await writeConfig({ ...config, primary: null });
+    return { ok: true, message: "已清除监听主账号，将回退到备用账号或匿名监听" };
+  }
+  const built = await buildStoredAccount(trimmed, source);
+  if (!built.ok) return { ok: false, message: built.message };
+  const backups = config.backups.filter((a) => a.cookie !== built.account.cookie);
+  await writeConfig({ primary: built.account, backups });
+  return {
+    ok: true,
+    message: built.warning
+      ? `${built.warning}（${built.account.uname}）`
+      : `监听主账号已设置：${built.account.uname}`,
+  };
+}
+
+export async function addListenerBackup(
+  cookie: string,
+  source: "session" | "tv",
+): Promise<{ ok: boolean; message: string }> {
+  let config = await readConfig();
+  // 兼容旧行为：当前主账号来自红包扫描账号（尚未写入监听配置）时，
+  // 首次添加备用账号要把它一并固化为主账号，否则会意外丢掉主账号。
+  if (!config.primary && !config.backups.length) {
+    const legacy = await readLegacyAccount();
+    if (legacy) config = { ...config, primary: legacy };
+  }
+  const trimmed = cookie.trim();
+  if (!trimmed) return { ok: false, message: "Cookie 不能为空" };
+  if (config.primary?.cookie === trimmed) {
+    return { ok: false, message: "该账号已作为监听主账号" };
+  }
+  if (config.backups.some((a) => a.cookie === trimmed)) {
+    return { ok: false, message: "该账号已在备用账号列表中" };
+  }
+  if (config.backups.length >= MAX_BACKUP_ACCOUNTS) {
+    return { ok: false, message: `备用账号最多 ${MAX_BACKUP_ACCOUNTS} 个` };
+  }
+  const built = await buildStoredAccount(trimmed, source);
+  if (!built.ok) return { ok: false, message: built.message };
+  await writeConfig({ ...config, backups: [...config.backups, built.account] });
+  return {
+    ok: true,
+    message: built.warning
+      ? `${built.warning}（${built.account.uname}）`
+      : `已添加备用账号：${built.account.uname}`,
+  };
+}
+
+export async function removeListenerBackup(id: string): Promise<{ ok: boolean; message: string }> {
+  const config = await readConfig();
+  const next = config.backups.filter((a) => accountId(a.cookie) !== id);
+  if (next.length === config.backups.length) {
+    return { ok: false, message: "备用账号不存在" };
+  }
+  await writeConfig({ ...config, backups: next });
+  return { ok: true, message: "已移除备用账号" };
+}
+
+export async function clearListenerAccounts(): Promise<{ ok: boolean; message: string }> {
+  await writeConfig({ primary: null, backups: [] });
+  return { ok: true, message: "已清空监听账号，将回退到红包扫描账号或匿名监听" };
+}

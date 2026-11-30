@@ -31,10 +31,17 @@ const nextConfig: NextConfig = {
   },
   // 允许局域网/设备通过开发服务器 IP 访问（否则客户端 JS 不加载，页面交互失效）
   // 本地开发默认使用 localhost，避免切换网络环境后 IP 变化导致页面/API 请求失败。
+  // 注意：必须同时放行 127.0.0.1 / [::1]。Next dev 会拦截跨源访问 /_next/hmr，
+  // HMR WebSocket 连不上时客户端会反复整页 reload（表现为窗口闪烁 + 控制台循环输出）。
   allowedDevOrigins: [
     "http://localhost:3000",
     "http://localhost",
     "localhost",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1",
+    "127.0.0.1",
+    "http://[::1]:3000",
+    "[::1]",
     "http://192.168.1.2:3000",
     "http://192.168.1.2",
     "192.168.1.2",

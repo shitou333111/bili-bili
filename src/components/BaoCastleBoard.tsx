@@ -905,6 +905,8 @@ export type BaoHealth = {
   lastNoticeAt?: number | null;
   /** 当前连接是否为匿名（未使用登录账号） */
   anonymous?: boolean;
+  /** 当前登录监听账号角色：主账号 / 备用账号 */
+  accountRole?: "primary" | "backup" | null;
   lastError?: string;
 };
 
@@ -1332,15 +1334,18 @@ export default function BaoCastleBoard() {
   const firstDot = (stats?.firstDate ?? "").replace(/-/g, ".");
   /* 标题显示当前列表的城堡总数（未选中图表时等于该时间段总数） */
   const shownCastles = castleTotal || counts[period];
+  // 指示灯：灰=未监听/断开，红=匿名监听（数据不完整），黄=备用账号监听，绿=主账号正常监听
   const status = !health
     ? { text: "正在获取收集状态…", dot: "bg-black/20" }
     : !health.enabled
-      ? { text: "收集未开启", dot: "bg-black/25" }
-      : health.connected
-        ? health.anonymous
-          ? { text: "昵称收集中", dot: "bg-[#e0a800]" }
-          : { text: "收集中", dot: "bg-[#1f9d63]" }
-        : { text: "收集重连中", dot: "bg-[#e0a800]" };
+      ? { text: "收集未开启", dot: "bg-black/30" }
+      : !health.connected
+        ? { text: "收集断开", dot: "bg-black/30" }
+        : health.anonymous
+          ? { text: "匿名收集中", dot: "bg-[#e5484d]" }
+          : health.accountRole === "backup"
+            ? { text: "备用收集中", dot: "bg-[#e6a23c]" }
+            : { text: "收集中", dot: "bg-[#1f9d63]" };
   const lastCastleAt = health?.lastCastleAt ?? health?.latestAt ?? null;
   const lastRecordText = lastCastleAt ? `最近记录 ${agoText(lastCastleAt)}` : "暂无记录";
 

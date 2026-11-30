@@ -657,6 +657,7 @@ export default function LotteryScanAdmin() {
             </div>
             <p className="text-[10px] text-black/40">
               扫码成功后点「设为扫描账号」，扫描即改用这里拿到的 Cookie，并立即替换原来的扫描账号（同一个账号的两条 Cookie 也视为不同凭证）。TV 登录不会写入本机登录会话，因此不会替换下方账号列表中的会话。
+              该 Cookie 也会出现在下方「bao 飘屏监听」卡片里，可作为监听主账号或备用账号（与扫描账号相互独立）。
             </p>
             {tvQr && tvQr.status === "success" ? (
               <div className="flex items-center gap-2 rounded border border-indigo-500/25 bg-indigo-500/[0.04] p-2">

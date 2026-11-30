@@ -24,6 +24,8 @@ export type BaoCastleRecord = {
 export type BaoListenerState = {
   enabled: boolean;
   connected: boolean;
+  /** 当前连接是否匿名（未使用登录账号） */
+  anonymous: boolean;
   rooms: number[];
   connectedRooms: number[];
   startedAt: number | null;
@@ -33,6 +35,122 @@ export type BaoListenerState = {
   noticeCount: number;
   reconnects: number;
   lastError: string;
+};
+
+/** 监听账号凭证来源：本机登录会话 / TV 扫码登录 / 环境变量强制指定 / 沿用红包扫描账号 */
+export type BaoAccountSource = "session" | "tv" | "env" | "legacy";
+
+/** 对外可见的监听账号（不回传完整 Cookie） */
+export type BaoListenerAccountView = {
+  /** 凭证指纹：用于后台按账号移除备用账号 */
+  id: string;
+  uid: number;
+  uname: string;
+  face?: string;
+  source: BaoAccountSource;
+  updatedAt: string;
+  cookieTail: string;
+  /** true=来自环境变量 BAO_COOKIE，后台选择不生效 */
+  env?: boolean;
+};
+
+export type BaoListenerAccountConfigView = {
+  primary: BaoListenerAccountView | null;
+  backups: BaoListenerAccountView[];
+  /**
+   * 账号来源：
+   * - env：环境变量 BAO_COOKIE 强制指定
+   * - config：后台单独配置的监听账号
+   * - legacy：未单独配置时沿用红包扫描账号
+   * - none：无可用账号，只能匿名监听
+   */
+  origin: "env" | "config" | "legacy" | "none";
+};
+
+export type BaoAnomalyKind = "anonymous" | "disconnected" | "silent";
+
+/** 监听异常时间段（断开 / 非登录态 / 长时间收不到飘屏） */
+export type BaoAnomalyWindow = {
+  kind: BaoAnomalyKind;
+  start: number;
+  /** 未结束的时间段没有 end */
+  end?: number;
+  roomId?: number;
+  reason?: string;
+};
+
+export type BaoListenerEventType =
+  | "start"
+  | "stop"
+  | "connected"
+  | "disconnected"
+  | "anonymous"
+  | "login_restored"
+  | "auth_failed"
+  | "risk"
+  | "silent"
+  | "silent_end"
+  | "room_switch"
+  | "probe_failed";
+
+export type BaoListenerEvent = {
+  ts: number;
+  type: BaoListenerEventType;
+  message: string;
+  roomId?: number;
+  code?: number;
+};
+
+export type BaoMonitorToday = {
+  anonymousMs: number;
+  disconnectedMs: number;
+  silentMs: number;
+};
+
+export type BaoMonitorSnapshot = {
+  /** 当前仍未结束的异常时间段 */
+  active: BaoAnomalyWindow[];
+  /** 最近的已结束时间段（新→旧） */
+  windows: BaoAnomalyWindow[];
+  /** 今日（Asia/Shanghai）各类异常累计时长 */
+  today: BaoMonitorToday;
+  /** 最近事件（新→旧） */
+  events: BaoListenerEvent[];
+  /** 监听服务本次启动时间（用于计算登录态覆盖率） */
+  startedAt: number | null;
+};
+
+export type BaoListenerHealth = {
+  enabled: boolean;
+  connected: boolean;
+  anonymous: boolean;
+  roomId: number | null;
+  rooms: number[];
+  connectedRooms: number[];
+  startedAt: number | null;
+  lastMessageAt: number | null;
+  lastNoticeAt: number | null;
+  lastCastleAt: number | null;
+  noticeCount: number;
+  reconnects: number;
+  lastError: string;
+  total: number;
+  latestAt: number | null;
+  /** 当前登录监听账号昵称（匿名时为 null） */
+  accountLabel: string | null;
+  accountSource: BaoAccountSource | null;
+  /** 当前账号角色：主账号 / 备用账号（匿名时 null） */
+  accountRole: "primary" | "backup" | null;
+  /** 本次匿名监听的起始时间（登录态恢复后清空） */
+  anonymousSince: number | null;
+  /** 风控退避截止时间（大于当前时间表示正在等待） */
+  riskCooldownUntil: number | null;
+};
+
+export type BaoListenerAdminSnapshot = {
+  config: BaoListenerAccountConfigView;
+  health: BaoListenerHealth;
+  monitor: BaoMonitorSnapshot;
 };
 
 export type BaoStats = {
