@@ -41,6 +41,7 @@ type Body = {
   plazaUrl?: string;
   plazaIntervalMs?: number;
   cookie?: string;
+  source?: "session" | "tv";
   uid?: number;
 };
 
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
       break;
     }
     case "setAccount": {
-      const result = await setScanAccount(body.cookie ?? "");
+      const result = await setScanAccount(body.cookie ?? "", body.source === "tv" ? "tv" : "session");
       if (!result.ok) {
         return NextResponse.json({ code: -1, message: result.message });
       }

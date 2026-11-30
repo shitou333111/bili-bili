@@ -150,6 +150,7 @@ export async function POST(request: Request) {
           roomId: Number(a.roomId) || 0,
           uid: Number(a.uid) || 0,
           enabled: a.enabled !== false,
+          kind: a.kind === "external" ? "external" : "builtin",
           algorithmType: String(a.algorithmType || "stone-gongfang"),
           algorithmParams: a.algorithmParams && typeof a.algorithmParams === "object"
             ? a.algorithmParams

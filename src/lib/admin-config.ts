@@ -195,9 +195,15 @@ export type SimulatorActivityConfig = {
   uid: number;
   /** 是否启用（在模拟器页面显示该活动入口） */
   enabled: boolean;
-  /** 算法类型：对应 activities/algorithms.ts 注册表中的键 */
+  /**
+   * 活动类型：
+   * - builtin（默认）：站内活动页 + 拦截 API 的 mock 算法；
+   * - external：直接引用第三方做好的模拟器网页，仅注入底部致谢/免责 banner。
+   */
+  kind?: "builtin" | "external";
+  /** 算法类型：对应 activities/algorithms.ts 注册表中的键（仅 builtin 使用） */
   algorithmType: string;
-  /** 算法类型专属参数（透传给 mock-shim 的 CONFIG） */
+  /** 算法类型专属参数（透传给 mock-shim 的 CONFIG，仅 builtin 使用） */
   algorithmParams?: SimulatorAlgorithmParams;
 };
 

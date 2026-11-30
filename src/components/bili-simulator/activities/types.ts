@@ -43,6 +43,12 @@ export interface ActivityConfig {
   /** 活动是否启用（配置切换时保留停用的活动） */
   enabled: boolean;
   /**
+   * 活动类型：
+   * - builtin（默认）：B站活动页 + 拦截 API 的 mock 算法；
+   * - external：直接引用第三方模拟器网页（不注入 mock，仅在页面底部加致谢 banner）。
+   */
+  kind?: "builtin" | "external";
+  /**
    * 算法类型：对应 algorithms.ts 注册表中的一个键，决定 mock-shim 使用哪套 mock 算法
    * 返回当前活动页面的模拟数据。缺省按 "stone-gongfang"（晶石工坊）处理。
    */

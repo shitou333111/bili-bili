@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createHash } from "crypto";
 import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
+import { fetchBilibiliJson } from "@/lib/bilibili/client";
 
 export const dynamic = "force-dynamic";
 
@@ -131,13 +132,34 @@ export async function POST(request: Request) {
         .map((c) => `${c.name}=${c.value}`)
         .join("; ");
       const cookie = fromList || cookieFromUrl(res.data.url);
+      const mid = parseMid(cookie);
+      // 用登录后的 Cookie 拉一次 nav，拿到昵称/头像用于展示账号状态
+      let uname = "";
+      let face = "";
+      try {
+        const nav = await fetchBilibiliJson<{
+          code: number;
+          data?: { isLogin?: boolean; uname?: string; face?: string };
+        }>({
+          url: "https://api.bilibili.com/x/web-interface/nav",
+          cookie,
+        });
+        if (nav.code === 0 && nav.data?.isLogin) {
+          uname = nav.data.uname ?? "";
+          face = nav.data.face ?? "";
+        }
+      } catch {
+        // 昵称/头像获取失败不影响登录本身
+      }
       return NextResponse.json({
         code: 0,
         data: {
           status: "success",
-          message: "扫描成功，已获取登录 Cookie",
+          message: "",
           cookie,
-          mid: parseMid(cookie),
+          mid,
+          uname,
+          face,
           token: res.data.token_info?.access_token ?? "",
         },
       });

@@ -48,8 +48,10 @@ export async function openActivityNative(
   if (!isTauriRuntime()) return false;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    const mockConfig: Record<string, unknown> = buildMockConfig(config);
-    if (slotState && Object.keys(slotState).length > 0) {
+    const external = config.kind === "external";
+    // 外部模拟器不做任何 mock，直接加载第三方网页（原生层会在页面底部注入致谢 banner）
+    const mockConfig: Record<string, unknown> = external ? {} : buildMockConfig(config);
+    if (!external && slotState && Object.keys(slotState).length > 0) {
       mockConfig.slot_state = slotState;
     }
     await invoke("open_activity_panel", {
@@ -57,6 +59,7 @@ export async function openActivityNative(
         url: buildActivityUrl(config),
         title: config.title,
         mockConfig,
+        external,
       },
     });
     return true;

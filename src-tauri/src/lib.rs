@@ -78,6 +78,20 @@ async fn fetch_json(url: String) -> Result<Value, String> {
     serde_json::from_str(&body).map_err(|e| format!("JSON解析失败: {} body: {}", e, &body[..body.len().min(200)]))
 }
 
+/// 在系统默认浏览器中打开链接。
+/// 外部模拟器 banner 里的「原网址」通过它打开：注入的 WebView 内直接点 <a> 会在
+/// 当前 WebView 里导航（离开模拟器页面、丢掉 banner），因此统一交给系统浏览器。
+#[tauri::command]
+fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("仅支持 http/https 链接".to_string());
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("打开外部浏览器失败: {e}"))
+}
+
 #[tauri::command]
 fn debug_acl(webview: tauri::Webview) -> String {
     let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
@@ -220,6 +234,70 @@ fn activity_title_bar_script(title: &str, top_offset: f64) -> String {
   setInterval(keep, 400);
 }})();"##
     )
+}
+
+/// 外部模拟器页面底部的致谢 / 免责 banner。
+///
+/// 外部网页属于第三方，无法修改其内容，只能在原生 WebView 里注入一段说明。
+/// banner 以普通文档流追加在页面内容之后（不是固定悬浮条），只有滚动到页面底部才可见；
+/// 页面重新挂载（SPA）后会被自动补回。banner 末尾展示外部模拟器原网址并可点击。
+fn external_activity_banner_script(url: &str) -> String {
+    // JSON 字符串字面量即为合法的 JS 字符串字面量，避免手工转义引号/反斜杠
+    let url_js = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_string());
+    const TEMPLATE: &str = r##"(function () {
+  if (window.__BILI_EXTERNAL_BANNER__) return;
+  window.__BILI_EXTERNAL_BANNER__ = true;
+  var URL = __BILI_EXTERNAL_URL__;
+  var TEXT = "这个模拟器是直接引用的他人的👍。感谢/赞善，请根据本页面的原作者信息。如果原作者觉得不妥，可以联系我删除。";
+  var ID = "__bili_external_banner__";
+  function mount() {
+    try {
+      if (!document.body) return false;
+      if (document.getElementById(ID)) return true;
+      var el = document.createElement("div");
+      el.id = ID;
+      el.style.cssText =
+        "position:relative;z-index:2147483646;box-sizing:border-box;" +
+        "width:100%;margin-top:8px;padding:8px 12px;" +
+        "background:rgba(0,0,0,0.78);color:#fff;" +
+        "font-size:12px;line-height:1.5;text-align:center;" +
+        "font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;";
+      var line1 = document.createElement("div");
+      line1.textContent = TEXT;
+      var line2 = document.createElement("div");
+      line2.style.marginTop = "2px";
+      line2.appendChild(document.createTextNode("原网址 "));
+      var a = document.createElement("a");
+      a.href = URL;
+      a.textContent = URL;
+      a.style.cssText = "color:#7cc4ff;text-decoration:underline;word-break:break-all;cursor:pointer;";
+      // 点击在原网址 → 交给系统浏览器打开，避免在当前 WebView 内导航导致模拟器页面被替换
+      a.addEventListener("click", function (ev) {
+        try {
+          if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return;
+          ev.preventDefault();
+          window.__TAURI_INTERNALS__.invoke("open_external_url", { url: URL }).catch(function () {
+            try { window.open(URL, "_blank"); } catch (e) {}
+          });
+        } catch (e) {}
+      });
+      line2.appendChild(a);
+      el.appendChild(line1);
+      el.appendChild(line2);
+      document.body.appendChild(el);
+      return true;
+    } catch (e) { return false; }
+  }
+  function keep() {
+    try {
+      if (!document.body) { setTimeout(keep, 100); return; }
+      if (!document.getElementById(ID)) mount();
+    } catch (e) {}
+  }
+  keep();
+  setInterval(keep, 400);
+})();"##;
+    TEMPLATE.replace("__BILI_EXTERNAL_URL__", &url_js)
 }
 
 /// 读取页面最大宽度（单一源头：src/lib/page-config.json，TypeScript 也读同一文件）。
@@ -371,6 +449,11 @@ async fn open_activity_panel(app: tauri::AppHandle, config: Value) -> Result<(),
         .get("title")
         .and_then(|v| v.as_str())
         .unwrap_or("活动");
+    // 外部模拟器：直接引用第三方网页，不注入 mock，仅在底部加致谢/免责 banner
+    let external = config
+        .get("external")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let parsed_url: tauri::Url = url
         .parse()
@@ -453,13 +536,19 @@ async fn open_activity_panel(app: tauri::AppHandle, config: Value) -> Result<(),
         // 高占主窗口下方 2/3。无论软件窗口如何缩放，活动页都只落在模拟器页面范围内。
         let (position, size) = activity_panel_rect(&main_window)?;
 
-        let builder = WebviewBuilder::new(ACTIVITY_PANEL_LABEL, WebviewUrl::External(parsed_url))
-            .initialization_script(inject_config)
-            .initialization_script(mock_shim)
+        let mut builder = WebviewBuilder::new(ACTIVITY_PANEL_LABEL, WebviewUrl::External(parsed_url))
             .initialization_script(&title_bar_script)
             // 仅阻止 B站 登录页跳转（跳过登录）。关闭由标题栏脚本通过 IPC 调用
             // close_activity_panel 完成（close-activity:// 旧导航方案已废弃）。
             .on_navigation(|nav_url| !is_login_url(nav_url.as_str()));
+        if external {
+            let banner = external_activity_banner_script(url);
+            builder = builder.initialization_script(&banner);
+        } else {
+            builder = builder
+                .initialization_script(inject_config)
+                .initialization_script(mock_shim);
+        }
 
         let webview = main_window
             .add_child(builder, position, size)
@@ -484,17 +573,23 @@ async fn open_activity_panel(app: tauri::AppHandle, config: Value) -> Result<(),
         }
 
         eprintln!("[BILI-ANDROID] open_activity_panel: 首次创建面板（独立 Activity）");
-        let builder = WebviewWindowBuilder::new(
+        let mut builder = WebviewWindowBuilder::new(
             &app,
             ACTIVITY_PANEL_LABEL,
             WebviewUrl::External(parsed_url),
         )
         .activity_name("ActivityPanelActivity")
-        .initialization_script(inject_config)
-        .initialization_script(mock_shim)
         .initialization_script(&title_bar_script)
         // 仅阻止 B站 登录页跳转（跳过登录）。关闭由标题栏脚本通过 IPC 调用 close_activity_panel
         .on_navigation(|nav_url| !is_login_url(nav_url.as_str()));
+        if external {
+            let banner = external_activity_banner_script(url);
+            builder = builder.initialization_script(&banner);
+        } else {
+            builder = builder
+                .initialization_script(inject_config)
+                .initialization_script(mock_shim);
+        }
 
         // 新窗口创建时即 startActivity，自动成为前台全屏内容
         let panel = builder
@@ -518,16 +613,23 @@ async fn open_activity_panel(app: tauri::AppHandle, config: Value) -> Result<(),
             return Ok(());
         }
 
-        let builder = WebviewWindowBuilder::new(
+        let mut builder = WebviewWindowBuilder::new(
             &app,
             ACTIVITY_PANEL_LABEL,
             WebviewUrl::External(parsed_url),
         )
-        .initialization_script(inject_config)
-        .initialization_script(mock_shim)
         .initialization_script(&title_bar_script)
-        // 仅阻止 B站 登录页跳转（跳过登录）。关闭由标题栏脚本通过 IPC 调用 close_activity_panel
+        // 仅阻止 B站 登录页跳转（跳过登录）。关闭由标题栏脚本通过 IPC 调用
+        // close_activity_panel 完成（close-activity:// 旧导航方案已废弃）。
         .on_navigation(|nav_url| !is_login_url(nav_url.as_str()));
+        if external {
+            let banner = external_activity_banner_script(url);
+            builder = builder.initialization_script(&banner);
+        } else {
+            builder = builder
+                .initialization_script(inject_config)
+                .initialization_script(mock_shim);
+        }
 
         let panel = builder
             .build()
@@ -2198,6 +2300,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             debug_acl,
             fetch_json,
+            open_external_url,
             open_activity_panel,
             close_activity_panel,
             open_real_activity_panel,

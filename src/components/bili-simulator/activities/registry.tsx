@@ -23,7 +23,7 @@ import { serverFetch } from "@/lib/server-api";
 
 /**
  * 把远程活动配置归一化为 ActivityConfig。
- * 远程 admin 配置格式：{ id, title, entryImage, urlTemplate, roomId, uid, enabled, algorithmType, algorithmParams }
+ * 远程 admin 配置格式：{ id, title, entryImage, urlTemplate, roomId, uid, enabled, kind, algorithmType, algorithmParams }
  */
 function toActivityConfig(raw: unknown): ActivityConfig | null {
   const a = raw as Record<string, any>;
@@ -32,12 +32,14 @@ function toActivityConfig(raw: unknown): ActivityConfig | null {
   if (typeof url !== "string" || !url) return null;
   // roomId/uid 未配置（0）时，回退到 URL 模板中自带的字面参数作为默认值
   const fromUrl = extractRoomUidFromUrl(url);
+  const kind: ActivityConfig["kind"] = a.kind === "external" ? "external" : "builtin";
   return {
     id: String(a.id || url),
     title: String(a.title || "活动"),
     entryImage: String(a.entryImage || ""),
     pageType: (a.pageType as ActivityConfig["pageType"]) || "iframe",
     mode: resolveActivityMode(),
+    kind,
     params: {
       roomId: Number(a.roomId ?? a.params?.roomId ?? 0) || fromUrl.roomId || 0,
       uid: Number(a.uid ?? a.params?.uid ?? 0) || fromUrl.uid || 0,

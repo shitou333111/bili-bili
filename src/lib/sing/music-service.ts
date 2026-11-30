@@ -9,7 +9,7 @@
  * 二进制查找顺序：MUSIC_SERVICE_BIN → .tools/music-service/music-service[.exe]
  * 找不到时统一返回 service_unavailable（由 API/UI 给出明确文案）。
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -308,9 +308,93 @@ export interface MusicAccountStatus {
   cookieKeys?: string[];
 }
 
+// ==================== serve 自动拉起（本地开发） ====================
+// 生产环境由部署脚本常驻 serve 进程；本地 `next dev` 不会启动它，
+// 管理页就会一直显示"音乐服务未就绪"。这里在探测不到服务且本地存在二进制时自动拉起。
+let serveBoot: Promise<boolean> | null = null;
+let serveSpawned = false;
+
+/** 探测 serve 是否已就绪 */
+async function probeServe(): Promise<boolean> {
+  const headers: Record<string, string> = {};
+  const token = musicServiceToken();
+  if (token) headers["X-Music-Token"] = token;
+  try {
+    const res = await fetch(`${musicServiceBase()}/api/music/accounts`, {
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(1200),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 开发环境下自动拉起 serve；生产环境仅在 MUSIC_SERVICE_AUTOSTART=1 时启用 */
+async function ensureServeRunning(): Promise<boolean> {
+  if (await probeServe()) return true;
+  if (process.env.NODE_ENV === "production" && process.env.MUSIC_SERVICE_AUTOSTART !== "1") {
+    return false;
+  }
+  let host = "";
+  try {
+    host = new URL(musicServiceBase()).hostname;
+  } catch {
+    return false;
+  }
+  // 只有回环地址才自动拉起（远端地址无法在本机启动）
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") return false;
+  if (serveBoot) return serveBoot;
+
+  serveBoot = (async () => {
+    const bin = await resolveBin();
+    if (!bin) return false;
+    if (!serveSpawned) {
+      serveSpawned = true;
+      const dataDir = path.join(process.cwd(), ".data", "music");
+      try {
+        await fs.mkdir(dataDir, { recursive: true });
+      } catch {
+        /* 目录可能已存在 */
+      }
+      const args = [
+        "serve",
+        "--addr",
+        new URL(musicServiceBase()).host,
+        "--data",
+        path.join(dataDir, "accounts.json"),
+      ];
+      const token = musicServiceToken();
+      if (token) args.push("--token", token);
+      const child = spawn(bin, args, {
+        cwd: path.dirname(bin),
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+    }
+    // 等端口就绪（最多约 6 秒）
+    for (let i = 0; i < 30; i += 1) {
+      if (await probeServe()) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  })();
+
+  const ok = await serveBoot;
+  // 拉起失败时清空，允许后续请求重试（例如用户手动启动了 serve）
+  if (!ok) serveBoot = null;
+  return ok;
+}
+
 /** 查询各平台账号登录状态（服务不可用时返回 null） */
 export async function getMusicAccounts(): Promise<Record<string, MusicAccountStatus> | null> {
-  const res = await serviceJson("/api/music/accounts", undefined, 6000);
+  let res = await serviceJson("/api/music/accounts", undefined, 6000);
+  if (!res.ok && (await ensureServeRunning())) {
+    res = await serviceJson("/api/music/accounts", undefined, 6000);
+  }
   if (!res.ok) return null;
   const accounts = asRecord(res.data).accounts;
   return accounts && typeof accounts === "object" ? (accounts as Record<string, MusicAccountStatus>) : null;

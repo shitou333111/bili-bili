@@ -122,6 +122,11 @@ export type ScanAccount = {
   uid: number;
   uname: string;
   updatedAt: string;
+  /**
+   * 凭证来源：本机登录会话 / TV 扫码登录。
+   * 同一个账号可能有两条来源不同的 Cookie，扫描必须使用这里记录的那一条。
+   */
+  source: "session" | "tv";
 };
 
 export type CustomRoom = {
@@ -401,7 +406,8 @@ async function ensureLoaded(): Promise<void> {
     e.config = {
       ...DEFAULT_CONFIG,
       ...cfg,
-      account: cfg.account ?? null,
+      // 旧配置没有 source 字段，默认按本机会话处理
+      account: cfg.account ? { ...cfg.account, source: cfg.account.source === "tv" ? "tv" : "session" } : null,
       customRooms: Array.isArray(cfg.customRooms) ? cfg.customRooms : [],
       minValue: Math.max(0, num(cfg.minValue) || DEFAULT_CONFIG.minValue),
       scanIntervalMs: Math.max(60_000, num(cfg.scanIntervalMs) || DEFAULT_CONFIG.scanIntervalMs),
@@ -414,6 +420,9 @@ async function ensureLoaded(): Promise<void> {
     e.state = {
       ...DEFAULT_STATE,
       ...st,
+      // 账号有效性是运行时结论，不跨进程恢复：否则上次瞬时 -101 留下的"已失效"
+      // 会在重启/刷新页面后一直显示，而账号实际上仍然有效。
+      accountStatus: null,
       scanning: false,
       progress: { done: 0, total: 0, currentRoom: null },
       results: Array.isArray(st.results) ? st.results : [],
@@ -554,6 +563,47 @@ async function scanAccountCookie(): Promise<string | null> {
   return `${buvid}; ${account.cookie}`;
 }
 
+/**
+ * -101/-111 后向 nav 复核：只有 nav 也判定未登录才认为账号真失效。
+ * 单次业务接口的 -101 可能来自瞬时风控/连接复用，不能据此把有效账号误报为失效。
+ */
+async function isScanAccountReallyInvalid(): Promise<boolean> {
+  const account = engine().config.account;
+  if (!account?.cookie) return false;
+  const buvid = await getBuvidCookie().catch(() => "");
+  const cookie = buvid ? `${buvid}; ${account.cookie}` : account.cookie;
+  for (let i = 0; i < 2; i += 1) {
+    const nav = await biliGet<{ isLogin?: boolean }>(
+      "https://api.bilibili.com/x/web-interface/nav",
+      cookie,
+    );
+    if (!nav) {
+      await sleep(600);
+      continue;
+    }
+    if (nav.code === 0) return nav.data?.isLogin === false;
+    if (nav.code === -101 || nav.code === 3) return true;
+    // -412 等风控/限流：不能作为失效依据，稍后重试
+    await sleep(600);
+  }
+  return false;
+}
+
+/** 请求成功说明账号可用：清掉此前因瞬时错误留下的失效标记 */
+function clearAccountInvalid() {
+  const e = engine();
+  const account = e.config.account;
+  if (account && e.state.accountStatus?.valid === false) {
+    e.state.accountStatus = {
+      valid: true,
+      mid: account.uid,
+      uname: account.uname,
+      checkedAt: Date.now(),
+      message: "",
+    };
+  }
+}
+
 /** 本轮是否已提示过 buvid3 缺失（每轮最多提示一次，避免刷屏） */
 let buvidWarnedThisRound = false;
 
@@ -612,9 +662,9 @@ async function fetchLotteryAnchor(roomId: number): Promise<LotteryAnchor | null>
     return null;
   }
   if (res.code === -101 || res.code === -111) {
-    // 扫描账号失效：与红包共用同一账号，置失效标记由红包扫描统一提示
+    // 扫描账号失效：先用 nav 复核，避免瞬时 -101 误报
     const account = e.config.account;
-    if (account && e.state.accountStatus?.valid !== false) {
+    if (account && e.state.accountStatus?.valid !== false && (await isScanAccountReallyInvalid())) {
       e.state.accountStatus = {
         valid: false,
         mid: account.uid,
@@ -631,6 +681,7 @@ async function fetchLotteryAnchor(roomId: number): Promise<LotteryAnchor | null>
     return null;
   }
   resetRate("lottery");
+  clearAccountInvalid();
   return res.data?.anchor ?? null;
 }
 
@@ -768,15 +819,17 @@ async function fetchRedPockets(roomId: number): Promise<RedPocketItem[] | null> 
     return null;
   }
   if (res.code === -101 || res.code === -111) {
-    // 扫描账号失效
-    e.state.accountStatus = {
-      valid: false,
-      mid: account.uid,
-      uname: account.uname,
-      checkedAt: Date.now(),
-      message: "扫描账号登录已失效，请到管理后台重新配置 Cookie",
-    };
-    addLog("红包扫描账号登录已失效（-101），红包扫描暂停", "error");
+    // 扫描账号失效：先用 nav 复核，避免瞬时 -101 误报为"登录已失效"
+    if (await isScanAccountReallyInvalid()) {
+      e.state.accountStatus = {
+        valid: false,
+        mid: account.uid,
+        uname: account.uname,
+        checkedAt: Date.now(),
+        message: "扫描账号登录已失效，请到管理后台重新配置 Cookie",
+      };
+      addLog("红包扫描账号登录已失效（-101），红包扫描暂停", "error");
+    }
     return null;
   }
   if (res.code !== 0) {
@@ -784,6 +837,7 @@ async function fetchRedPockets(roomId: number): Promise<RedPocketItem[] | null> 
     return null;
   }
   resetRate("red_pocket");
+  clearAccountInvalid();
   const list = res.data?.list ?? [];
   return list.filter((rp) => num(rp.lot_status) === 1 && num(rp.rp_type) !== 4);
 }
@@ -1436,7 +1490,7 @@ export async function getPublicSnapshot(): Promise<PublicScanSnapshot> {
 
 export type AdminScanSnapshot = {
   config: Omit<ScanConfig, "account"> & {
-    account: { uid: number; uname: string; updatedAt: string; cookieTail: string } | null;
+    account: { uid: number; uname: string; updatedAt: string; cookieTail: string; source: "session" | "tv" } | null;
   };
   state: ScanState;
   history: HistoryRoom[];
@@ -1456,6 +1510,7 @@ export async function getAdminSnapshot(): Promise<AdminScanSnapshot> {
             uname: e.config.account.uname,
             updatedAt: e.config.account.updatedAt,
             cookieTail: e.config.account.cookie.slice(-6),
+            source: e.config.account.source,
           }
         : null,
     },
@@ -1534,7 +1589,10 @@ export async function updateScanConfig(patch: {
 }
 
 /** 验证并设置专用扫描账号 */
-export async function setScanAccount(cookie: string): Promise<{ ok: boolean; message: string; account?: ScanAccount }> {
+export async function setScanAccount(
+  cookie: string,
+  source: "session" | "tv" = "session",
+): Promise<{ ok: boolean; message: string; account?: ScanAccount }> {
   await ensureLoaded();
   const e = engine();
   const trimmed = cookie.trim();
@@ -1561,6 +1619,7 @@ export async function setScanAccount(cookie: string): Promise<{ ok: boolean; mes
     uid: num(nav.data.mid),
     uname: String(nav.data.uname ?? ""),
     updatedAt: new Date().toISOString(),
+    source: source === "tv" ? "tv" : "session",
   };
   e.config.account = account;
   e.state.accountStatus = { valid: true, mid: account.uid, uname: account.uname, checkedAt: Date.now(), message: "" };

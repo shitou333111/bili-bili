@@ -8,6 +8,9 @@ import type { AdminScanSnapshot } from "@/lib/lottery-scan";
 import type { AuthSession } from "@/lib/auth/session";
 import { buildCookieHeader, ensureValidCredentialClient } from "@/lib/bilibili/cookie-refresh-client";
 
+/** TV 登录成功结果的本地存储键：刷新页面后仍能恢复账号状态 */
+const TV_LOGIN_STORAGE_KEY = "bili_live_tv_login";
+
 /** 管理员请求：附带 X-Admin-Sid（与 admin 页面保持同一套跨源处理） */
 function getStoredAdminSid(): string | null {
   try {
@@ -100,7 +103,40 @@ export default function LotteryScanAdmin() {
     message: string;
     cookie: string;
     mid: number;
-  } | null>(null);
+    uname: string;
+    face: string;
+  } | null>(() => {
+    // 初始值直接读 localStorage：TV 登录结果只存在组件状态里，刷新后会丢，
+    // 恢复成功态（含 Cookie）后仍能显示账号状态、继续设为扫描账号。
+    try {
+      if (typeof window === "undefined") return null;
+      const raw = localStorage.getItem(TV_LOGIN_STORAGE_KEY);
+      if (!raw) return null;
+      const saved = JSON.parse(raw) as {
+        createdAt?: number;
+        cookie?: string;
+        mid?: number;
+        uname?: string;
+        face?: string;
+      };
+      if (!saved.cookie) return null;
+      return {
+        authCode: "",
+        url: "",
+        image: "",
+        createdAt: saved.createdAt ?? Date.now(),
+        status: "success",
+        message: "",
+        cookie: saved.cookie,
+        mid: saved.mid ?? 0,
+        uname: saved.uname ?? "",
+        face: saved.face ?? "",
+      };
+    } catch {
+      // 存储损坏时按未登录处理
+      return null;
+    }
+  });
   const [uidInput, setUidInput] = useState("");
   const [collapsed, setCollapsed] = useState(false);
   const [expandedHistory, setExpandedHistory] = useState(true);
@@ -225,7 +261,7 @@ export default function LotteryScanAdmin() {
         setAccountMsg(cred.reason || "该账号登录已失效，请到「帮助」页重新扫码登录");
         return;
       }
-      await post({ action: "setAccount", cookie: buildCookieHeader(cred.session) });
+      await post({ action: "setAccount", cookie: buildCookieHeader(cred.session), source: "session" });
     } catch {
       setAccountMsg("设置失败，请稍后重试");
     } finally {
@@ -266,7 +302,13 @@ export default function LotteryScanAdmin() {
         message: "等待扫码",
         cookie: "",
         mid: 0,
+        uname: "",
+        face: "",
       });
+      // 重新生成二维码时清掉上一次的登录结果
+      try {
+        localStorage.removeItem(TV_LOGIN_STORAGE_KEY);
+      } catch { /* 忽略存储异常 */ }
     } catch {
       showToast("无法连接服务器", "error");
     } finally {
@@ -283,11 +325,26 @@ export default function LotteryScanAdmin() {
         const res = await adminRequest<{
           code: number;
           message?: string;
-          data?: { status: string; message: string; cookie?: string; mid?: number };
+          data?: { status: string; message: string; cookie?: string; mid?: number; uname?: string; face?: string };
         }>("/api/admin/tv-login", { action: "poll", auth_code: tvQr.authCode });
         if (cancelled) return;
         if (res.code !== 0 || !res.data) return;
         const s = res.data.status;
+        // 登录成功：把结果写入 localStorage，刷新页面后仍能显示账号状态
+        if (s === "success" && res.data.cookie) {
+          try {
+            localStorage.setItem(
+              TV_LOGIN_STORAGE_KEY,
+              JSON.stringify({
+                createdAt: tvQr.createdAt,
+                cookie: res.data.cookie,
+                mid: res.data.mid ?? 0,
+                uname: res.data.uname ?? "",
+                face: res.data.face ?? "",
+              }),
+            );
+          } catch { /* 存储失败不影响本次登录 */ }
+        }
         setTvQr((prev) =>
           prev
             ? {
@@ -296,6 +353,8 @@ export default function LotteryScanAdmin() {
                 message: res.data!.message,
                 cookie: res.data!.cookie ?? prev.cookie,
                 mid: res.data!.mid ?? prev.mid,
+                uname: res.data!.uname ?? prev.uname,
+                face: res.data!.face ?? prev.face,
               }
             : prev,
         );
@@ -310,8 +369,8 @@ export default function LotteryScanAdmin() {
   const applyTvAccount = async () => {
     if (!tvQr?.cookie) return;
     setAccountMsg("");
-    const ok = await post({ action: "setAccount", cookie: tvQr.cookie });
-    if (ok) showToast("已将 TV 登录账号设为扫描账号");
+    const ok = await post({ action: "setAccount", cookie: tvQr.cookie, source: "tv" });
+    if (ok) showToast("已用 TV 登录 Cookie 扫描");
   };
 
   const addRoom = async () => {
@@ -533,6 +592,19 @@ export default function LotteryScanAdmin() {
             <p className="text-[10px] text-black/40">
               {config.account ? "" : "未配置扫描账号时红包扫描不可用。"}
             </p>
+            {config.account && (
+              <p className="text-[10px] text-black/55">
+                当前扫描账号：
+                <span className="font-medium text-green-600">
+                  {config.account.uname || `UID${config.account.uid}`}
+                </span>
+                （UID {config.account.uid}，凭证来源：
+                <span className={config.account.source === "tv" ? "font-medium text-indigo-600" : "font-medium text-green-600"}>
+                  {config.account.source === "tv" ? "TV 扫码登录" : "本机登录会话"}
+                </span>
+                ）
+              </p>
+            )}
             {state.accountStatus?.valid === false && (
               <p className="text-[10px] text-red-500">⚠ {state.accountStatus.message}</p>
             )}
@@ -541,7 +613,9 @@ export default function LotteryScanAdmin() {
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {sessions.map((s) => {
-                  const isCurrent = config.account?.uid === s.mid;
+                  // 只有「本机会话」来源的账号才在这里显示扫描中；
+                  // 同名账号若用 TV Cookie 扫描，不应把本机会话也标成选中。
+                  const isCurrent = config.account?.source !== "tv" && config.account?.uid === s.mid;
                   return (
                     <button
                       key={s.sid}
@@ -559,7 +633,7 @@ export default function LotteryScanAdmin() {
                         <span className="h-4 w-4 rounded-full bg-gray-200" />
                       )}
                       <span className="max-w-[9em] truncate">{s.uname || `UID${s.mid}`}</span>
-                      {isCurrent && <span className="font-medium">当前</span>}
+                      {isCurrent && <span className="font-medium">扫描中</span>}
                       {pickingSid === s.sid && <span className="text-black/40">校验中…</span>}
                     </button>
                   );
@@ -582,9 +656,40 @@ export default function LotteryScanAdmin() {
               </button>
             </div>
             <p className="text-[10px] text-black/40">
-              用于测试 TV 端二维码有效期：用 B站 App 扫码确认后可将该账号设为扫描账号；不会写入本机登录会话，不影响软件主体账号。
+              扫码成功后点「设为扫描账号」，扫描即改用这里拿到的 Cookie，并立即替换原来的扫描账号（同一个账号的两条 Cookie 也视为不同凭证）。TV 登录不会写入本机登录会话，因此不会替换下方账号列表中的会话。
             </p>
-            {tvQr && (
+            {tvQr && tvQr.status === "success" ? (
+              <div className="flex items-center gap-2 rounded border border-indigo-500/25 bg-indigo-500/[0.04] p-2">
+                {tvQr.face ? (
+                  <img src={tvQr.face} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover" />
+                ) : (
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gray-200 text-[11px] text-black/40">
+                    {(tvQr.uname || (config.account?.source === "tv" && config.account?.uid === tvQr.mid ? config.account.uname : "") || String(tvQr.mid || "?")).slice(0, 1)}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[11px] font-medium">
+                    {tvQr.uname || (config.account?.source === "tv" && config.account?.uid === tvQr.mid ? config.account.uname : "") || `UID${tvQr.mid || "?"}`}
+                  </div>
+                  <div className="text-[10px] text-black/45">
+                    UID {tvQr.mid || "?"} · 已存活 {fmtDuration(now - tvQr.createdAt)}
+                  </div>
+                </div>
+                {config.account?.source === "tv" && config.account?.uid === tvQr.mid ? (
+                  <span className="shrink-0 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-600">
+                    扫描中（TV Cookie）
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => void applyTvAccount()}
+                    disabled={saving}
+                    className="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-0.5 text-[10px] text-indigo-600 hover:bg-indigo-500/20 disabled:opacity-40"
+                  >
+                    设为扫描账号
+                  </button>
+                )}
+              </div>
+            ) : tvQr ? (
               <div className="flex items-start gap-2">
                 <div className="flex h-[120px] w-[120px] shrink-0 items-center justify-center overflow-hidden rounded border border-black/10 bg-white">
                   {tvQr.image ? (
@@ -598,46 +703,28 @@ export default function LotteryScanAdmin() {
                     状态：
                     <span
                       className={
-                        tvQr.status === "success"
-                          ? "text-green-600"
-                          : tvQr.status === "expired"
-                            ? "text-orange-500"
-                            : tvQr.status === "scanned"
-                              ? "text-[#00a1d6]"
-                              : "text-black/55"
+                        tvQr.status === "expired"
+                          ? "text-orange-500"
+                          : tvQr.status === "scanned"
+                            ? "text-[#00a1d6]"
+                            : "text-black/55"
                       }
                     >
-                      {tvQr.status === "success"
-                        ? "登录成功"
-                        : tvQr.status === "expired"
-                          ? "二维码已过期"
-                          : tvQr.status === "scanned"
-                            ? "已扫码，等待手机上确认"
-                            : "等待扫码"}
+                      {tvQr.status === "expired"
+                        ? "二维码已过期"
+                        : tvQr.status === "scanned"
+                          ? "已扫码，等待手机上确认"
+                          : "等待扫码"}
                     </span>
                   </div>
                   <div className="text-[10px] text-black/45">已存活：{fmtDuration(now - tvQr.createdAt)}</div>
-                  {tvQr.status === "success" && tvQr.cookie && (
-                    <>
-                      <div className="text-[10px] text-green-600">
-                        已获取 Cookie（UID {tvQr.mid || "?"}）· 从生成到登录耗时 {fmtDuration(now - tvQr.createdAt)}
-                      </div>
-                      <button
-                        onClick={() => void applyTvAccount()}
-                        disabled={saving}
-                        className="rounded border border-green-500/40 bg-green-500/10 px-2.5 py-0.5 text-[10px] text-green-600 hover:bg-green-500/20 disabled:opacity-40"
-                      >
-                        设为扫描账号
-                      </button>
-                    </>
-                  )}
                   {tvQr.status === "expired" && (
                     <div className="text-[10px] text-orange-500">有效期实测：{fmtDuration(now - tvQr.createdAt)}</div>
                   )}
                   <div className="break-all text-[10px] text-black/35">{tvQr.message}</div>
                 </div>
               </div>
-            )}
+            ) : null}
           </div>
 
           {/* 指定直播间 */}

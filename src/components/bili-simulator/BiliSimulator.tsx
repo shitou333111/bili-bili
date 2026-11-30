@@ -8,6 +8,7 @@ import type { Gift, EffectConfig, GiftEffectInfo } from "./types";
 import { useActivities } from "./activities/registry";
 import { openActivityNative, closeActivityNative, isTauriRuntime } from "./activities/native";
 import type { ActivityConfig } from "./activities/types";
+import { buildActivityUrl } from "./activities/types";
 import { ensureGiftCatalogLoaded, getGiftList, getRoomGiftData } from "@/lib/gift-catalog-client";
 import { getEffectsMap } from "@/lib/gift-effects-client";
 import { refreshGiftData, getGiftEffectsMap, loadGiftExtraIds } from "@/lib/gift-local-store";
@@ -19,6 +20,9 @@ import type { StreamerInfo } from "./liveStream";
 
 const COMBO_TIMEOUT = 5000; // 5秒连击窗口
 const QUICK_GIFT_ID = 33988; // 人气票
+/** 外部模拟器致谢文案（与原生层注入的 banner 文案一致） */
+const EXTERNAL_ACTIVITY_NOTICE =
+  "这个模拟器是直接引用的他人的👍。感谢/赞善，请根据本页面的原作者信息。如果原作者觉得不妥，可以联系我删除。";
 
 /**
  * 模拟器静态礼物数据（同一页面会话内共享）。
@@ -44,6 +48,8 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   const [showFloatingCombo, setShowFloatingCombo] = useState(false);
   // 原生活动面板（桌面子 WebView 下方 2/3 / 移动端窗口）是否打开：仅此时显示顶部遮罩
   const [nativePanelOpen, setNativePanelOpen] = useState(false);
+  // Web 端外部模拟器面板：浏览器里用页面内 iframe 承载第三方网页（原生端由子 WebView 承载）
+  const [webExternalActivity, setWebExternalActivity] = useState<ActivityConfig | null>(null);
   // 活动入口卡片轮播：展开/收起 + 当前展示下标
   const [activityCarouselOpen, setActivityCarouselOpen] = useState(true);
   const [activityCarouselIndex, setActivityCarouselIndex] = useState(0);
@@ -700,11 +706,16 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
     setActivityCarouselIndex(0);
   }, [activitiesWithStreamer.length]);
 
-  // 点击活动入口：仅原生客户端用原生 WebView 面板打开真实 H5（注入 mock）。
-  // 浏览器/Web 不使用本地复刻方案（按需求不再维护复刻页），活动体验即"模拟"页面本身。
+  // 点击活动入口：
+  //  - 原生客户端：用原生 WebView 面板打开真实 H5（内置活动注入 mock）；
+  //  - 浏览器/Web：内置 B站活动无法 mock（不再维护本地复刻页），但外部模拟器是直接引用
+  //    第三方网页，Web 端用页面内 iframe 面板即可完整游玩，并在面板底部展示致谢 banner。
   const handleActivityCardClick = useCallback(async (activity: ActivityConfig) => {
     if (!activity) return;
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime()) {
+      if (activity.kind === "external") setWebExternalActivity(activity);
+      return;
+    }
     // 把上次保存的槽位抽取状态传给原生层，活动页打开即可还原
     const opened = await openActivityNative(activity, slotStateRef.current);
     if (opened) {
@@ -716,6 +727,7 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   // 关闭原生活动面板（顶部遮罩点击时调用）
   const handleCloseActivity = useCallback(async () => {
     setNativePanelOpen(false);
+    setWebExternalActivity(null);
     await closeActivityNative();
   }, []);
 
@@ -1004,6 +1016,59 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
           style={{ height: "33.333%", backgroundColor: "transparent" }}
           onClick={handleCloseActivity}
         />
+      )}
+
+      {/* Web 端外部模拟器面板：手机窄屏下整屏承载（与客户端拉起全屏子 WebView 一致），
+          宽屏保持下方 2/3 面板 + 上方 1/3 透明遮罩可点击关闭。
+          第三方网页放进 iframe 直接游玩。致谢 banner 与客户端形式一致：拼接在内容流最下方，
+          只有滚动到底部才可见（跨域 iframe 无法注入 DOM，只能放在面板滚动容器内、iframe 之后）。
+          标题栏用 sticky 固定在面板顶部，滚动时保持可见（对齐客户端的固定标题栏）。 */}
+      {webExternalActivity && (
+        <>
+          <div
+            className="absolute inset-x-0 top-0 z-[60] hidden sm:block"
+            style={{ height: "33.333%", backgroundColor: "transparent" }}
+            onClick={handleCloseActivity}
+          />
+          <div className="absolute inset-x-0 bottom-0 z-[61] h-full overflow-y-auto overscroll-contain border-t border-white/10 bg-black sm:h-[66.667%] sm:rounded-t-xl">
+            <div className="sticky top-0 z-10 flex h-11 items-center justify-center bg-black">
+              <span className="max-w-[70%] truncate text-[15px] text-white/90">{webExternalActivity.title || "活动"}</span>
+              <button
+                type="button"
+                className="absolute right-2 flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:bg-white/10"
+                aria-label="关闭活动"
+                onClick={handleCloseActivity}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+            {/* iframe 高度 = 面板可视高度 - 标题栏：首屏刚好铺满面板，banner 位于其下方 */}
+            <div style={{ height: "calc(100% - 44px)" }}>
+              <iframe
+                src={buildActivityUrl(webExternalActivity)}
+                title={webExternalActivity.title || "外部模拟器"}
+                className="h-full w-full border-0 bg-black"
+                allow="autoplay; fullscreen; gamepad; clipboard-write"
+              />
+            </div>
+            <div className="border-t border-white/10 bg-black/80 px-3 py-2 text-center text-[12px] leading-relaxed text-white">
+              <div>{EXTERNAL_ACTIVITY_NOTICE}</div>
+              <div className="mt-0.5">
+                原网址{" "}
+                <a
+                  href={buildActivityUrl(webExternalActivity)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="break-all text-[#7cc4ff] underline"
+                >
+                  {buildActivityUrl(webExternalActivity)}
+                </a>
+              </div>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
