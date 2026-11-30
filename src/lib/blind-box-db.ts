@@ -61,29 +61,68 @@ export async function getBlindBoxInfo(_mid: number, _uname: string, blindBoxId: 
  * 获取所有盲盒信息。
  * 数据源优先级：admin-config.json 的 blind_boxes（唯一数据源，含过期盲盒完整信息）
  * → 回退到 `.data/blindbox_info/*.json`（legacy，仅补齐配置缺失的盲盒/礼物）。
+ * 一类盲盒含多个 gift_id（variants）：admin 配置按**每个 gift_id 生成一条** entry
+ * （key = 该 gift_id，名称/单价/图标取盒子级总值，gifts 为该 gift_id 自己的可爆列表），
+ * 便于逐 gift_id 探测与反向映射；legacy 文件按 gift_id 与 variant 天然对齐合并。
  */
 export async function getAllBlindBoxInfo(_mid: number, _uname: string): Promise<Record<number, BlindBoxInfo>> {
   const result: Record<number, BlindBoxInfo> = {};
 
-  // 1) admin 配置优先
+  // 1) admin 配置优先（每个 variant 一条）
   const cfg = await readAdminConfig();
   for (const box of cfg?.blind_boxes ?? []) {
     if (box.id <= 0) continue;
-    result[box.id] = {
-      blind_box_id: box.id,
-      blind_box_name: box.name || "",
-      blind_box_img: box.icon || "",
-      blind_price: box.blind_price ?? 0,
-      gifts: (box.gifts ?? []).map((g) => ({
-        gift_id: g.gift_id,
-        price: g.price,
-        gift_name: g.gift_name,
-        gift_img: g.gift_img ?? "",
-        is_win_gift: 0,
-        chance: "",
-      })),
-      updated_at: getBeijingTime(),
-    };
+    const variants = Array.isArray(box.variants) && box.variants.length > 0
+      ? box.variants
+      : [{ id: box.id, gifts: box.gifts }];
+    for (const variant of variants) {
+      const vid = variant.id;
+      if (vid <= 0) continue; // 未填的 gift_id 不生成 entry（空 gifts 不得覆盖已有数据）
+      result[vid] = {
+        blind_box_id: vid,
+        blind_box_name: box.name || "",
+        blind_box_img: box.icon || "",
+        blind_price: box.blind_price ?? 0,
+        gifts: (variant.gifts ?? []).map((g) => ({
+          gift_id: g.gift_id,
+          price: g.price,
+          gift_name: g.gift_name,
+          gift_img: g.gift_img ?? "",
+          is_win_gift: 0,
+          chance: "",
+        })),
+        updated_at: getBeijingTime(),
+      };
+    }
+    // 不变量兜底：box.id 必须有 entry（boxName/单价回退依赖 info[box.id]）
+    if (!result[box.id]) {
+      const merged: BlindBoxGift[] = [];
+      const seen = new Set<number>();
+      for (const variant of variants) {
+        for (const g of variant.gifts ?? []) {
+          if (g.gift_id > 0) {
+            if (seen.has(g.gift_id)) continue;
+            seen.add(g.gift_id);
+          }
+          merged.push({
+            gift_id: g.gift_id,
+            price: g.price,
+            gift_name: g.gift_name,
+            gift_img: g.gift_img ?? "",
+            is_win_gift: 0,
+            chance: "",
+          });
+        }
+      }
+      result[box.id] = {
+        blind_box_id: box.id,
+        blind_box_name: box.name || "",
+        blind_box_img: box.icon || "",
+        blind_price: box.blind_price ?? 0,
+        gifts: merged,
+        updated_at: getBeijingTime(),
+      };
+    }
   }
 
   // 2) legacy 文件回退：仅补齐配置中没有、或配置中 gifts 为空的盲盒

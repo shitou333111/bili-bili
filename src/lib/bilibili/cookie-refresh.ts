@@ -13,7 +13,7 @@
 import { publicEncrypt, constants } from "crypto";
 import { fetchBilibiliJson } from "@/lib/bilibili/client";
 import type { AuthSession } from "@/lib/auth/session";
-import { updateSessionCredentials } from "@/lib/auth/session";
+import { getAllSessions, updateSessionCredentials } from "@/lib/auth/session";
 
 // B站提供的 RSA-OAEP 公钥（PEM 格式）
 const BILI_REFRESH_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
@@ -549,4 +549,41 @@ async function _doEnsureValidCredential(session: AuthSession): Promise<Credentia
   console.log("[CredentialCheck] 刷新后验证未取得失效结论，按刷新成功处理");
   _okCache.set(session.sid, Date.now());
   return { valid: true, session: updatedSession, cookie: newCookie };
+}
+
+// ==================== 启动校验（服务端） ====================
+// 只靠业务请求触发检查不够：服务启动后若迟迟没有请求，SESSDATA 会悄悄过期；
+// 一旦真过期，correspond 页不再下发 refresh_csrf，refresh_token 也救不回来，
+// 只能重新扫码。因此启动时主动校验/刷新一次即可，不做定时轮询。
+let _startupCheckStarted = false;
+
+/** 启动时校验一次（幂等：重复调用不会重复执行） */
+export function startSessionKeepAlive(): void {
+  if (_startupCheckStarted) return;
+  _startupCheckStarted = true;
+
+  const run = async (): Promise<void> => {
+    try {
+      const sessions = await getAllSessions();
+      for (const s of sessions) {
+        // source=server 的会话没有 B站 凭证，跳过
+        if (!s.biliRefreshToken) continue;
+        try {
+          const result = await ensureValidCredential(s);
+          if (!result.valid) {
+            console.warn(
+              `[SessionKeepAlive] 账号 ${s.uname}(${s.mid}) 需重新登录:`,
+              result.reason,
+            );
+          }
+        } catch (err) {
+          console.error(`[SessionKeepAlive] 账号 ${s.uname}(${s.mid}) 校验失败:`, err);
+        }
+      }
+    } catch (err) {
+      console.error("[SessionKeepAlive] 读取服务端会话失败:", err);
+    }
+  };
+
+  void run();
 }

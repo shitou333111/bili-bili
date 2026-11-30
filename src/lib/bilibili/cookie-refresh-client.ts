@@ -15,7 +15,8 @@
  */
 
 import type { Platform } from "@/lib/platform/types";
-import type { AuthSession, SessionState } from "@/lib/auth/session";
+import type { AuthSession } from "@/lib/auth/session";
+import { mutateClientSessionState } from "@/lib/auth/client-session-store";
 
 // ==================== 公钥与加密 ====================
 
@@ -392,7 +393,10 @@ type CookieInfoResponse = {
 
 /**
  * 更新平台会话状态中指定 session 的凭证
- * 客户端版：通过 platform.setSessionState 全量更新
+ * 客户端版：通过串行写入队列全量更新
+ *
+ * 必须走 mutateClientSessionState：刷新成功后 B站 立即作废旧 Cookie，
+ * 若这里用刷新前的旧快照整份覆盖，会把刚拿到的新凭证丢掉。
  */
 async function updateClientSessionCredentials(
   platform: Platform,
@@ -403,18 +407,17 @@ async function updateClientSessionCredentials(
     biliCookies?: string[];
   },
 ): Promise<AuthSession | null> {
-  const state = await platform.getSessionState();
-  const session = state.sessions.find((s) => s.sid === sid);
-  if (!session) return null;
+  return mutateClientSessionState(platform, (state) => {
+    const session = state.sessions.find((s) => s.sid === sid);
+    if (!session) return null;
 
-  if (credentials.biliSessdata) session.biliSessdata = credentials.biliSessdata;
-  if (credentials.biliRefreshToken)
-    session.biliRefreshToken = credentials.biliRefreshToken;
-  if (credentials.biliCookies) session.biliCookies = credentials.biliCookies;
-  session.updatedAt = new Date().toISOString();
-
-  await platform.setSessionState(state);
-  return session;
+    if (credentials.biliSessdata) session.biliSessdata = credentials.biliSessdata;
+    if (credentials.biliRefreshToken)
+      session.biliRefreshToken = credentials.biliRefreshToken;
+    if (credentials.biliCookies) session.biliCookies = credentials.biliCookies;
+    session.updatedAt = new Date().toISOString();
+    return session;
+  });
 }
 
 // ==================== 单飞锁 / 缓存 / 刷新节流 ====================
@@ -435,6 +438,8 @@ const _okCache = new Map<string, number>();
 const _lastRefreshAt = new Map<string, number>();
 /** sid -> 正在进行的刷新 Promise（单飞锁） */
 const _inflightBySid = new Map<string, Promise<CredentialCheckResult>>();
+/** sid -> 本进程内刷新产生的最新会话（旧 session 对象持有的 Cookie 已被作废，不可再用） */
+const _latestBySid = new Map<string, AuthSession>();
 
 /**
  * 确保 B站凭证有效（客户端版，带单飞锁 + 缓存 + 节流）
@@ -445,6 +450,13 @@ export async function ensureValidCredentialClient(
   platform: Platform,
   session: AuthSession,
 ): Promise<CredentialCheckResult> {
+  // 其他模块可能在刷新前就拿到了 session 对象（并一直复用）。
+  // 刷新成功后旧 Cookie 已被 B站 作废，这里必须切到本进程内最新的凭证，
+  // 否则下一次 cookie/info 会拿到 -101，被误判成"登录失效、需要重新扫码"。
+  const latest = _latestBySid.get(session.sid);
+  if (latest && latest.updatedAt > session.updatedAt) {
+    session = latest;
+  }
   // 短窗缓存命中：刚验证过有效，跳过 cookie/info
   const okTs = _okCache.get(session.sid);
   if (okTs && Date.now() - okTs < REVALIDATE_MS) {
@@ -502,6 +514,8 @@ async function _doEnsureValidCredential(
     } else if (isBiliCredentialExpired(info.code)) {
       // SESSDATA 已完全过期（-101），correspond 会 404，无法刷新
       console.warn(`[CredentialCheck-Client] cookie/info 返回 code=${info.code}，SESSDATA 已完全过期，需重新登录`);
+      _okCache.delete(session.sid);
+      _latestBySid.delete(session.sid);
       return {
         valid: false,
         needsRelogin: true,
@@ -530,9 +544,14 @@ async function _doEnsureValidCredential(
           _okCache.set(session.sid, Date.now());
           return { valid: true, session, cookie };
         }
-        if (isBiliCredentialExpired(nav.code) || !nav.data?.isLogin) {
+        // 只有 -101/3（明确未登录）或 code=0 且 isLogin=false 才算凭证失效。
+        // -412 限流等非 0 码且无 data 时不能据此判定过期，否则一次限流就会
+        // 把用户踢下线，还跳过了本可以成功的 refresh（服务端已按此修正，客户端同步）。
+        if (isBiliCredentialExpired(nav.code) || (nav.code === 0 && !nav.data?.isLogin)) {
           // nav 也说失效 → SESSDATA 已过期，correspond 会 404
           console.warn(`[CredentialCheck-Client] nav 返回 code=${nav.code}，SESSDATA 已过期，需重新登录`);
+          _okCache.delete(session.sid);
+          _latestBySid.delete(session.sid);
           return {
             valid: false,
             needsRelogin: true,
@@ -612,8 +631,50 @@ async function _doEnsureValidCredential(
     };
   }
 
-  // 步骤4：刷新成功，直接返回新凭证（不再额外验证，减少 API 调用）
+  // 步骤4：刷新成功，记录最新凭证并写缓存：
+  // 旧 session 对象里的 Cookie 已被 B站 作废，其他模块下次调用入口时会自动切到新凭证。
+  _latestBySid.set(session.sid, updatedSession);
+  _okCache.set(session.sid, Date.now());
   const newCookie = refreshResult.newCookies.join("; ");
   console.log("[CredentialCheck-Client] 凭证刷新成功");
   return { valid: true, session: updatedSession, cookie: newCookie };
+}
+
+// ==================== 启动校验 ====================
+// 只靠业务请求触发检查不够：应用启动后若迟迟没有业务请求，SESSDATA 可能悄悄过期，
+// 而 SESSDATA 一旦失效，correspond 页不再下发 refresh_csrf，refresh_token 也救不回来
+// （实测只能重新扫码）。因此启动时主动校验/刷新一次即可，不做定时轮询。
+
+/**
+ * 遍历本地所有带 refresh_token 的会话，逐个保证凭证有效（刷新会写回本地）。
+ */
+export async function maintainClientSessions(platform: Platform): Promise<void> {
+  try {
+    const state = await platform.getSessionState();
+    for (const s of state.sessions) {
+      // source=server 的会话没有 B站 凭证，跳过
+      if (!s.biliRefreshToken) continue;
+      try {
+        const result = await ensureValidCredentialClient(platform, s);
+        if (!result.valid) {
+          console.warn(
+            `[SessionKeepAlive] 账号 ${s.uname}(${s.mid}) 需重新登录:`,
+            result.reason,
+          );
+        }
+      } catch (err) {
+        console.error(`[SessionKeepAlive] 账号 ${s.uname}(${s.mid}) 校验失败:`, err);
+      }
+    }
+  } catch (err) {
+    console.error("[SessionKeepAlive] 读取本地会话失败:", err);
+  }
+}
+
+/** 启动时校验一次（幂等：重复调用不会重复执行） */
+export function startSessionKeepAlive(platform: Platform): void {
+  const g = globalThis as { __biliSessionKeepAlive?: boolean };
+  if (g.__biliSessionKeepAlive) return;
+  g.__biliSessionKeepAlive = true;
+  void maintainClientSessions(platform);
 }

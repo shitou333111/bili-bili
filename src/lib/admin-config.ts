@@ -20,14 +20,26 @@ export type BlindBoxGiftItem = {
   is_reward?: boolean;
 };
 
-export type BlindBoxItem = {
+/** 盲盒类下的一个 gift_id（一类盲盒在不同直播间 gift_id 不同，可爆礼物列表允许重叠） */
+export type BlindBoxVariant = {
+  /** 盲盒 gift_id（0 = 未填） */
   id: number;
+  /** 该 gift_id 可爆出的礼物列表（各 gift_id 独立编辑） */
+  gifts?: BlindBoxGiftItem[];
+};
+
+export type BlindBoxItem = {
+  /** 盒子主键 = 首个非0 variant id（沿用现有勾选/图标/记录文件名等全部键位） */
+  id: number;
+  /** 盲盒总名称（一类盲盒一个名称，可编辑） */
   name: string;
   icon: string;
-  /** 盲盒单价（电池）；0/缺失时回退礼物目录 */
+  /** 盲盒单价（电池，盒子级、所有 gift_id 共用）；0/缺失时回退礼物目录 */
   blind_price?: number;
-  /** 盲盒礼物列表（含额外奖励礼物） */
+  /** 盲盒礼物列表（兼容字段：各 variant 合并去重；新代码优先读 variants） */
   gifts?: BlindBoxGiftItem[];
+  /** 该盲盒类包含的多个盲盒 gift_id */
+  variants?: BlindBoxVariant[];
 };
 
 /** 归一化单个盲盒礼物（容错任意输入；幂等、不抛错） */
@@ -43,15 +55,13 @@ export function normalizeBlindBoxGift(raw: unknown): BlindBoxGiftItem {
   };
 }
 
-/** 归一化单个盲盒条目（兼容仅含 {id,name,icon} 的旧配置） */
-export function normalizeBlindBoxItem(raw: unknown): BlindBoxItem {
-  const b = (raw ?? {}) as Record<string, unknown>;
-  const rawGifts = Array.isArray(b.gifts) ? b.gifts : [];
+/** 归一化礼物列表：丢弃完全空行；重复 gift_id（>0）去重，gift_id=0 的奖励礼物按名称保留 */
+function normalizeBlindBoxGifts(raw: unknown): BlindBoxGiftItem[] {
+  const rawGifts = Array.isArray(raw) ? raw : [];
   const seen = new Set<number>();
   const gifts: BlindBoxGiftItem[] = [];
   for (const rg of rawGifts) {
     const gift = normalizeBlindBoxGift(rg);
-    // 丢弃完全空行；重复 gift_id（>0）去重，gift_id=0 的奖励礼物按名称保留
     if (!gift.gift_name && !gift.gift_id) continue;
     if (gift.gift_id > 0) {
       if (seen.has(gift.gift_id)) continue;
@@ -59,13 +69,61 @@ export function normalizeBlindBoxItem(raw: unknown): BlindBoxItem {
     }
     gifts.push(gift);
   }
+  return gifts;
+}
+
+/** 归一化单个 variant（一个 gift_id + 其可爆礼物） */
+function normalizeBlindBoxVariant(raw: unknown): BlindBoxVariant {
+  const v = (raw ?? {}) as Record<string, unknown>;
+  return {
+    id: Number(v.id) || 0,
+    gifts: normalizeBlindBoxGifts(v.gifts),
+  };
+}
+
+/** 各 variant 可爆礼物合并去重：同 gift_id 出现在多个 variant 时保留首条、is_reward 取 OR（任一标奖励即成本 0） */
+function mergeVariantGifts(variants: BlindBoxVariant[]): BlindBoxGiftItem[] {
+  const seen = new Map<number, BlindBoxGiftItem>();
+  const out: BlindBoxGiftItem[] = [];
+  for (const v of variants) {
+    for (const g of v.gifts ?? []) {
+      if (g.gift_id > 0) {
+        const prev = seen.get(g.gift_id);
+        if (prev) {
+          if (g.is_reward && !prev.is_reward) prev.is_reward = true;
+          continue;
+        }
+        seen.set(g.gift_id, g);
+      }
+      out.push(g);
+    }
+  }
+  return out;
+}
+
+/** 归一化单个盲盒条目（兼容仅含 {id,name,icon} 的旧配置；旧 gifts 自动迁移为 variants[0]） */
+export function normalizeBlindBoxItem(raw: unknown): BlindBoxItem {
+  const b = (raw ?? {}) as Record<string, unknown>;
+  const legacyGifts = normalizeBlindBoxGifts(b.gifts);
+  let variants: BlindBoxVariant[];
+  if (Array.isArray(b.variants)) {
+    variants = b.variants.map(normalizeBlindBoxVariant);
+    // 新结构存在但为空、旧字段有礼物 → 兜底迁移，避免静默丢数据
+    if (variants.length === 0 && legacyGifts.length > 0) {
+      variants = [{ id: Number(b.id) || 0, gifts: legacyGifts }];
+    }
+  } else {
+    // 旧配置（单 gift_id）：gifts 迁移为唯一的 variant
+    variants = [{ id: Number(b.id) || 0, gifts: legacyGifts }];
+  }
   const blindPrice = Number(b.blind_price);
   return {
     id: Number(b.id) || 0,
     name: String(b.name ?? ""),
     icon: String(b.icon ?? ""),
     blind_price: Number.isFinite(blindPrice) && blindPrice > 0 ? blindPrice : undefined,
-    gifts,
+    gifts: mergeVariantGifts(variants),
+    variants,
   };
 }
 

@@ -16,7 +16,6 @@ import {
   ALL_BLIND_CARD,
   blindCardKey,
   normalizeMetric,
-  pickMaxGift,
   synCardKey,
   SYN_YEAR_CARD,
   type LeaderboardMaxGift,
@@ -57,18 +56,36 @@ async function loadTopGiftMap(): Promise<Record<string, LeaderboardTopGift>> {
   return topGiftCache?.map ?? {};
 }
 
-/** 统计某个礼物（卡片最大礼物）在本次口径下的获得数量；未获得则为 0 */
-function countGift(
+/** 盲盒「最大礼物」代表（新活动盲盒可能爆出多种同价的最高礼物）：
+ *  - 数量 = 该最高价档全部礼物的数量之和（图标只是代表，不能只算某一种）
+ *  - 图标 = 该档中用户获得数量最多的那一种（同数取先出现者）
+ *  - 未获得任何最高档礼物时，回退展示卡片最大礼物图标（数量 0），保持旧行为 */
+function topTierGift(
   topGift: LeaderboardTopGift | undefined,
-  obtained: Array<{ id: number; name?: string; count: number }>,
+  items: Array<{ id: number; name: string; img: string; price: number; count: number }>,
 ): LeaderboardMaxGift | null {
-  if (!topGift) return null;
-  let count = 0;
-  for (const g of obtained) {
-    // gift_id 可能因目录更新发生变化，名称命中同样计入
-    if (g.id === topGift.id || (topGift.name && g.name === topGift.name)) count += g.count;
+  // 最高档单价：优先取卡片配置的最大礼物单价；配置缺失时回退记录中的最高单价
+  const maxObtained = items.reduce((m, g) => (g.count > 0 ? Math.max(m, g.price) : m), 0);
+  const tierPrice = Math.max(topGift?.price ?? 0, maxObtained);
+  // 记录里完全没有价格信息（如老缓存 gift_price=0）时不按价格档过滤，全部计入
+  const hasPrice = maxObtained > 0;
+  let total = 0;
+  let best: LeaderboardMaxGift | null = null;
+  for (const g of items) {
+    if (!(g.count > 0)) continue;
+    if (hasPrice && tierPrice > 0 && g.price !== tierPrice) continue;
+    total += g.count;
+    if (!best || g.count > best.count) {
+      best = { id: g.id, name: g.name, img: g.img, price: g.price, count: g.count };
+    }
   }
-  return { id: topGift.id, name: topGift.name, img: topGift.img, price: topGift.price, count };
+  if (!best) {
+    // 未开出最高档礼物：仍展示卡片最大礼物图标（×0），提示"最大礼物未开出"
+    return topGift
+      ? { id: topGift.id, name: topGift.name, img: topGift.img, price: topGift.price, count: 0 }
+      : null;
+  }
+  return { ...best, price: tierPrice || best.price, count: total };
 }
 
 /** 只有心动 / 幸运这类长期存在的盲盒才统计「今天 / 上周五」 */
@@ -137,21 +154,19 @@ export type LeaderboardSynthesisSource = {
 };
 
 function metricFromBlindBoxResult(result: BlindBoxCalcResult, topGift?: LeaderboardTopGift): LeaderboardMetric {
-  const obtained = result.gifts.map((g) => ({ id: g.gift_id, name: g.gift_name, count: g.count }));
   return normalizeMetric({
     spent: result.totalSpent,
     earned: result.totalEarned,
-    maxGift:
-      countGift(topGift, obtained) ??
-      pickMaxGift(
-        result.gifts.map((g) => ({
-          id: g.gift_id,
-          name: g.gift_name,
-          img: g.gift_img,
-          price: g.unitPrice,
-          count: g.count,
-        })),
-      ),
+    maxGift: topTierGift(
+      topGift,
+      result.gifts.map((g) => ({
+        id: g.gift_id,
+        name: g.gift_name,
+        img: g.gift_img,
+        price: g.unitPrice,
+        count: g.count,
+      })),
+    ),
   });
 }
 
@@ -189,17 +204,16 @@ function blindBoxCards(box: LeaderboardBlindBoxSource, topGift?: LeaderboardTopG
     periods.activity = normalizeMetric({
       spent: box.totalSpent,
       earned: box.totalEarned,
-      maxGift:
-        countGift(topGift, box.gifts.map((g) => ({ id: g.gift_id, name: g.gift_name, count: g.count }))) ??
-        pickMaxGift(
-          box.gifts.map((g) => ({
-            id: g.gift_id,
-            name: g.gift_name,
-            img: g.gift_img,
-            price: g.unitPrice,
-            count: g.count,
-          })),
-        ),
+      maxGift: topTierGift(
+        topGift,
+        box.gifts.map((g) => ({
+          id: g.gift_id,
+          name: g.gift_name,
+          img: g.gift_img,
+          price: g.unitPrice,
+          count: g.count,
+        })),
+      ),
     });
   }
 
@@ -211,20 +225,16 @@ function metricFromSynthesis(p: LeaderboardSynthesisProfitSource, topGift?: Lead
   return normalizeMetric({
     spent: p.totalSpent,
     earned: p.totalEarned,
-    maxGift:
-      countGift(
-        topGift,
-        giftList.map((g) => ({ id: Number(g.gift_id) || 0, name: String(g.gift_name ?? ""), count: Number(g.count) || 0 })),
-      ) ??
-      pickMaxGift(
-        giftList.map((g) => ({
-          id: Number(g.gift_id) || 0,
-          name: String(g.gift_name ?? ""),
-          img: String(g.gift_img ?? ""),
-          price: Number(g.gift_price) || 0,
-          count: Number(g.count) || 0,
-        })),
-      ),
+    maxGift: topTierGift(
+      topGift,
+      giftList.map((g) => ({
+        id: Number(g.gift_id) || 0,
+        name: String(g.gift_name ?? ""),
+        img: String(g.gift_img ?? ""),
+        price: Number(g.gift_price) || 0,
+        count: Number(g.count) || 0,
+      })),
+    ),
   });
 }
 
@@ -304,20 +314,16 @@ function metricFromAnchorBox(box: LeaderboardAnchorBoxSource, topGift?: Leaderbo
   return normalizeMetric({
     spent: box.cost / 50,
     earned: box.totalHamster / 50,
-    maxGift:
-      countGift(
-        topGift,
-        (box.gifts ?? []).map((g) => ({ id: g.gift_id, name: g.name, count: g.num })),
-      ) ??
-      pickMaxGift(
-        (box.gifts ?? []).map((g) => ({
-          id: g.gift_id,
-          name: g.name,
-          img: g.img,
-          price: g.price ?? 0,
-          count: g.num,
-        })),
-      ),
+    maxGift: topTierGift(
+      topGift,
+      (box.gifts ?? []).map((g) => ({
+        id: g.gift_id,
+        name: g.name,
+        img: g.img,
+        price: g.price ?? 0,
+        count: g.num,
+      })),
+    ),
   });
 }
 

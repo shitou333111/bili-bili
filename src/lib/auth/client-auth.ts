@@ -10,6 +10,8 @@
 import QRCode from "qrcode";
 import type { Platform } from "@/lib/platform/types";
 import type { AuthSession } from "./session";
+import { mutateClientSessionState } from "./client-session-store";
+import { startSessionKeepAlive } from "@/lib/bilibili/cookie-refresh-client";
 
 // ==================== 类型定义 ====================
 
@@ -53,23 +55,24 @@ async function saveLocalSession(
   platform: Platform,
   input: Omit<AuthSession, "sid" | "createdAt" | "updatedAt">,
 ): Promise<AuthSession> {
-  const state = await platform.getSessionState();
-  const now = new Date().toISOString();
-  const existing = state.sessions.find((s) => s.mid === input.mid);
+  // 走串行写入队列：与凭据刷新并发时，避免用旧快照覆盖刚轮换出的新 Cookie
+  return mutateClientSessionState(platform, (state) => {
+    const now = new Date().toISOString();
+    const existing = state.sessions.find((s) => s.mid === input.mid);
 
-  const session: AuthSession = {
-    ...input,
-    sid: existing?.sid ?? platform.randomUUID(),
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  };
+    const session: AuthSession = {
+      ...input,
+      sid: existing?.sid ?? platform.randomUUID(),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
 
-  const sessions = state.sessions
-    .filter((s) => s.sid !== session.sid)
-    .concat(session);
-
-  await platform.setSessionState({ currentSid: session.sid, sessions });
-  return session;
+    state.sessions = state.sessions
+      .filter((s) => s.sid !== session.sid)
+      .concat(session);
+    state.currentSid = session.sid;
+    return session;
+  });
 }
 
 // ==================== 二维码生成 ====================
@@ -283,12 +286,13 @@ async function refreshLocalProfiles(
   );
 
   if (updates.size > 0) {
-    const state = await platform.getSessionState();
-    state.sessions = state.sessions.map((item) => {
-      const u = updates.get(item.sid);
-      return u ? { ...item, ...u } : item;
+    // 只改 uname/face，走串行队列避免与凭据刷新的整份写入互相覆盖
+    await mutateClientSessionState(platform, (state) => {
+      state.sessions = state.sessions.map((item) => {
+        const u = updates.get(item.sid);
+        return u ? { ...item, ...u } : item;
+      });
     });
-    await platform.setSessionState(state);
   }
 
   return sessions.map((s) => {
@@ -303,6 +307,8 @@ export async function clientGetAccounts(platform: Platform): Promise<{
   code: number;
   data: { accounts: unknown[]; hasAccounts: boolean };
 }> {
+  // 启动后台会话保活（幂等）：应用长时间无业务请求时也能在 SESSDATA 失效前完成续期
+  startSessionKeepAlive(platform);
   const state = await platform.getSessionState();
   const sessions = await refreshLocalProfiles(platform, state.sessions);
   const accounts = await Promise.all(sessions.map(async (s) => {
@@ -337,16 +343,16 @@ export async function clientGetAccounts(platform: Platform): Promise<{
  * 用户重新扫码登录后按 mid 新建会话，即可快速恢复使用。
  */
 export async function clientRemoveAccount(platform: Platform, sid: string): Promise<{ code: number; message?: string }> {
-  const state = await platform.getSessionState();
-  if (!state.sessions.some((s) => s.sid === sid)) {
+  const existed = await mutateClientSessionState(platform, (state) => {
+    if (!state.sessions.some((s) => s.sid === sid)) return false;
+    state.sessions = state.sessions.filter((s) => s.sid !== sid);
+    // 防御：若误删当前会话，清空 currentSid 避免悬空指向
+    if (state.currentSid === sid) state.currentSid = null;
+    return true;
+  });
+  if (!existed) {
     return { code: 1, message: "会话不存在" };
   }
-  await platform.setSessionState({
-    ...state,
-    sessions: state.sessions.filter((s) => s.sid !== sid),
-    // 防御：若误删当前会话，清空 currentSid 避免悬空指向
-    currentSid: state.currentSid === sid ? null : state.currentSid,
-  });
   return { code: 0 };
 }
 
@@ -357,6 +363,8 @@ export async function clientGetStatus(platform: Platform): Promise<{
   message: string;
   data: { loggedIn: boolean; reason?: string; expired?: boolean; sid?: string; uname?: string; mid?: number; face?: string };
 }> {
+  // 启动后台会话保活（幂等）
+  startSessionKeepAlive(platform);
   const state = await platform.getSessionState();
   const found = state.sessions.find((s) => s.sid === state.currentSid);
   if (!found) {
@@ -381,13 +389,16 @@ export async function clientGetStatus(platform: Platform): Promise<{
 // ==================== 切换账号 ====================
 
 export async function clientSwitch(platform: Platform, sid: string): Promise<{ code: number; message?: string }> {
-  const state = await platform.getSessionState();
-  if (!state.sessions.some((s) => s.sid === sid)) {
+  const found = await mutateClientSessionState(platform, (state) => {
+    if (!state.sessions.some((s) => s.sid === sid)) return false;
+    state.currentSid = sid;
+    return true;
+  });
+  if (!found) {
     return { code: 1, message: "会话不存在" };
   }
-  await platform.setSessionState({ ...state, currentSid: sid });
   // 切换账号时强制刷新目标账号的昵称/头像（失败静默沿用旧值）。
-  // 必须放在 setSessionState 之后：本函数内部会重读 state 再写回，
+  // 必须放在 currentSid 写入之后：refreshLocalProfiles 会重读最新状态再写回，
   // 若放在之前，这里持有的旧 state 快照会把刷新结果覆盖掉。
   const target = (await platform.getSessionState()).sessions.find((s) => s.sid === sid);
   if (target) {
@@ -421,6 +432,7 @@ export async function clientCreateServerSession(
 // ==================== 登出 ====================
 
 export async function clientLogout(platform: Platform): Promise<void> {
-  const state = await platform.getSessionState();
-  await platform.setSessionState({ ...state, currentSid: null });
+  await mutateClientSessionState(platform, (state) => {
+    state.currentSid = null;
+  });
 }

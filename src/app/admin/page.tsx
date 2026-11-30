@@ -171,7 +171,15 @@ type BlindBoxItem = {
   icon: string;
   /** 盲盒单价（电池）；0/缺失回退礼物目录 */
   blind_price?: number;
-  /** 礼物明细 */
+  /** 礼物明细（兼容字段：各 variant 合并去重；新代码优先读 variants） */
+  gifts?: BlindBoxGiftItemData[];
+  /** 一类盲盒的多个 gift_id：每个 variant 有自己的 gift_id 与可爆礼物列表 */
+  variants?: BlindBoxVariantData[];
+};
+
+/** 一类盲盒中的一个 gift_id（不同直播间同类盲盒 gift_id 不同）及其可爆礼物列表 */
+type BlindBoxVariantData = {
+  id: number;
   gifts?: BlindBoxGiftItemData[];
 };
 
@@ -453,10 +461,10 @@ export default function AdminPage() {
   const [expandedBoxKeys, setExpandedBoxKeys] = useState<Record<string, boolean>>({});
   // 图标链接编辑弹窗（点击图标弹出）
   const [iconEditor, setIconEditor] = useState<{ title: string; value: string; apply: (v: string) => void } | null>(null);
-  // 盲盒礼物名称搜索建议（当前展开的 {box,gift} 行）
-  const [blindBoxGiftSearch, setBlindBoxGiftSearch] = useState<{ box: number; gift: number } | null>(null);
-  // 正在从B站获取盲盒信息的盲盒索引
-  const [fetchingBoxInfo, setFetchingBoxInfo] = useState<number | null>(null);
+  // 盲盒礼物名称搜索建议（当前展开的 {box,v,gift} 行；gift === -1 表示搜 variant 自身的 gift_id）
+  const [blindBoxGiftSearch, setBlindBoxGiftSearch] = useState<{ box: number; v: number; gift: number } | null>(null);
+  // 正在从B站获取盲盒信息的位置（key = `${boxIdx}_${vIdx}`）
+  const [fetchingBoxInfo, setFetchingBoxInfo] = useState<string | null>(null);
   // 合成产物名称搜索建议（当前展开的产品行）
   const [productSearch, setProductSearch] = useState<{ act: number; product: number } | null>(null);
   // 配置模块折叠状态：盲盒配置 / 模拟器活动配置 / 合成活动盈亏配置 / 常见问题 / 素材 默认折叠
@@ -692,22 +700,36 @@ export default function AdminPage() {
             ? data.current_activity_blind_box_ids
             : [],
           blind_boxes: Array.isArray(data.blind_boxes)
-            ? data.blind_boxes.map((b: any): BlindBoxItem => ({
-                _k: nextBoxKey(),
-                id: Number(b?.id) || 0,
-                name: String(b?.name ?? ""),
-                icon: String(b?.icon ?? ""),
-                blind_price: Number(b?.blind_price) || 0,
-                gifts: Array.isArray(b?.gifts)
-                  ? b.gifts.map((g: any): BlindBoxGiftItemData => ({
-                      gift_id: Number(g?.gift_id) || 0,
-                      gift_name: String(g?.gift_name ?? ""),
-                      price: Number(g?.price) || 0,
-                      gift_img: g?.gift_img ? String(g.gift_img) : undefined,
-                      is_reward: g?.is_reward === true,
-                    }))
-                  : [],
-              }))
+            ? data.blind_boxes.map((b: any): BlindBoxItem => {
+                const mapGift = (g: any): BlindBoxGiftItemData => ({
+                  gift_id: Number(g?.gift_id) || 0,
+                  gift_name: String(g?.gift_name ?? ""),
+                  price: Number(g?.price) || 0,
+                  gift_img: g?.gift_img ? String(g.gift_img) : undefined,
+                  is_reward: g?.is_reward === true,
+                });
+                const legacyGifts: BlindBoxGiftItemData[] = Array.isArray(b?.gifts) ? b.gifts.map(mapGift) : [];
+                // 旧配置（单 gift_id）：gifts 迁移为唯一的 variant
+                const variants: BlindBoxVariantData[] =
+                  Array.isArray(b?.variants) && b.variants.length > 0
+                    ? b.variants.map((v: unknown): BlindBoxVariantData => {
+                        const vv = (v ?? {}) as Record<string, unknown>;
+                        return {
+                          id: Number(vv.id) || 0,
+                          gifts: Array.isArray(vv.gifts) ? vv.gifts.map(mapGift) : [],
+                        };
+                      })
+                    : [{ id: Number(b?.id) || 0, gifts: legacyGifts }];
+                return {
+                  _k: nextBoxKey(),
+                  id: Number(b?.id) || 0,
+                  name: String(b?.name ?? ""),
+                  icon: String(b?.icon ?? ""),
+                  blind_price: Number(b?.blind_price) || 0,
+                  gifts: legacyGifts,
+                  variants,
+                };
+              })
             : [],
           blind_box_profit_ids: Array.isArray(data.blind_box_profit_ids)
             ? data.blind_box_profit_ids
@@ -1536,13 +1558,42 @@ export default function AdminPage() {
     setConfig({ ...config, blind_boxes: boxes });
   };
 
+  /**
+   * 变更盲盒列表并同步各盒子主键（id = 首个非0 variant gift_id）。
+   * 主键变化时把两个勾选数组中的旧 id 替换为新 id（清空则移除），
+   * 保证「当前活动/盈亏」勾选始终指向正确的盒子。
+   */
+  const applyBlindBoxes = (boxes: BlindBoxItem[]) => {
+    if (!config) return;
+    let activity = config.current_activity_blind_box_ids;
+    let profit = config.blind_box_profit_ids;
+    const synced = boxes.map((box) => {
+      const newId = (box.variants ?? []).find((v) => v.id > 0)?.id ?? 0;
+      const oldId = box.id;
+      if (newId === oldId) return box;
+      if (oldId > 0) {
+        const remap = (arr: number[]) => {
+          const mapped = newId > 0 ? arr.map((x) => (x === oldId ? newId : x)) : arr.filter((x) => x !== oldId);
+          return [...new Set(mapped)].filter((x) => x > 0);
+        };
+        activity = remap(activity);
+        profit = remap(profit);
+      }
+      return { ...box, id: newId };
+    });
+    setConfig({ ...config, blind_boxes: synced, current_activity_blind_box_ids: activity, blind_box_profit_ids: profit });
+  };
+
   const addBlindBox = () => {
     if (!config) return;
     // 新元素加到列表最上方，方便直接编辑
     const key = nextBoxKey();
     setConfig({
       ...config,
-      blind_boxes: [{ _k: key, id: 0, name: "", icon: "", blind_price: 0, gifts: [] }, ...config.blind_boxes],
+      blind_boxes: [
+        { _k: key, id: 0, name: "", icon: "", blind_price: 0, gifts: [], variants: [{ id: 0, gifts: [] }] },
+        ...config.blind_boxes,
+      ],
     });
     setExpandedBoxKeys((m) => ({ ...m, [key]: true }));
   };
@@ -1582,12 +1633,15 @@ export default function AdminPage() {
       .map(([id, g]) => ({ id: Number(id), name: g.name, img: g.img }));
   };
 
-  // 选中搜索建议后自动填充盲盒行的 id/name/icon
+  // 选中搜索建议后自动填充盲盒行的 id/name/icon（id 落到首个 variant）
   const selectGiftForBlindBox = (index: number, gift: { id: number; name: string; img: string }) => {
     if (!config) return;
     const boxes = [...config.blind_boxes];
-    boxes[index] = { ...boxes[index], id: gift.id, name: gift.name, icon: gift.img };
-    setConfig({ ...config, blind_boxes: boxes });
+    const box = boxes[index];
+    const variants = box.variants?.length ? [...box.variants] : [{ id: 0, gifts: [] }];
+    variants[0] = { ...variants[0], id: gift.id };
+    boxes[index] = { ...box, name: gift.name, icon: gift.img, variants };
+    applyBlindBoxes(boxes);
     setBlindBoxSearchIndex(null);
   };
 
@@ -1599,38 +1653,89 @@ export default function AdminPage() {
     setConfig({ ...config, blind_boxes: boxes });
   };
 
-  const addBlindBoxGift = (index: number) => {
+  /** 给指定盒子添加一个 gift_id（variant） */
+  const addBlindBoxVariant = (boxIdx: number) => {
     if (!config) return;
     const boxes = [...config.blind_boxes];
-    const key = boxes[index]._k;
-    boxes[index] = {
-      ...boxes[index],
-      // 新礼物加到明细最下方
-      gifts: [...(boxes[index].gifts ?? []), { gift_id: 0, gift_name: "", price: 0 }],
+    const box = boxes[boxIdx];
+    boxes[boxIdx] = { ...box, variants: [...(box.variants ?? []), { id: 0, gifts: [] }] };
+    applyBlindBoxes(boxes);
+  };
+
+  /** 删除指定盒子的一个 gift_id（至少保留一个） */
+  const removeBlindBoxVariant = (boxIdx: number, vIdx: number) => {
+    if (!config) return;
+    const boxes = [...config.blind_boxes];
+    const box = boxes[boxIdx];
+    const variants = [...(box.variants ?? [])];
+    if (variants.length <= 1) return;
+    variants.splice(vIdx, 1);
+    boxes[boxIdx] = { ...box, variants };
+    applyBlindBoxes(boxes);
+  };
+
+  /** 更新指定盒子某个 variant 的字段（id 变化时同步盒子主键与勾选数组） */
+  const updateBlindBoxVariant = (boxIdx: number, vIdx: number, patch: Partial<BlindBoxVariantData>) => {
+    if (!config) return;
+    const boxes = [...config.blind_boxes];
+    const box = boxes[boxIdx];
+    const variants = [...(box.variants ?? [])];
+    if (!variants[vIdx]) return;
+    variants[vIdx] = { ...variants[vIdx], ...patch };
+    boxes[boxIdx] = { ...box, variants };
+    applyBlindBoxes(boxes);
+  };
+
+  const addBlindBoxGift = (boxIdx: number, vIdx: number) => {
+    if (!config) return;
+    const boxes = [...config.blind_boxes];
+    const box = boxes[boxIdx];
+    const variants = [...(box.variants ?? [])];
+    if (!variants[vIdx]) return;
+    // 新礼物加到明细最下方
+    variants[vIdx] = {
+      ...variants[vIdx],
+      gifts: [...(variants[vIdx].gifts ?? []), { gift_id: 0, gift_name: "", price: 0 }],
     };
-    setConfig({ ...config, blind_boxes: boxes });
+    boxes[boxIdx] = { ...box, variants };
+    applyBlindBoxes(boxes);
+    const key = boxes[boxIdx]._k;
     if (key) setExpandedBoxKeys((m) => ({ ...m, [key]: true }));
   };
 
-  const updateBlindBoxGift = (index: number, giftIndex: number, patch: Partial<BlindBoxGiftItemData>) => {
+  const updateBlindBoxGift = (boxIdx: number, vIdx: number, giftIndex: number, patch: Partial<BlindBoxGiftItemData>) => {
     if (!config) return;
     const boxes = [...config.blind_boxes];
-    const gifts = [...(boxes[index].gifts ?? [])];
+    const box = boxes[boxIdx];
+    const variants = [...(box.variants ?? [])];
+    const gifts = [...(variants[vIdx]?.gifts ?? [])];
+    if (!gifts[giftIndex]) return;
     gifts[giftIndex] = { ...gifts[giftIndex], ...patch };
-    boxes[index] = { ...boxes[index], gifts };
-    setConfig({ ...config, blind_boxes: boxes });
+    variants[vIdx] = { ...variants[vIdx], gifts };
+    boxes[boxIdx] = { ...box, variants };
+    applyBlindBoxes(boxes);
   };
 
-  const removeBlindBoxGift = (index: number, giftIndex: number) => {
+  const removeBlindBoxGift = (boxIdx: number, vIdx: number, giftIndex: number) => {
     if (!config) return;
     const boxes = [...config.blind_boxes];
-    boxes[index] = { ...boxes[index], gifts: (boxes[index].gifts ?? []).filter((_, i) => i !== giftIndex) };
-    setConfig({ ...config, blind_boxes: boxes });
+    const box = boxes[boxIdx];
+    const variants = [...(box.variants ?? [])];
+    const gifts = [...(variants[vIdx]?.gifts ?? [])].filter((_, i) => i !== giftIndex);
+    variants[vIdx] = { ...variants[vIdx], gifts };
+    boxes[boxIdx] = { ...box, variants };
+    applyBlindBoxes(boxes);
   };
 
   // 选中礼物联想建议：填充 gift_id/名称/图标/单价（保留原有的奖励勾选）
-  const selectGiftForBlindBoxGift = (index: number, giftIndex: number, gift: { id: number; name: string; img: string }) => {
-    updateBlindBoxGift(index, giftIndex, {
+  // giftIndex === -1 时用于填写 variant 自身的 gift_id（盒子内 gift_id 搜索）
+  const selectGiftForBlindBoxGift = (boxIdx: number, vIdx: number, giftIndex: number, gift: { id: number; name: string; img: string }) => {
+    if (giftIndex === -1) {
+      updateBlindBoxVariant(boxIdx, vIdx, { id: gift.id });
+      setBlindBoxGiftSearch(null);
+      return;
+    }
+    updateBlindBoxGift(boxIdx, vIdx, giftIndex, {
       gift_id: gift.id,
       gift_name: gift.name,
       gift_img: gift.img,
@@ -1640,11 +1745,16 @@ export default function AdminPage() {
   };
 
   // 从B站获取盲盒信息（服务器代读 B站 blindFirstWin/getInfo），自动回填名称/单价/礼物列表
-  const fetchBlindBoxFromBili = async (index: number) => {
+  // 一类盲盒有多个 gift_id：按指定 variant 的 gift_id 获取，只回填该 variant 的礼物列表
+  const fetchBlindBoxFromBili = async (boxIdx: number, vIdx: number) => {
     if (!config) return;
-    const box = config.blind_boxes[index];
-    if (!box || box.id <= 0) return;
-    setFetchingBoxInfo(index);
+    const box = config.blind_boxes[boxIdx];
+    const variant = box?.variants?.[vIdx];
+    if (!variant || variant.id <= 0) {
+      alert("请先填写 gift_id 再从B站获取");
+      return;
+    }
+    setFetchingBoxInfo(`${boxIdx}_${vIdx}`);
     try {
       // 取当前 App 登录会话的 B站 Cookie 传给服务器
       const cookies: string[] = [];
@@ -1663,7 +1773,7 @@ export default function AdminPage() {
       const res = await adminFetch(serverApiUrl("/api/admin/blind-box-info"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gift_id: box.id, cookies }),
+        body: JSON.stringify({ gift_id: variant.id, cookies }),
       });
       const data = await res.json();
       if (data.code !== 0 || !data.data) {
@@ -1672,14 +1782,12 @@ export default function AdminPage() {
       }
       const info = data.data;
       const boxes = [...config.blind_boxes];
-      const existingGifts: BlindBoxGiftItemData[] = boxes[index].gifts ?? [];
+      const vs = [...(boxes[boxIdx].variants ?? [])];
+      const existingGifts: BlindBoxGiftItemData[] = vs[vIdx].gifts ?? [];
       // 奖励礼物（手动添加、B站接口不返回的）在回填时保留
       const rewardGifts = existingGifts.filter((g) => g.is_reward);
-      boxes[index] = {
-        ...boxes[index],
-        name: info.name || boxes[index].name,
-        icon: info.icon || boxes[index].icon,
-        blind_price: info.blind_price || boxes[index].blind_price,
+      vs[vIdx] = {
+        ...vs[vIdx],
         gifts: [
           ...(info.gifts ?? []).map((g: any): BlindBoxGiftItemData => ({
             gift_id: Number(g.gift_id) || 0,
@@ -1690,8 +1798,15 @@ export default function AdminPage() {
           ...rewardGifts,
         ],
       };
-      setConfig({ ...config, blind_boxes: boxes });
-      const key = boxes[index]._k;
+      boxes[boxIdx] = {
+        ...boxes[boxIdx],
+        name: info.name || boxes[boxIdx].name,
+        icon: info.icon || boxes[boxIdx].icon,
+        blind_price: info.blind_price || boxes[boxIdx].blind_price,
+        variants: vs,
+      };
+      applyBlindBoxes(boxes);
+      const key = boxes[boxIdx]._k;
       if (key) setExpandedBoxKeys((m) => ({ ...m, [key]: true }));
     } catch (err) {
       alert(err instanceof Error ? err.message : "从B站获取失败");
@@ -2690,16 +2805,13 @@ export default function AdminPage() {
                           </div>
                         )}
                       </div>
-                      {/* gift_id 可直接输入：过期盲盒在目录中搜索不到时手填 */}
-                      <input
-                        type="number"
-                        value={box.id || ""}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => updateBlindBox(realIndex, "id", e.target.value)}
-                        placeholder="gift_id"
-                        title="盲盒的 gift_id（过期盲盒搜不到时可直接填写）"
-                        className="w-[68px] rounded border border-black/10 px-1.5 py-1.5 text-xs focus:outline-none focus:border-black/30 shrink-0"
-                      />
+                      {/* gift_id（派生自首个非0 variant，具体 gift_id 在展开区逐个编辑） */}
+                      <span
+                        title="盒子主键 = 首个非0 gift_id；各 gift_id 在展开区编辑"
+                        className="w-[68px] text-right text-xs text-black/50 shrink-0 font-mono"
+                      >
+                        {box.id || "gift_id"}
+                      </span>
                       {/* 单价 */}
                       <label className="flex items-center gap-1 shrink-0" title="盲盒单价（电池），用于计算花费" onClick={(e) => e.stopPropagation()}>
                         <input
@@ -2711,116 +2823,146 @@ export default function AdminPage() {
                         <span className="text-[10px] text-black/40">电池</span>
                       </label>
                     </div>
-                    {/* 从B站获取 / 删除（折叠卡内；卡片/盈亏已移至标题行） */}
+                    {/* 各 gift_id（variant）明细（折叠卡内；卡片/盈亏已移至标题行） */}
                     {expanded && (
-                      <div className="border-t border-black/5 bg-black/[0.03] px-2 py-1 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap pb-1">
+                      <div className="border-t border-black/5 bg-black/[0.03] px-2 py-1.5 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <button
-                            onClick={() => fetchBlindBoxFromBili(realIndex)}
-                            disabled={box.id <= 0 || fetchingBoxInfo === realIndex}
-                            className="text-xs text-[#00a1d6] hover:underline disabled:text-black/30 disabled:no-underline shrink-0"
-                            title="由服务器代读 B站接口，自动回填名称/单价/礼物列表（需先填写盲盒 ID）"
+                            onClick={() => addBlindBoxVariant(realIndex)}
+                            className="text-xs text-[#00a1d6] hover:underline shrink-0"
+                            title="同一款盲盒在不同直播间 gift_id 不同，可为该盲盒添加多个 gift_id"
                           >
-                            {fetchingBoxInfo === realIndex ? "获取中…" : "从B站获取"}
+                            + 添加gift_id
                           </button>
                           <button onClick={() => removeBlindBox(realIndex)} className="text-xs text-[#e74c3c] hover:underline shrink-0 ml-auto">删除</button>
                         </div>
-                        {(box.gifts ?? []).length === 0 && (
-                          <p className="text-[10px] text-black/40">暂无明细。可「从B站获取」，或手动添加（含过期盲盒礼物 / 奖励礼物）</p>
-                        )}
-                        {(box.gifts ?? []).map((gift, giftIndex) => (
-                          <div key={giftIndex} className="flex items-center gap-1.5">
-                            {/* 礼物图标：点击弹出链接编辑框 */}
-                            <button
-                              type="button"
-                              onClick={() => setIconEditor({
-                                title: `「${gift.gift_name || "礼物"}」图标链接`,
-                                value: gift.gift_img ?? "",
-                                apply: (v) => updateBlindBoxGift(realIndex, giftIndex, { gift_img: v }),
-                              })}
-                              title="点击编辑图标链接"
-                              className="w-6 h-6 rounded shrink-0 border border-dashed border-black/20 flex items-center justify-center overflow-hidden hover:border-[#00a1d6]"
-                            >
-                              {gift.gift_img ? (
-                                <img src={gift.gift_img} alt="" className="w-full h-full object-cover" />
-                              ) : (
-                                <span className="text-[8px] text-black/30">图</span>
-                              )}
-                            </button>
-                            {/* 礼物名称 + 联想搜索 */}
-                            <div className="relative flex-1 min-w-[70px]">
-                              <input
-                                type="text"
-                                value={gift.gift_name}
-                                onChange={(e) => {
-                                  updateBlindBoxGift(realIndex, giftIndex, { gift_name: e.target.value });
-                                  setBlindBoxGiftSearch({ box: realIndex, gift: giftIndex });
-                                }}
-                                onFocus={() => setBlindBoxGiftSearch({ box: realIndex, gift: giftIndex })}
-                                onBlur={() => setTimeout(() => setBlindBoxGiftSearch(null), 200)}
-                                placeholder="礼物名称（可自由输入）"
-                                className="w-full rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
-                              />
-                              {blindBoxGiftSearch?.box === realIndex && blindBoxGiftSearch?.gift === giftIndex && gift.gift_name.trim() && (
-                                <div className="absolute z-10 mt-1 w-full rounded-lg border border-black/10 bg-white shadow-lg max-h-40 overflow-y-auto">
-                                  {searchGiftsByName(gift.gift_name).length > 0 ? (
-                                    searchGiftsByName(gift.gift_name).map((g) => (
-                                      <button
-                                        key={g.id}
-                                        onMouseDown={(e) => {
-                                          e.preventDefault();
-                                          selectGiftForBlindBoxGift(realIndex, giftIndex, g);
-                                        }}
-                                        className="flex items-center gap-2 w-full px-2 py-1.5 text-left hover:bg-black/5 text-xs"
-                                      >
-                                        {g.img && <img src={g.img} alt="" className="w-5 h-5 rounded shrink-0" />}
-                                        <span className="truncate">{g.name}</span>
-                                        <span className="ml-auto text-black/40 shrink-0">id:{g.id}</span>
-                                      </button>
-                                    ))
-                                  ) : (
-                                    <div className="px-2 py-1.5 text-xs text-black/40">未找到匹配的礼物（可直接使用输入的名称）</div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                            {/* gift_id */}
-                            <input
-                              type="number"
-                              value={gift.gift_id || ""}
-                              onChange={(e) => updateBlindBoxGift(realIndex, giftIndex, { gift_id: Number(e.target.value) || 0 })}
-                              placeholder="gift_id"
-                              className="w-[68px] rounded border border-black/10 px-1.5 py-1 text-xs focus:outline-none focus:border-black/30 shrink-0"
-                            />
-                            {/* 价格 */}
-                            <div className="flex items-center gap-0.5 shrink-0">
+                        {(box.variants ?? []).map((variant, vIdx) => (
+                          <div key={vIdx} className="rounded border border-black/10 p-1.5 space-y-1">
+                            {/* variant 头部：gift_id 输入 + 从B站获取 + 删除该 gift_id */}
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-[10px] text-black/40 shrink-0">gift_id</span>
                               <input
                                 type="number"
-                                value={gift.price || ""}
-                                onChange={(e) => updateBlindBoxGift(realIndex, giftIndex, { price: Number(e.target.value) || 0 })}
-                                placeholder="价格"
-                                className="w-[58px] rounded border border-black/10 px-1.5 py-1 text-xs focus:outline-none focus:border-black/30"
+                                value={variant.id || ""}
+                                onChange={(e) => updateBlindBoxVariant(realIndex, vIdx, { id: Number(e.target.value) || 0 })}
+                                placeholder="gift_id"
+                                title="该 gift_id（过期盲盒搜不到时可直接填写）"
+                                className="w-[80px] rounded border border-black/10 px-1.5 py-1 text-xs focus:outline-none focus:border-black/30 shrink-0"
                               />
-                              <span className="text-[10px] text-black/40">电池</span>
+                              <button
+                                onClick={() => fetchBlindBoxFromBili(realIndex, vIdx)}
+                                disabled={variant.id <= 0 || fetchingBoxInfo === `${realIndex}_${vIdx}`}
+                                className="text-xs text-[#00a1d6] hover:underline disabled:text-black/30 disabled:no-underline shrink-0"
+                                title="由服务器代读 B站接口，自动回填名称/单价/该 gift_id 的礼物列表（需先填写 gift_id）"
+                              >
+                                {fetchingBoxInfo === `${realIndex}_${vIdx}` ? "获取中…" : "从B站获取"}
+                              </button>
+                              {(box.variants ?? []).length > 1 && (
+                                <button
+                                  onClick={() => removeBlindBoxVariant(realIndex, vIdx)}
+                                  className="text-xs text-[#e74c3c] hover:underline shrink-0"
+                                  title="删除该 gift_id（至少保留一个）"
+                                >删除该gift_id</button>
+                              )}
                             </div>
-                            {/* 奖励勾选 */}
-                            <label className="flex items-center gap-1 shrink-0" title="额外奖励礼物：只计价值，不计抽数与成本">
-                              <input
-                                type="checkbox"
-                                checked={!!gift.is_reward}
-                                onChange={(e) => updateBlindBoxGift(realIndex, giftIndex, { is_reward: e.target.checked })}
-                                className="w-3.5 h-3.5 accent-[#00a1d6]"
-                              />
-                              <span className="text-[10px] text-black/50">奖励</span>
-                            </label>
-                            <button
-                              onClick={() => removeBlindBoxGift(realIndex, giftIndex)}
-                              className="text-xs text-[#e74c3c] hover:underline shrink-0"
-                              title="删除该礼物"
-                            >×</button>
+                            {(variant.gifts ?? []).length === 0 && (
+                              <p className="text-[10px] text-black/40">暂无明细。可「从B站获取」，或手动添加（含过期盲盒礼物 / 奖励礼物）</p>
+                            )}
+                            {(variant.gifts ?? []).map((gift, giftIndex) => (
+                              <div key={giftIndex} className="flex items-center gap-1.5">
+                                {/* 礼物图标：点击弹出链接编辑框 */}
+                                <button
+                                  type="button"
+                                  onClick={() => setIconEditor({
+                                    title: `「${gift.gift_name || "礼物"}」图标链接`,
+                                    value: gift.gift_img ?? "",
+                                    apply: (v) => updateBlindBoxGift(realIndex, vIdx, giftIndex, { gift_img: v }),
+                                  })}
+                                  title="点击编辑图标链接"
+                                  className="w-6 h-6 rounded shrink-0 border border-dashed border-black/20 flex items-center justify-center overflow-hidden hover:border-[#00a1d6]"
+                                >
+                                  {gift.gift_img ? (
+                                    <img src={gift.gift_img} alt="" className="w-full h-full object-cover" />
+                                  ) : (
+                                    <span className="text-[8px] text-black/30">图</span>
+                                  )}
+                                </button>
+                                {/* 礼物名称 + 联想搜索 */}
+                                <div className="relative flex-1 min-w-[70px]">
+                                  <input
+                                    type="text"
+                                    value={gift.gift_name}
+                                    onChange={(e) => {
+                                      updateBlindBoxGift(realIndex, vIdx, giftIndex, { gift_name: e.target.value });
+                                      setBlindBoxGiftSearch({ box: realIndex, v: vIdx, gift: giftIndex });
+                                    }}
+                                    onFocus={() => setBlindBoxGiftSearch({ box: realIndex, v: vIdx, gift: giftIndex })}
+                                    onBlur={() => setTimeout(() => setBlindBoxGiftSearch(null), 200)}
+                                    placeholder="礼物名称（可自由输入）"
+                                    className="w-full rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
+                                  />
+                                  {blindBoxGiftSearch?.box === realIndex && blindBoxGiftSearch?.v === vIdx && blindBoxGiftSearch?.gift === giftIndex && gift.gift_name.trim() && (
+                                    <div className="absolute z-10 mt-1 w-full rounded-lg border border-black/10 bg-white shadow-lg max-h-40 overflow-y-auto">
+                                      {searchGiftsByName(gift.gift_name).length > 0 ? (
+                                        searchGiftsByName(gift.gift_name).map((g) => (
+                                          <button
+                                            key={g.id}
+                                            onMouseDown={(e) => {
+                                              e.preventDefault();
+                                              selectGiftForBlindBoxGift(realIndex, vIdx, giftIndex, g);
+                                            }}
+                                            className="flex items-center gap-2 w-full px-2 py-1.5 text-left hover:bg-black/5 text-xs"
+                                          >
+                                            {g.img && <img src={g.img} alt="" className="w-5 h-5 rounded shrink-0" />}
+                                            <span className="truncate">{g.name}</span>
+                                            <span className="ml-auto text-black/40 shrink-0">id:{g.id}</span>
+                                          </button>
+                                        ))
+                                      ) : (
+                                        <div className="px-2 py-1.5 text-xs text-black/40">未找到匹配的礼物（可直接使用输入的名称）</div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                                {/* gift_id */}
+                                <input
+                                  type="number"
+                                  value={gift.gift_id || ""}
+                                  onChange={(e) => updateBlindBoxGift(realIndex, vIdx, giftIndex, { gift_id: Number(e.target.value) || 0 })}
+                                  placeholder="gift_id"
+                                  className="w-[68px] rounded border border-black/10 px-1.5 py-1 text-xs focus:outline-none focus:border-black/30 shrink-0"
+                                />
+                                {/* 价格 */}
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <input
+                                    type="number"
+                                    value={gift.price || ""}
+                                    onChange={(e) => updateBlindBoxGift(realIndex, vIdx, giftIndex, { price: Number(e.target.value) || 0 })}
+                                    placeholder="价格"
+                                    className="w-[58px] rounded border border-black/10 px-1.5 py-1 text-xs focus:outline-none focus:border-black/30"
+                                  />
+                                  <span className="text-[10px] text-black/40">电池</span>
+                                </div>
+                                {/* 奖励勾选 */}
+                                <label className="flex items-center gap-1 shrink-0" title="额外奖励礼物：只计价值，不计抽数与成本">
+                                  <input
+                                    type="checkbox"
+                                    checked={!!gift.is_reward}
+                                    onChange={(e) => updateBlindBoxGift(realIndex, vIdx, giftIndex, { is_reward: e.target.checked })}
+                                    className="w-3.5 h-3.5 accent-[#00a1d6]"
+                                  />
+                                  <span className="text-[10px] text-black/50">奖励</span>
+                                </label>
+                                <button
+                                  onClick={() => removeBlindBoxGift(realIndex, vIdx, giftIndex)}
+                                  className="text-xs text-[#e74c3c] hover:underline shrink-0"
+                                  title="删除该礼物"
+                                >×</button>
+                              </div>
+                            ))}
+                            <button onClick={() => addBlindBoxGift(realIndex, vIdx)} className="text-xs text-[#00a1d6] hover:underline">+ 添加礼物</button>
                           </div>
                         ))}
-                        <button onClick={() => addBlindBoxGift(realIndex)} className="text-xs text-[#00a1d6] hover:underline">+ 添加礼物</button>
                       </div>
                     )}
                   </div>

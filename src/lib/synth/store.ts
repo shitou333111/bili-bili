@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { shanghaiDate } from "@/lib/bao/store";
 import { parseGiftCount } from "./targets";
-import type { SynthGiftRecord } from "./types";
+import type { SynthGiftRecord, SynthIdentityPatch } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), ".data", "synth");
 const FILE_RE = /^synth-(\d{4})-(\d{2})\.jsonl$/;
@@ -53,6 +53,69 @@ class SynthStore {
     if (this.loaded) return;
     if (!this.loading) this.loading = this.load().finally(() => (this.loading = null));
     await this.loading;
+  }
+
+  /**
+   * 回填缺失的 uid/头像（只补空字段）：回放记录不查日榜/主播信息，没有身份字段，
+   * 既不显示头像，分组键也与实时记录不一致（u:uid vs n:昵称、a:uid vs a:roomId）。
+   * 按修改后的快照重写受影响月份的文件（快照在排队时同步取，
+   * 之后的追加会排在重写之后写入，不会被覆盖）。
+   */
+  async patchIdentities(patches: SynthIdentityPatch[]): Promise<number> {
+    await this.ensureLoaded();
+    if (!patches.length) return 0;
+    const byId = new Map(patches.map((p) => [p.id, p]));
+    const months = new Set<string>();
+    let changed = 0;
+    for (const rec of this.records) {
+      const p = byId.get(rec.id);
+      if (!p) continue;
+      let hit = false;
+      if (!rec.senderUid && p.senderUid) {
+        rec.senderUid = p.senderUid;
+        hit = true;
+      }
+      if (!rec.senderFace && p.senderFace) {
+        rec.senderFace = p.senderFace;
+        hit = true;
+      }
+      if (!rec.anchorUid && p.anchorUid) {
+        rec.anchorUid = p.anchorUid;
+        hit = true;
+      }
+      if (!rec.anchorFace && p.anchorFace) {
+        rec.anchorFace = p.anchorFace;
+        hit = true;
+      }
+      if (!hit) continue;
+      changed++;
+      if (rec.senderUid && rec.sender) {
+        this.latestSender.set(rec.senderUid, { name: rec.sender, face: rec.senderFace });
+      }
+      months.add(monthOf(rec.date));
+    }
+    if (!changed) return 0;
+    const snapshots = new Map<string, string>();
+    for (const m of months) {
+      const lines = this.records
+        .filter((r) => monthOf(r.date) === m)
+        .map((r) => JSON.stringify(r))
+        .join("\n");
+      snapshots.set(m, `${lines}\n`);
+    }
+    this.writeChain = this.writeChain
+      .then(async () => {
+        for (const [m, content] of snapshots) {
+          const file = path.join(DATA_DIR, `synth-${m}.jsonl`);
+          const tmp = `${file}.tmp`;
+          await fs.writeFile(tmp, content, "utf8");
+          await fs.rename(tmp, file);
+        }
+      })
+      .catch((err) => console.error("[synth] 回写记录失败", err));
+    this.generation++;
+    this.resolveWaiters();
+    return changed;
   }
 
   private async load(): Promise<void> {
@@ -252,8 +315,14 @@ class SynthStore {
  * 此时丢弃旧实例换新的，内存数据由 load() 从磁盘恢复（每条 add 都已落盘）。
  */
 const G = globalThis as unknown as { __synthStore?: SynthStore };
-if (G.__synthStore && typeof (G.__synthStore as { persistNotice?: unknown }).persistNotice !== "function") {
-  delete G.__synthStore;
+if (G.__synthStore) {
+  const stale = G.__synthStore as { persistNotice?: unknown; patchIdentities?: unknown };
+  // 缺新方法时优先换原型保留内存数据（与 bao service 同样做法）；太旧的实例直接丢弃
+  if (typeof stale.persistNotice !== "function") {
+    delete G.__synthStore;
+  } else if (typeof stale.patchIdentities !== "function") {
+    Object.setPrototypeOf(G.__synthStore, SynthStore.prototype);
+  }
 }
 export const synthStore: SynthStore = (G.__synthStore ??= new SynthStore());
 

@@ -213,24 +213,27 @@ export function sumMetrics(metrics: LeaderboardMetric[]): LeaderboardMetric {
   let drawCount = 0;
   let spent = 0;
   let earned = 0;
-  // 各行展示的都是「卡片最大礼物」，汇总时按礼物 id 累加数量
-  const giftTotals = new Map<number, LeaderboardMaxGift>();
+  // 各行的 maxGift.count 已是「最高价档全部礼物数量之和」，汇总按单价档相加；
+  // 图标只是代表，取该档中数量最多的那一位
+  const tiers = new Map<number, { total: number; rep: LeaderboardMaxGift }>();
   for (const m of metrics) {
     drawCount += m.drawCount;
     spent += m.spent;
     earned += m.earned;
     if (m.maxGift) {
       const g = m.maxGift;
-      const cur = giftTotals.get(g.id);
-      if (cur) cur.count += g.count;
-      else giftTotals.set(g.id, { ...g });
+      const cur = tiers.get(g.price);
+      if (cur) {
+        cur.total += g.count;
+        if (g.count > cur.rep.count) cur.rep = g;
+      } else {
+        tiers.set(g.price, { total: g.count, rep: g });
+      }
     }
   }
   let best: LeaderboardMaxGift | null = null;
-  for (const g of giftTotals.values()) {
-    if (!best || g.price > best.price || (g.price === best.price && g.count > best.count)) {
-      best = g;
-    }
+  for (const [price, t] of tiers) {
+    if (!best || price > best.price) best = { ...t.rep, price, count: t.total };
   }
   return { drawCount, spent, earned, profit: earned - spent, maxGift: best };
 }

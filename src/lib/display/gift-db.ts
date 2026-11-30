@@ -291,13 +291,30 @@ async function loadBoxCtx(platform: Platform): Promise<BoxCtx> {
   }
   const config = await getEffectiveBlindBoxConfig(platform);
   const info = await getAllBlindBoxInfo(platform);
+  // variant gift_id → 所属盲盒主键（一类盲盒多个 gift_id 聚合到同一个盒子）；
+  // 未挂任何盒子的 legacy info key 按自身归类（保持旧行为）
+  const variantGiftIdToBoxId = new Map<number, number>();
+  for (const box of Object.values(config.boxes)) {
+    for (const vid of box.variantIds) {
+      if (!variantGiftIdToBoxId.has(vid)) variantGiftIdToBoxId.set(vid, box.id);
+    }
+  }
   const giftIdToBoxId = new Map<number, number>();
   for (const [boxIdStr, bi] of Object.entries(info)) {
-    const boxId = Number(boxIdStr);
+    // info 的 key 可能是盒子的某个 variant gift_id → 归到盒子主键
+    const boxId = variantGiftIdToBoxId.get(Number(boxIdStr)) ?? Number(boxIdStr);
     if (bi?.gifts) {
       for (const g of bi.gifts) {
-        if (g.gift_id) giftIdToBoxId.set(g.gift_id, boxId);
+        // first-wins：跨盒子重叠礼物只归先出现的盒子，避免后写覆盖
+        if (g.gift_id && !giftIdToBoxId.has(g.gift_id)) giftIdToBoxId.set(g.gift_id, boxId);
       }
+    }
+  }
+  // 配置补充：一类盲盒各 variant 的可爆礼物不同，若某个 variant 的盲盒信息缓存缺失，
+  // 其爆出礼物会漏归因；用 admin 配置的完整礼物列表兜底补齐
+  for (const box of Object.values(config.boxes)) {
+    for (const g of box.gifts) {
+      if (g.giftId > 0 && !giftIdToBoxId.has(g.giftId)) giftIdToBoxId.set(g.giftId, box.id);
     }
   }
   // 奖励礼物 id 集合（admin 配置，成本 0）

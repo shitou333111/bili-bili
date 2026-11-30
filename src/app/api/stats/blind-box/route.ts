@@ -131,7 +131,7 @@ async function readBlindBoxRecords(mid: number, uname: string, blindBoxId: numbe
   await ensureDir(DATA_DIR);
   const dir = getBlindBoxRecordsDir(mid, uname);
   await fs.mkdir(dir, { recursive: true });
-  const filePath = await findFileByPrefix(dir, `blind-box-${blindBoxId}`, "-records.json");
+  const filePath = await findFileByPrefix(dir, `blind-box-${blindBoxId}-`, "-records.json");
   if (!filePath) return [];
   try {
     const data = await fs.readFile(filePath, "utf-8");
@@ -171,7 +171,7 @@ async function saveBlindBoxRecords(mid: number, uname: string, blindBoxId: numbe
     try {
       const files = await fs.readdir(dir);
       for (const f of files) {
-        if (f.startsWith(`blind-box-${blindBoxId}`) && f.endsWith("-records.json") && f !== fileName) {
+        if (f.startsWith(`blind-box-${blindBoxId}-`) && f.endsWith("-records.json") && f !== fileName) {
           await fs.unlink(path.join(dir, f));
           console.log(`[BlindBoxRecords] 删除旧文件: ${f}`);
         }
@@ -284,34 +284,36 @@ export async function GET(request: Request) {
         const filterDateRange = url.searchParams.get(`dateRange_${blindBoxId}`) ?? "all";
         const ruid = filterRuid ? Number(filterRuid) : null;
 
-        // 读取已存储的记录（先读取，用于增量获取）
-        const existingRecords = await readBlindBoxRecords(validSession.mid, validSession.uname, blindBoxId);
-
-        // 获取已存储记录的最新时间戳，用于增量获取
-        const latestTimestamp = getLatestTimestamp(existingRecords);
-
-        // 增量获取新记录（离线时跳过，仅用本地缓存）
-        const newRecords = offline
-          ? []
-          : await fetchBlindBoxDrawStream(blindBoxId, biliCookie, latestTimestamp);
-
-        // 合并记录
-        const mergedRecords = newRecords.length > 0
-          ? [...newRecords, ...existingRecords]
-          : existingRecords;
-
         // admin 配置优先（含过期盲盒完整信息），礼物目录兜底
         const boxCfg = effectiveBlindBoxConfig.boxes[blindBoxId];
+        const variantIds = boxCfg?.variantIds ?? [blindBoxId];
 
-        // 盲盒名称（用于文件名）
+        // 盲盒名称（用于文件名，各 variant 文件共用）
         const blindBoxNameForFile = boxCfg?.name || getGiftName(blindBoxId) || undefined;
 
-        // 保存（只有有新记录时才保存）
-        if (newRecords.length > 0) {
-          await saveBlindBoxRecords(validSession.mid, validSession.uname, blindBoxId, mergedRecords, blindBoxNameForFile);
+        // 一类盲盒含多个 gift_id（variants）：逐 gift_id 读取/增量拉取/保存（各自记录文件与
+        // latestTimestamp，用全局最大值会漏增量），最后合并为盒子总记录
+        const mergedRecords: BlindBoxDrawRecord[] = [];
+        let newRecordCount = 0;
+        let existingCount = 0;
+        for (const variantId of variantIds) {
+          const existingRecords = await readBlindBoxRecords(validSession.mid, validSession.uname, variantId);
+          const latestTimestamp = getLatestTimestamp(existingRecords);
+          const newRecords = offline
+            ? []
+            : await fetchBlindBoxDrawStream(variantId, biliCookie, latestTimestamp);
+          const variantMerged = newRecords.length > 0
+            ? [...newRecords, ...existingRecords]
+            : existingRecords;
+          if (newRecords.length > 0) {
+            await saveBlindBoxRecords(validSession.mid, validSession.uname, variantId, variantMerged, blindBoxNameForFile);
+          }
+          newRecordCount += newRecords.length;
+          existingCount += existingRecords.length;
+          mergedRecords.push(...variantMerged);
         }
 
-        console.log(`[BlindBoxStats] 盲盒 ${blindBoxId}: 新记录 ${newRecords.length} 条, 已存储 ${existingRecords.length} 条, 合并后 ${mergedRecords.length} 条`);
+        console.log(`[BlindBoxStats] 盲盒 ${blindBoxId}: 新记录 ${newRecordCount} 条, 已存储 ${existingCount} 条, 合并后 ${mergedRecords.length} 条`);
 
         // 元数据取值顺序：admin 配置 → 礼物目录 → 0（过期盲盒在目录中无价/无数据）
         const blindPrice = boxCfg?.blindPrice || getGiftPrice(blindBoxId) || 0;

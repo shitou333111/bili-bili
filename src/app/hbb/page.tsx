@@ -155,7 +155,7 @@ function MaxGiftBadge({ metric }: { metric: LeaderboardMetric }) {
   return (
     <span
       className="flex min-w-0 items-center justify-end gap-1"
-      title={`${gift.name || "最大礼物"}（单价 ${fmt(gift.price)} 电池）×${fmt(gift.count)}`}
+      title={`${gift.name || "最大礼物"}（单价 ${fmt(gift.price)} 电池，同价最高礼物合计）×${fmt(gift.count)}`}
     >
       {gift.img ? (
         // eslint-disable-next-line @next/next/no-img-element

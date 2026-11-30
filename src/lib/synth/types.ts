@@ -36,6 +36,18 @@ export type SynthActivitySummary = {
   lastTs: number | null;
 };
 
+/**
+ * 回填身份信息的字段（只补空值，不覆盖已有值）。
+ * 回放记录不走日榜/主播信息查询，缺 uid 与头像，需要按房间批量补齐。
+ */
+export type SynthIdentityPatch = {
+  id: string;
+  senderUid?: number;
+  senderFace?: string;
+  anchorUid?: number;
+  anchorFace?: string;
+};
+
 export type SynthStatsPayload = {
   activities: SynthActivitySummary[];
   /** 当前选中活动的柱状图 */

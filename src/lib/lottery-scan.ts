@@ -545,12 +545,22 @@ async function biliGet<T>(url: string, cookie?: string): Promise<BiliResponse<T>
   }
 }
 
-/** 获取扫描账号的 cookie（含设备指纹） */
+/** 获取扫描账号的 cookie（含设备指纹）；拿不到 buvid3 时返回 null（缺设备指纹请求必然 -352） */
 async function scanAccountCookie(): Promise<string | null> {
   const account = engine().config.account;
   if (!account?.cookie) return null;
   const buvid = await getBuvidCookie().catch(() => "");
-  return buvid ? `${buvid}; ${account.cookie}` : account.cookie;
+  if (!buvid) return null;
+  return `${buvid}; ${account.cookie}`;
+}
+
+/** 本轮是否已提示过 buvid3 缺失（每轮最多提示一次，避免刷屏） */
+let buvidWarnedThisRound = false;
+
+function warnBuvidMissingOnce() {
+  if (buvidWarnedThisRound) return;
+  buvidWarnedThisRound = true;
+  addLog("未获取到 buvid3 设备指纹，本轮跳过天选请求（缺失时 B站 必然返回 -352），系统会自动重试获取", "warn");
 }
 
 /** 获取匿名扫描 cookie（仅设备指纹，不含登录凭证） */
@@ -583,13 +593,19 @@ async function fetchLotteryAnchor(roomId: number): Promise<LotteryAnchor | null>
   // 匿名请求拿不到天选数据（实测：Web 版 anchor 恒为 null、非 Web 版直接 -352），
   // 必须带扫描账号 Cookie；未配置账号时直接跳过，不发无效请求
   if (!e.config.account) return null;
+  // 缺少 buvid3 时请求必然 -352（实测），直接跳过并提示，避免把"设备指纹缺失"误报成限流
+  const cookie = await scanAccountCookie();
+  if (!cookie) {
+    warnBuvidMissingOnce();
+    return null;
+  }
   const ok = await pace("lottery", e.config.requestIntervalMs);
   if (!ok) return null;
   // 非 Web 版 getLotteryInfo：无需 Wbi 签名 / web_location / platform，
   // 实测账号 + 500ms 间隔 200 连发无风控，data.anchor 字段与 LotteryAnchor 一致；
   // Web 版 getLotteryInfoWeb 已被按接口维度风控（且匿名时静默返回 null anchor）
   const url = `https://api.live.bilibili.com/xlive/lottery-interface/v1/lottery/getLotteryInfo?roomid=${roomId}`;
-  const res = await biliGet<{ anchor?: LotteryAnchor | null }>(url, (await scanAccountCookie()) ?? undefined);
+  const res = await biliGet<{ anchor?: LotteryAnchor | null }>(url, cookie);
   if (!res) return null;
   if (res.code === -352 || res.code === -412) {
     recordRateLimit("lottery", res.code, res.message || res.msg || "触发风控");
@@ -1212,6 +1228,7 @@ async function runRound(): Promise<void> {
     : null;
   const startedAt = Date.now();
   addLog("开始一轮扫描");
+  buvidWarnedThisRound = false;
   try {
     await ensureGiftCatalogLoaded().catch(() => {});
     const rooms = await collectRooms();

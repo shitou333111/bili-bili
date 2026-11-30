@@ -371,12 +371,15 @@ async function getBlindBoxInfo(
  * 读取所有盲盒信息（对应服务器 getAllBlindBoxInfo）。
  * 数据源优先级：远程 admin-config.json 的 blind_boxes（唯一数据源，含过期盲盒完整信息）
  * → 回退到本地 blindbox_info/*.json（legacy，仅补齐配置缺失的盲盒/礼物）。
+ * 一类盲盒含多个 gift_id（variants）：admin 配置按**每个 gift_id 生成一条** entry
+ * （key = 该 gift_id，名称/单价/图标取盒子级总值，gifts 为该 gift_id 自己的可爆列表），
+ * 便于逐 gift_id 探测与反向映射；legacy 文件按 gift_id 与 variant 天然对齐合并。
  */
 async function getAllBlindBoxInfo(platform: Platform): Promise<Record<number, BlindBoxInfo>> {
   const result: Record<number, BlindBoxInfo> = {};
   const now = getBeijingTime();
 
-  // 1) 远程 admin 配置优先
+  // 1) 远程 admin 配置优先（每个 variant 一条）
   const adminConfig = (await platform.fetchRemoteConfig()) as JsonObject & {
     blind_boxes?: Array<{
       id: number;
@@ -384,26 +387,64 @@ async function getAllBlindBoxInfo(platform: Platform): Promise<Record<number, Bl
       icon?: string;
       blind_price?: number;
       gifts?: Array<{ gift_id?: number; gift_name?: string; price?: number; gift_img?: string }>;
+      variants?: Array<{
+        id?: number;
+        gifts?: Array<{ gift_id?: number; gift_name?: string; price?: number; gift_img?: string }>;
+      }>;
     }>;
   } | null;
 
+  const toGifts = (
+    list: Array<{ gift_id?: number; gift_name?: string; price?: number; gift_img?: string }> | undefined,
+  ): BlindBoxGift[] =>
+    (list ?? []).map((g) => ({
+      gift_id: g.gift_id ?? 0,
+      price: g.price ?? 0,
+      gift_name: g.gift_name ?? "",
+      gift_img: g.gift_img ?? "",
+      is_win_gift: 0,
+      chance: "",
+    }));
+
   for (const box of adminConfig?.blind_boxes ?? []) {
     if (!box?.id || box.id <= 0) continue;
-    result[box.id] = {
-      blind_box_id: box.id,
-      blind_box_name: box.name ?? "",
-      blind_box_img: box.icon ?? "",
-      blind_price: box.blind_price ?? 0,
-      gifts: (box.gifts ?? []).map((g) => ({
-        gift_id: g.gift_id ?? 0,
-        price: g.price ?? 0,
-        gift_name: g.gift_name ?? "",
-        gift_img: g.gift_img ?? "",
-        is_win_gift: 0,
-        chance: "",
-      })),
-      updated_at: now,
-    };
+    const variants = Array.isArray(box.variants) && box.variants.length > 0
+      ? box.variants
+      : [{ id: box.id, gifts: box.gifts }];
+    for (const variant of variants) {
+      const vid = variant.id ?? 0;
+      if (vid <= 0) continue; // 未填的 gift_id 不生成 entry（空 gifts 不得覆盖已有数据）
+      result[vid] = {
+        blind_box_id: vid,
+        blind_box_name: box.name ?? "",
+        blind_box_img: box.icon ?? "",
+        blind_price: box.blind_price ?? 0,
+        gifts: toGifts(variant.gifts),
+        updated_at: now,
+      };
+    }
+    // 不变量兜底：box.id 必须有 entry（boxName/单价回退依赖 info[box.id]）
+    if (!result[box.id]) {
+      const merged: BlindBoxGift[] = [];
+      const seen = new Set<number>();
+      for (const variant of variants) {
+        for (const g of toGifts(variant.gifts)) {
+          if (g.gift_id > 0) {
+            if (seen.has(g.gift_id)) continue;
+            seen.add(g.gift_id);
+          }
+          merged.push(g);
+        }
+      }
+      result[box.id] = {
+        blind_box_id: box.id,
+        blind_box_name: box.name ?? "",
+        blind_box_img: box.icon ?? "",
+        blind_price: box.blind_price ?? 0,
+        gifts: merged,
+        updated_at: now,
+      };
+    }
   }
 
   // 2) 本地 legacy 文件回退：仅补齐配置中没有、或配置中 gifts 为空的盲盒
@@ -505,7 +546,7 @@ async function readBlindBoxRecords(
   blindBoxId: number,
 ): Promise<BlindBoxDrawRecord[]> {
   const dir = await userDataDir(platform, mid);
-  const filePath = await findFileByPrefix(platform, dir, `blind-box-${blindBoxId}`, "-records.json");
+  const filePath = await findFileByPrefix(platform, dir, `blind-box-${blindBoxId}-`, "-records.json");
   if (!filePath) return [];
   const parsed = await readJson<unknown>(platform, filePath);
   if (!parsed) return [];
@@ -532,7 +573,7 @@ async function saveBlindBoxRecords(
     try {
       const files = await platform.readdir(dir);
       for (const f of files) {
-        if (f.startsWith(`blind-box-${blindBoxId}`) && f.endsWith("-records.json") && f !== fileName) {
+        if (f.startsWith(`blind-box-${blindBoxId}-`) && f.endsWith("-records.json") && f !== fileName) {
           await platform.unlink(`${dir}/${f}`);
         }
       }
@@ -2079,33 +2120,45 @@ export async function fetchBlindBoxStats(
         const ruid = filter.ruid === undefined ? null : filter.ruid;
         const filterDateRange = filter.dateRange ?? "all";
 
-        const existingRecords = await readBlindBoxRecords(platform, session.mid, session.uname, blindBoxId);
-        const latestTimestamp = getLatestTimestamp(existingRecords);
-
-        // 纯服务器收集账号（source=server）无 B站 Cookie，无法拉取盲盒抽取增量，
-        // 直接基于已从自建服务器拉取到本地的盲盒记录计算统计。
-        const newRecords =
-          session.source === "server"
-            ? []
-            : await fetchBlindBoxDrawStream(platform, blindBoxId, cookie, latestTimestamp);
-
-        const mergedRecords = newRecords.length > 0 ? [...newRecords, ...existingRecords] : existingRecords;
-
         // admin 配置优先（含过期盲盒完整信息），礼物目录兜底
         const boxCfg = effectiveBlindBoxConfig.boxes[blindBoxId];
+        const variantIds = boxCfg?.variantIds ?? [blindBoxId];
 
-        // 盲盒名称（用于文件名）
+        // 盲盒名称（用于文件名，各 variant 文件共用）
         const blindBoxNameForFile = boxCfg?.name || getCatalogGiftName(blindBoxId) || undefined;
 
-        if (newRecords.length > 0) {
-          await saveBlindBoxRecords(
-            platform,
-            session.mid,
-            session.uname,
-            blindBoxId,
-            mergedRecords,
-            blindBoxNameForFile,
-          );
+        // 一类盲盒含多个 gift_id（variants）：逐 gift_id 读取/增量拉取/保存（各自记录文件与
+        // latestTimestamp，用全局最大值会漏增量），最后合并为盒子总记录
+        const mergedRecords: BlindBoxDrawRecord[] = [];
+        let newRecordCount = 0;
+        for (const variantId of variantIds) {
+          const existingRecords = await readBlindBoxRecords(platform, session.mid, session.uname, variantId);
+          const latestTimestamp = getLatestTimestamp(existingRecords);
+
+          // 纯服务器收集账号（source=server）无 B站 Cookie，无法拉取盲盒抽取增量，
+          // 直接基于已从自建服务器拉取到本地的盲盒记录计算统计。
+          const newRecords =
+            session.source === "server"
+              ? []
+              : await fetchBlindBoxDrawStream(platform, variantId, cookie, latestTimestamp);
+
+          const variantMerged = newRecords.length > 0 ? [...newRecords, ...existingRecords] : existingRecords;
+          if (newRecords.length > 0) {
+            await saveBlindBoxRecords(
+              platform,
+              session.mid,
+              session.uname,
+              variantId,
+              variantMerged,
+              blindBoxNameForFile,
+            );
+          }
+          newRecordCount += newRecords.length;
+          mergedRecords.push(...variantMerged);
+        }
+
+        if (newRecordCount > 0) {
+          console.log(`[BlindBoxStats-Tauri] 盲盒 ${blindBoxId}: 新记录 ${newRecordCount} 条, 合并后 ${mergedRecords.length} 条`);
         }
 
         // 元数据取值顺序：admin 配置 → 礼物目录 → 0

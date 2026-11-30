@@ -50,6 +50,13 @@ function fmtCountdown(endSec: number, now: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+/** 毫秒 → mm:ss（用于展示二维码已存活时长） */
+function fmtDuration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
 function openRoom(roomId: number) {
   if (!roomId) return;
   getPlatform().then((platform) => {
@@ -83,6 +90,17 @@ export default function LotteryScanAdmin() {
   const [sessions, setSessions] = useState<AuthSession[]>([]);
   const [pickingSid, setPickingSid] = useState<string | null>(null);
   const [accountMsg, setAccountMsg] = useState("");
+  const [tvBusy, setTvBusy] = useState(false);
+  const [tvQr, setTvQr] = useState<{
+    authCode: string;
+    url: string;
+    image: string;
+    createdAt: number;
+    status: "waiting" | "scanned" | "expired" | "success" | "unknown";
+    message: string;
+    cookie: string;
+    mid: number;
+  } | null>(null);
   const [uidInput, setUidInput] = useState("");
   const [collapsed, setCollapsed] = useState(false);
   const [expandedHistory, setExpandedHistory] = useState(true);
@@ -218,6 +236,82 @@ export default function LotteryScanAdmin() {
   const clearScanAccount = async () => {
     setAccountMsg("");
     await post({ action: "setAccount", cookie: "" });
+  };
+
+  // ===== TV 二维码登录（测试）：仅用于获取扫描账号 Cookie，不影响软件主体的网页扫码登录 =====
+  const generateTvQr = async () => {
+    setTvBusy(true);
+    setTvQr(null);
+    try {
+      const res = await adminRequest<{
+        code: number;
+        message?: string;
+        data?: { auth_code: string; url: string; createdAt: number };
+      }>("/api/admin/tv-login", { action: "generate" });
+      if (res.code !== 0 || !res.data) {
+        showToast(res.message || "TV 二维码生成失败", "error");
+        return;
+      }
+      let image = "";
+      try {
+        const { default: QRCode } = await import("qrcode");
+        image = await QRCode.toDataURL(res.data.url, { width: 240, margin: 1, errorCorrectionLevel: "M" });
+      } catch { /* 图片生成失败时仍可用 url 兜底 */ }
+      setTvQr({
+        authCode: res.data.auth_code,
+        url: res.data.url,
+        image,
+        createdAt: res.data.createdAt,
+        status: "waiting",
+        message: "等待扫码",
+        cookie: "",
+        mid: 0,
+      });
+    } catch {
+      showToast("无法连接服务器", "error");
+    } finally {
+      setTvBusy(false);
+    }
+  };
+
+  // 轮询 TV 二维码状态（2 秒一次，成功后停止）
+  useEffect(() => {
+    if (!tvQr || tvQr.status === "success" || tvQr.status === "expired") return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const res = await adminRequest<{
+          code: number;
+          message?: string;
+          data?: { status: string; message: string; cookie?: string; mid?: number };
+        }>("/api/admin/tv-login", { action: "poll", auth_code: tvQr.authCode });
+        if (cancelled) return;
+        if (res.code !== 0 || !res.data) return;
+        const s = res.data.status;
+        setTvQr((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: s === "success" ? "success" : s === "scanned" ? "scanned" : s === "expired" ? "expired" : "waiting",
+                message: res.data!.message,
+                cookie: res.data!.cookie ?? prev.cookie,
+                mid: res.data!.mid ?? prev.mid,
+              }
+            : prev,
+        );
+      } catch { /* 网络抖动：下一轮继续 */ }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [tvQr]);
+
+  const applyTvAccount = async () => {
+    if (!tvQr?.cookie) return;
+    setAccountMsg("");
+    const ok = await post({ action: "setAccount", cookie: tvQr.cookie });
+    if (ok) showToast("已将 TV 登录账号设为扫描账号");
   };
 
   const addRoom = async () => {
@@ -473,6 +567,77 @@ export default function LotteryScanAdmin() {
               </div>
             )}
             {accountMsg && <p className="text-[10px] text-orange-500">{accountMsg}</p>}
+          </div>
+
+          {/* TV 二维码登录（测试）：仅服务于扫描账号，与软件主体扫码登录完全隔离 */}
+          <div className="rounded-lg border border-black/10 p-2 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium">TV 二维码登录（测试）</span>
+              <button
+                onClick={() => void generateTvQr()}
+                disabled={tvBusy}
+                className="rounded border border-[#00a1d6]/30 bg-[#00a1d6]/10 px-2.5 py-0.5 text-[10px] text-[#00a1d6] hover:bg-[#00a1d6]/20 disabled:opacity-40"
+              >
+                {tvBusy ? "生成中…" : tvQr ? "重新生成" : "生成 TV 二维码"}
+              </button>
+            </div>
+            <p className="text-[10px] text-black/40">
+              用于测试 TV 端二维码有效期：用 B站 App 扫码确认后可将该账号设为扫描账号；不会写入本机登录会话，不影响软件主体账号。
+            </p>
+            {tvQr && (
+              <div className="flex items-start gap-2">
+                <div className="flex h-[120px] w-[120px] shrink-0 items-center justify-center overflow-hidden rounded border border-black/10 bg-white">
+                  {tvQr.image ? (
+                    <img src={tvQr.image} alt="TV 登录二维码" className="h-full w-full object-contain" />
+                  ) : (
+                    <span className="px-1 text-center text-[10px] text-black/40">二维码图片生成失败，请重新生成</span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-[11px]">
+                    状态：
+                    <span
+                      className={
+                        tvQr.status === "success"
+                          ? "text-green-600"
+                          : tvQr.status === "expired"
+                            ? "text-orange-500"
+                            : tvQr.status === "scanned"
+                              ? "text-[#00a1d6]"
+                              : "text-black/55"
+                      }
+                    >
+                      {tvQr.status === "success"
+                        ? "登录成功"
+                        : tvQr.status === "expired"
+                          ? "二维码已过期"
+                          : tvQr.status === "scanned"
+                            ? "已扫码，等待手机上确认"
+                            : "等待扫码"}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-black/45">已存活：{fmtDuration(now - tvQr.createdAt)}</div>
+                  {tvQr.status === "success" && tvQr.cookie && (
+                    <>
+                      <div className="text-[10px] text-green-600">
+                        已获取 Cookie（UID {tvQr.mid || "?"}）· 从生成到登录耗时 {fmtDuration(now - tvQr.createdAt)}
+                      </div>
+                      <button
+                        onClick={() => void applyTvAccount()}
+                        disabled={saving}
+                        className="rounded border border-green-500/40 bg-green-500/10 px-2.5 py-0.5 text-[10px] text-green-600 hover:bg-green-500/20 disabled:opacity-40"
+                      >
+                        设为扫描账号
+                      </button>
+                    </>
+                  )}
+                  {tvQr.status === "expired" && (
+                    <div className="text-[10px] text-orange-500">有效期实测：{fmtDuration(now - tvQr.createdAt)}</div>
+                  )}
+                  <div className="break-all text-[10px] text-black/35">{tvQr.message}</div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 指定直播间 */}

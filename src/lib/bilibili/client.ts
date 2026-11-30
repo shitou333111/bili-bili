@@ -73,47 +73,78 @@ export function buildCookieHeader(cookies: string[]) {
   return cookies.filter(Boolean).join("; ");
 }
 
+let buvidCache: { value: string; ts: number } | null = null;
+/** 进行中的 SPI 请求（并发调用共享一次请求） */
 let buvidPromise: Promise<string> | null = null;
+/** 最近一次获取失败的时刻：失败结果不缓存，冷却后自动重试 */
+let buvidFailedAt = 0;
+/** 成功获取的 buvid 有效期（buvid3 本身长期有效，这里仅定期刷新） */
+const BUVID_TTL_MS = 6 * 60 * 60 * 1000;
+/** 失败后的重试冷却，避免频繁打 SPI 接口 */
+const BUVID_RETRY_MS = 60 * 1000;
+
+async function requestBuvidCookie(): Promise<string> {
+  try {
+    const resp = await fetch("https://api.bilibili.com/x/frontend/finger/spi", {
+      headers: BILIBILI_WEB_HEADERS,
+      cache: "no-store",
+    });
+    if (!resp.ok) throw new Error(`SPI failed: ${resp.status}`);
+    const data = await resp.json() as { code: number; data?: { b_3: string; b_4: string } };
+    if (data.code === 0 && data.data?.b_3) {
+      const cookie = `buvid3=${data.data.b_3};buvid4=${data.data.b_4 || ""}`;
+      console.log("[buvid] 成功获取访客Cookie");
+      return cookie;
+    }
+    throw new Error(`SPI code=${data.code}`);
+  } catch (err) {
+    console.warn("[buvid] 获取失败，将尝试直接访问首页获取:", err instanceof Error ? err.message : String(err));
+    // Fallback: 访问首页从 Set-Cookie 获取
+    try {
+      const resp = await fetch("https://www.bilibili.com/", {
+        headers: BILIBILI_WEB_HEADERS,
+        cache: "no-store",
+        redirect: "follow",
+      });
+      const cookies = resp.headers.getSetCookie?.() || [];
+      const buvid3 = cookies.find(c => c.startsWith("buvid3="));
+      if (buvid3) {
+        return buvid3.split(";")[0];
+      }
+    } catch {}
+    return "";
+  }
+}
 
 /**
- * 获取 Bilibili 访客 buvid3 Cookie（用于通过 412 反爬校验）
- * 通过 SPI 接口获取，无需登录
+ * 获取 Bilibili 访客 buvid3 Cookie（用于通过 412/-352 反爬校验）
+ * 通过 SPI 接口获取，无需登录。
+ *
+ * 注意：只缓存「成功」结果；失败时清空缓存并在冷却后重试。
+ * 旧实现把首次调用的 Promise 永久缓存（失败即空串），一旦启动时 SPI 抖动，
+ * 进程生命周期内所有 live 接口都会缺失 buvid3 → B站 持续返回 -352。
  */
 export async function getBuvidCookie(): Promise<string> {
+  const now = Date.now();
+  if (buvidCache && now - buvidCache.ts < BUVID_TTL_MS) return buvidCache.value;
   if (buvidPromise) return buvidPromise;
+  if (buvidFailedAt && now - buvidFailedAt < BUVID_RETRY_MS) {
+    return buvidCache?.value ?? "";
+  }
 
   buvidPromise = (async () => {
     try {
-      const resp = await fetch("https://api.bilibili.com/x/frontend/finger/spi", {
-        headers: BILIBILI_WEB_HEADERS,
-        cache: "no-store",
-      });
-      if (!resp.ok) throw new Error(`SPI failed: ${resp.status}`);
-      const data = await resp.json() as { code: number; data?: { b_3: string; b_4: string } };
-      if (data.code === 0 && data.data?.b_3) {
-        const cookie = `buvid3=${data.data.b_3};buvid4=${data.data.b_4 || ""}`;
-        console.log("[buvid] 成功获取访客Cookie");
+      const cookie = await requestBuvidCookie();
+      if (cookie) {
+        buvidCache = { value: cookie, ts: Date.now() };
+        buvidFailedAt = 0;
         return cookie;
       }
-      throw new Error(`SPI code=${data.code}`);
-    } catch (err) {
-      console.warn("[buvid] 获取失败，将尝试直接访问首页获取:", err instanceof Error ? err.message : String(err));
-      // Fallback: 访问首页从 Set-Cookie 获取
-      try {
-        const resp = await fetch("https://www.bilibili.com/", {
-          headers: BILIBILI_WEB_HEADERS,
-          cache: "no-store",
-          redirect: "follow",
-        });
-        const cookies = resp.headers.getSetCookie?.() || [];
-        const buvid3 = cookies.find(c => c.startsWith("buvid3="));
-        if (buvid3) {
-          return buvid3.split(";")[0];
-        }
-      } catch {}
-      return "";
+      buvidFailedAt = Date.now();
+      return buvidCache?.value ?? "";
+    } finally {
+      buvidPromise = null;
     }
   })();
-
   return buvidPromise;
 }

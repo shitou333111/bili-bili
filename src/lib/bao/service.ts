@@ -4,7 +4,7 @@ import path from "node:path";
 import { baoStore, shanghaiDate } from "./store";
 import { matchSynthTarget, parseGiftCount } from "@/lib/synth/targets";
 import { synthStore } from "@/lib/synth/store";
-import type { SynthGiftRecord, SynthTarget } from "@/lib/synth/types";
+import type { SynthGiftRecord, SynthIdentityPatch, SynthTarget } from "@/lib/synth/types";
 import type { BaoCastleRecord, BaoListenerState, BaoSnapshot } from "./types";
 
 const CASTLE_GIFT_ID = 32132;
@@ -369,6 +369,10 @@ class BaoService {
     this.state.startedAt = Date.now();
     this.connectNext();
     console.log("[bao] 飘屏监听已启动", { rooms, custom: this.customRooms });
+    // 启动后异步回填历史回放记录缺失的 uid/头像，不阻塞监听启动
+    void this.enrichSynthIdentities().catch((err) =>
+      console.error("[synth] uid/头像回填失败", err),
+    );
   }
 
   isCustomRooms(): boolean {
@@ -598,7 +602,8 @@ class BaoService {
       // 需从昵称之后取数量，避免把昵称尾部数字算进礼物数
       const count = parseGiftCount(displayText, anchor, target.giftName) ?? 1;
 
-      // 回放不发网络请求（直接用文案里解析出的昵称），避免 24h 缓冲触发解析等待风暴
+      // 回放不逐条发网络请求（直接用文案里解析出的昵称），避免 24h 缓冲触发解析等待风暴；
+      // 缺的 uid/头像由回放结束后的 enrichSynthIdentities 按房间批量回填
       let anchorInfo: { uid?: number; face?: string } = {};
       let senderInfo: { uid?: number; name?: string; face?: string } = {};
       if (!replay) {
@@ -650,7 +655,8 @@ class BaoService {
   /**
    * 回放最近 24h 的全站飘屏缓冲：admin 保存配置（新增/调整合成活动）后，
    * 把之前因目标未配置而漏掉的合成礼物补算进记录。
-   * store 按 时间|房间|文案|数量 去重，已记录的不会重复落盘；回放不发网络请求。
+   * store 按 时间|房间|文案|数量 去重，已记录的不会重复落盘；回放不逐条发网络请求，
+   * 结束后由 enrichSynthIdentities 批量回填 uid/头像。
    * @returns 实际命中的目标数（含已存在的去重命中）
    */
   async replaySynthNotices(): Promise<number> {
@@ -670,7 +676,61 @@ class BaoService {
       );
       if (target) hits++;
     }
+    // 回放记录缺身份信息（回放不发网络请求），按房间批量回填 uid/头像；
+    // 无新增命中时也执行，用于修复此前回放遗留的旧记录
+    await this.enrichSynthIdentities().catch((err) =>
+      console.error("[synth] uid/头像回填失败", err),
+    );
     return hits;
+  }
+
+  /**
+   * 回填合成记录缺失的 uid/头像。
+   * 回放补算是纯文本处理，不查日榜/主播信息，记录没有身份字段：既不显示头像，
+   * 分组键也与实时记录不一致（u:uid vs n:昵称、a:uid vs a:roomId），同一个人被拆成两组。
+   * 不逐条查询（会重蹈解析等待风暴），按房间批量：主播信息 24h 缓存、日榜 15s 缓存，
+   * 每个房间各查一次，只补空字段并回写存储文件。
+   */
+  async enrichSynthIdentities(): Promise<number> {
+    await synthStore.ensureLoaded();
+    const missing = synthStore
+      .all()
+      .filter((r) => r.roomId && (!r.senderUid || !r.senderFace || !r.anchorUid || !r.anchorFace));
+    if (!missing.length) return 0;
+    const byRoom = new Map<number, SynthGiftRecord[]>();
+    for (const r of missing) {
+      const list = byRoom.get(r.roomId);
+      if (list) list.push(r);
+      else byRoom.set(r.roomId, [r]);
+    }
+    const patches: SynthIdentityPatch[] = [];
+    for (const [roomId, recs] of byRoom) {
+      const anchorInfo = await this.resolveAnchor(roomId);
+      let items: RankItem[] = [];
+      if (anchorInfo.uid && recs.some((r) => !r.senderUid || !r.senderFace)) {
+        items = await this.fetchTodayRank(roomId, anchorInfo.uid);
+      }
+      for (const r of recs) {
+        const p: SynthIdentityPatch = { id: r.id };
+        if (!r.anchorUid && anchorInfo.uid) p.anchorUid = anchorInfo.uid;
+        if (!r.anchorFace && anchorInfo.face) p.anchorFace = anchorInfo.face;
+        if ((!r.senderUid || !r.senderFace) && items.length) {
+          // 与实时采集同一套匹配规则：昵称去空格转小写后精确比对
+          const hit = items.find(
+            (it) => normName(String(it.name ?? "")) === normName(r.sender),
+          );
+          if (hit) {
+            if (!r.senderUid && Number(hit.uid)) p.senderUid = Number(hit.uid);
+            if (!r.senderFace && hit.face) p.senderFace = cleanFace(hit.face);
+          }
+        }
+        if (p.senderUid || p.senderFace || p.anchorUid || p.anchorFace) patches.push(p);
+      }
+    }
+    if (!patches.length) return 0;
+    const n = await synthStore.patchIdentities(patches);
+    if (n) console.log("[synth] 回填 uid/头像", n, "条");
+    return n;
   }
 
   private pushNotice(entry: BaoNoticeDebug) {
@@ -862,7 +922,10 @@ const G = globalThis as unknown as { __baoService?: BaoService };
 export function getBaoService(): BaoService {
   if (!G.__baoService) {
     G.__baoService = new BaoService();
-  } else if (typeof G.__baoService.replaySynthNotices !== "function") {
+  } else if (
+    typeof G.__baoService.replaySynthNotices !== "function" ||
+    typeof G.__baoService.enrichSynthIdentities !== "function"
+  ) {
     // Turbopack 热更新后缓存的实例还是旧类创建的：把新原型挂上去。
     // 只换原型不换实例，已建立的飘屏连接与全部状态都保留。
     Object.setPrototypeOf(G.__baoService, BaoService.prototype);

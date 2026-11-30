@@ -1517,50 +1517,70 @@ export async function GET(request: Request) {
     }
 
     // 如果本地/配置缺少盲盒礼物列表，尝试从B站API获取（离线时跳过）。
-    // 仅在「该盲盒无礼物的 gift_id 列表」时才探测，且不覆盖 admin 配置的名称/单价。
+    // 仅在「该 gift_id 无礼物的列表」时才探测，且不覆盖 admin 配置的名称/单价。
+    // 一类盲盒含多个 gift_id（variants），逐 gift_id 探测与落盘。
     for (const blindBoxId of blindBoxIds) {
-      const existing = allBlindBoxInfo[blindBoxId];
-      const needProbe = !existing || existing.gifts.length === 0;
-      if (!localOnly && needProbe) {
-        try {
-          console.log(`[AnchorGifts] 盲盒 ${blindBoxId} 无礼物列表，尝试从B站API获取...`);
-          const checkResult = await checkBlindBox(blindBoxId, biliCookie);
-          if (checkResult) {
-            const mergedName = existing?.blind_box_name || checkResult.blindGiftName;
-            const mergedImg = existing?.blind_box_img || "";
-            const mergedPrice = existing?.blind_price || checkResult.blindPrice;
-            await saveBlindBoxInfo(validSession.mid, validSession.uname, blindBoxId, {
-              gift_name: mergedName,
-              gift_img: mergedImg,
-              price: mergedPrice,
-              gifts: checkResult.gifts,
-            });
-            allBlindBoxInfo[blindBoxId] = {
-              blind_box_id: blindBoxId,
-              blind_box_name: mergedName,
-              blind_box_img: mergedImg,
-              blind_price: mergedPrice,
-              gifts: checkResult.gifts,
-              updated_at: getBeijingTime(),
-            };
-            console.log(`[AnchorGifts] 盲盒 ${blindBoxId}(${mergedName}) 信息获取成功，包含 ${checkResult.gifts.length} 个礼物`);
-          } else {
-            console.log(`[AnchorGifts] 盲盒 ${blindBoxId} API返回为空，可能已过期`);
+      const variantIds = blindBoxConfig.boxes[blindBoxId]?.variantIds ?? [blindBoxId];
+      for (const variantId of variantIds) {
+        const existing = allBlindBoxInfo[variantId];
+        const needProbe = !existing || existing.gifts.length === 0;
+        if (!localOnly && needProbe) {
+          try {
+            console.log(`[AnchorGifts] 盲盒 ${blindBoxId} 的 gift_id=${variantId} 无礼物列表，尝试从B站API获取...`);
+            const checkResult = await checkBlindBox(variantId, biliCookie);
+            if (checkResult) {
+              const mergedName = existing?.blind_box_name || checkResult.blindGiftName;
+              const mergedImg = existing?.blind_box_img || "";
+              const mergedPrice = existing?.blind_price || checkResult.blindPrice;
+              await saveBlindBoxInfo(validSession.mid, validSession.uname, variantId, {
+                gift_name: mergedName,
+                gift_img: mergedImg,
+                price: mergedPrice,
+                gifts: checkResult.gifts,
+              });
+              allBlindBoxInfo[variantId] = {
+                blind_box_id: variantId,
+                blind_box_name: mergedName,
+                blind_box_img: mergedImg,
+                blind_price: mergedPrice,
+                gifts: checkResult.gifts,
+                updated_at: getBeijingTime(),
+              };
+              console.log(`[AnchorGifts] gift_id=${variantId}(${mergedName}) 信息获取成功，包含 ${checkResult.gifts.length} 个礼物`);
+            } else {
+              console.log(`[AnchorGifts] gift_id=${variantId} API返回为空，可能已过期`);
+            }
+          } catch (err) {
+            console.error(`[AnchorGifts] 获取 gift_id=${variantId} 信息失败:`, err);
           }
-        } catch (err) {
-          console.error(`[AnchorGifts] 获取盲盒 ${blindBoxId} 信息失败:`, err);
         }
       }
     }
 
+    // variant gift_id → 所属盲盒主键（一类盲盒多个 gift_id 聚合到同一个盒子）；
+    // 未挂任何盒子的 legacy info key 按自身归类（保持旧行为）
+    const variantGiftIdToBoxId = new Map<number, number>();
+    for (const box of Object.values(blindBoxConfig.boxes)) {
+      for (const vid of box.variantIds) {
+        if (!variantGiftIdToBoxId.has(vid)) variantGiftIdToBoxId.set(vid, box.id);
+      }
+    }
     const giftIdToBlindBoxId = new Map<number, number>();
     for (const [blindBoxIdStr, info] of Object.entries(allBlindBoxInfo)) {
-      const blindBoxId = Number(blindBoxIdStr);
+      // info 的 key 可能是盒子的某个 variant gift_id → 归到盒子主键
+      const boxId = variantGiftIdToBoxId.get(Number(blindBoxIdStr)) ?? Number(blindBoxIdStr);
       if (info.gifts) {
         for (const g of info.gifts) {
           // gift_id=0 的奖励礼物（过期、无法确定 id）不参与反向映射，避免污染
-          if (g.gift_id > 0 && !giftIdToBlindBoxId.has(g.gift_id)) giftIdToBlindBoxId.set(g.gift_id, blindBoxId);
+          if (g.gift_id > 0 && !giftIdToBlindBoxId.has(g.gift_id)) giftIdToBlindBoxId.set(g.gift_id, boxId);
         }
+      }
+    }
+    // 配置补充：一类盲盒各 variant 的可爆礼物不同，若某个 variant 的 B站 信息缓存缺失
+    // （未探测/离线/已过期），其爆出礼物会漏归因；用 admin 配置的完整礼物列表兜底补齐
+    for (const box of Object.values(blindBoxConfig.boxes)) {
+      for (const g of box.gifts) {
+        if (g.giftId > 0 && !giftIdToBlindBoxId.has(g.giftId)) giftIdToBlindBoxId.set(g.giftId, box.id);
       }
     }
 
@@ -1751,11 +1771,24 @@ export async function GET(request: Request) {
       const cost = drawCount * blindPrice;
       const rewardGiftIds = rewardGiftIdsByBox.get(blindBoxId);
 
-      // 礼物列表：从盲盒信息中获取，实际数量从收益记录中统计；奖励礼物名称后标注（奖励）
+      // 礼物列表：一类盲盒各 gift_id 的可爆礼物合并去重（重叠礼物只列一条），
+      // 实际数量从收益记录中统计；奖励礼物名称后标注（奖励）
       const gifts: Array<{ gift_id: number; name: string; num: number; hamster: number; img: string; price: number }> = [];
       const giftCountMap = blindBoxGiftCountMap.get(blindBoxId);
-      if (info?.gifts) {
-        for (const g of info.gifts) {
+      const boxVariantIds = blindBoxConfig.boxes[blindBoxId]?.variantIds ?? [blindBoxId];
+      const mergedBoxGifts: typeof info.gifts = [];
+      const seenBoxGiftIds = new Set<number>();
+      for (const vid of boxVariantIds) {
+        for (const g of allBlindBoxInfo[vid]?.gifts ?? []) {
+          if (g.gift_id > 0) {
+            if (seenBoxGiftIds.has(g.gift_id)) continue;
+            seenBoxGiftIds.add(g.gift_id);
+          }
+          mergedBoxGifts.push(g);
+        }
+      }
+      if (mergedBoxGifts.length > 0) {
+        for (const g of mergedBoxGifts) {
           const actualCount = giftCountMap?.get(g.gift_id);
           const isReward = rewardGiftIds?.has(g.gift_id) ?? false;
           gifts.push({

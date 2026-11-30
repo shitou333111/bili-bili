@@ -13,4 +13,11 @@ export async function register() {
   } catch (err) {
     console.error("[bao] 启动飘屏监听失败", err);
   }
+  try {
+    // 服务端会话保活：定期检查/刷新 B站 凭证，避免长期无请求时错过续期窗口
+    const { startSessionKeepAlive } = await import("./lib/bilibili/cookie-refresh");
+    startSessionKeepAlive();
+  } catch (err) {
+    console.error("[keepalive] 启动会话保活失败", err);
+  }
 }
