@@ -503,6 +503,12 @@ export default function AdminPage() {
   const [materialUploading, setMaterialUploading] = useState<{ idx: number; text: string } | null>(null);
   // 帮助页微信群二维码上传进度（null = 未上传中）
   const [qrUploading, setQrUploading] = useState<string | null>(null);
+  // ===== 帮助页「赞助作者」名单 =====
+  const [supportSponsors, setSupportSponsors] = useState<Array<{ uid: number; amount: number }>>([]);
+  const [supportSponsorUid, setSupportSponsorUid] = useState("");
+  const [supportSponsorAmount, setSupportSponsorAmount] = useState("");
+  const [supportSponsorBusy, setSupportSponsorBusy] = useState(false);
+  const [supportSponsorSaved, setSupportSponsorSaved] = useState(false);
   // 算法参数全屏编辑器：记录正在编辑的活动序号 / 临时文本 / 校验错误
   const [paramsEditIndex, setParamsEditIndex] = useState<number | null>(null);
   const [paramsEditText, setParamsEditText] = useState("");
@@ -1344,6 +1350,84 @@ export default function AdminPage() {
     }
     setActivityCopied(true);
     window.setTimeout(() => setActivityCopied(false), 1600);
+  };
+
+  // ===== 帮助页「赞助作者」名单 =====
+  const loadSupportSponsors = useCallback(async () => {
+    try {
+      const res = await adminFetch(serverApiUrl("/api/admin/sponsors"));
+      const data = await res.json();
+      if (data.code === 0 && Array.isArray(data.data?.sponsors)) {
+        setSupportSponsors(data.data.sponsors as Array<{ uid: number; amount: number }>);
+      }
+    } catch {
+      /* 赞助名单加载失败不影响其他模块 */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!adminLoggedIn) return;
+    const timer = window.setTimeout(() => void loadSupportSponsors(), 0);
+    return () => window.clearTimeout(timer);
+  }, [adminLoggedIn, loadSupportSponsors]);
+
+  /** 添加/覆盖赞助金额 */
+  const addSupportSponsor = async () => {
+    const uid = Math.floor(Number(supportSponsorUid.trim()));
+    const amount = Number(supportSponsorAmount.trim());
+    if (!Number.isInteger(uid) || uid <= 0) {
+      window.alert("UID 必须是正整数");
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      window.alert("打赏金额必须大于 0");
+      return;
+    }
+    setSupportSponsorBusy(true);
+    try {
+      const res = await adminFetch(serverApiUrl("/api/admin/sponsors"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "add", uid, amount }),
+      });
+      const data = await res.json();
+      if (data.code === 0 && Array.isArray(data.data?.sponsors)) {
+        setSupportSponsors(data.data.sponsors as Array<{ uid: number; amount: number }>);
+        setSupportSponsorUid("");
+        setSupportSponsorAmount("");
+        setSupportSponsorSaved(true);
+        window.setTimeout(() => setSupportSponsorSaved(false), 1500);
+      } else {
+        window.alert(data.message || "添加失败");
+      }
+    } catch {
+      window.alert("网络错误，添加失败");
+    } finally {
+      setSupportSponsorBusy(false);
+    }
+  };
+
+  /** 删除某位赞助者 */
+  const removeSupportSponsor = async (uid: number) => {
+    if (!window.confirm(`确定从赞助名单中移除 UID ${uid}？`)) return;
+    setSupportSponsorBusy(true);
+    try {
+      const res = await adminFetch(serverApiUrl("/api/admin/sponsors"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "remove", uid }),
+      });
+      const data = await res.json();
+      if (data.code === 0 && Array.isArray(data.data?.sponsors)) {
+        setSupportSponsors(data.data.sponsors as Array<{ uid: number; amount: number }>);
+      } else {
+        window.alert(data.message || "删除失败");
+      }
+    } catch {
+      window.alert("网络错误，删除失败");
+    } finally {
+      setSupportSponsorBusy(false);
+    }
   };
 
   /**
@@ -2727,6 +2811,62 @@ export default function AdminPage() {
                 </div>
               </div>
             </ConfigCard>
+
+            {/* 帮助页「赞助作者」名单 */}
+            <div className="rounded-xl border border-black/10 bg-white/70 p-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold">帮助页「赞助作者」名单</h2>
+                <span className="text-[10px] text-black/40">按金额从高到低</span>
+              </div>
+              <p className="text-[10px] text-black/40">
+                显示在“帮助”页面「分享B瓜」卡片下方的「软件的衣食父母」名单。填写 UID 与打赏金额后点「添加」；同一 UID 再次添加会覆盖金额。头像和昵称按 UID 自动获取。
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={supportSponsorUid}
+                  onChange={(e) => setSupportSponsorUid(e.target.value.replace(/[^\d]/g, ""))}
+                  placeholder="UID"
+                  inputMode="numeric"
+                  className="w-28 rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
+                />
+                <input
+                  value={supportSponsorAmount}
+                  onChange={(e) => setSupportSponsorAmount(e.target.value.replace(/[^\d.]/g, ""))}
+                  placeholder="打赏金额（元）"
+                  inputMode="decimal"
+                  className="w-32 rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
+                />
+                <button
+                  onClick={addSupportSponsor}
+                  disabled={supportSponsorBusy}
+                  className="rounded bg-[#e58e26] px-3 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {supportSponsorBusy ? "处理中…" : "添加"}
+                </button>
+                {supportSponsorSaved && <span className="text-[10px] text-[#2ecc71]">已添加 ✓</span>}
+                <span className="ml-auto text-[10px] text-black/40">共 {supportSponsors.length} 人</span>
+              </div>
+              {supportSponsors.length === 0 ? (
+                <p className="text-[10px] text-black/30">暂无赞助者</p>
+              ) : (
+                <div className="max-h-56 space-y-1 overflow-y-auto">
+                  {supportSponsors.map((s, i) => (
+                    <div key={s.uid} className="flex items-center gap-2 rounded-lg border border-black/10 px-2 py-1">
+                      <span className="w-5 shrink-0 text-right text-[10px] text-black/30">{i + 1}</span>
+                      <span className="text-xs text-black/70">UID {s.uid}</span>
+                      <span className="text-xs font-semibold text-[#e58e26]">¥{s.amount}</span>
+                      <button
+                        onClick={() => removeSupportSponsor(s.uid)}
+                        disabled={supportSponsorBusy}
+                        className="ml-auto shrink-0 text-[10px] text-red-500 hover:underline disabled:opacity-40"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* 主播活动素材上传（可折叠，默认折叠） */}
             <ConfigCard

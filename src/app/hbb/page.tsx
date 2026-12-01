@@ -686,8 +686,8 @@ export default function HeiBaiPage() {
           </div>
         )}
 
-        <p className="mt-8 text-center text-[14px] leading-5 text-black/30">
-          榜单仅供娱乐，只统计了使用【B瓜】软件的用户。如果想上榜，可以使用软件查看自己的数据。
+        <p className="mt-8 text-center text-[14px] leading-5 text-black/90">
+          榜单仅供娱乐，只统计了使用【B瓜】软件的用户。如果想上榜，可以点击下面按钮，使用软件查看自己的数据。
         </p>
 
         <SiteHomeButton />

@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SiteHomeButton from "@/components/SiteHomeButton";
+import AccuracyTipButton from "@/components/AccuracyTipButton";
 import {
   BarChart,
   CastleIcons,
@@ -354,12 +355,15 @@ export default function SynthActivityBoard() {
 
   return (
     <>
-      <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[12px] text-black/50">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#f0e2a0] bg-white/70 px-2.5 py-1 font-medium text-black/60">
-          <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
-          {status.text}
+      <p className="flex items-center gap-3 text-[12px] text-black/50">
+        <span className="flex min-w-0 flex-1 flex-wrap items-center justify-center gap-x-2 gap-y-1">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#f0e2a0] bg-white/70 px-2.5 py-1 font-medium text-black/60">
+            <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
+            {status.text}
+          </span>
+          <span>{stats?.lastTs ? `最近记录 ${agoText(stats.lastTs)}` : "暂无记录"}</span>
         </span>
-        <span>{stats?.lastTs ? `最近记录 ${agoText(stats.lastTs)}` : "暂无记录"}</span>
+        <AccuracyTipButton />
       </p>
 
       <section className="mt-5 rounded-3xl border border-[#f1e3a6] bg-white/75 shadow-[0_12px_40px_-28px_rgba(180,140,0,0.45)]">
@@ -466,7 +470,8 @@ export default function SynthActivityBoard() {
               <div className="rounded-2xl border border-dashed border-[#cbb8f2] bg-white/70 px-6 py-7">
                 <div className="text-[15px] font-semibold text-[#6d3fd0]">名人堂 · 敬请期待</div>
                 <p className="mt-2 max-w-sm text-[12px] leading-6 text-black/50">
-                  这里将展示每周 / 每月的送礼用户冠军与收礼主播冠军。目前收集到的历史数据还不足以评选，榜单暂未开放。
+                  这里将展示每期的合成用户冠军与合成主播冠军。目前收集到的历史数据还不足以评选，榜单暂未开放。
+                  你可以单独选择每期的合成活动，然后点击[用户]排序或者[主播]排序，就能看到当前活动的用户排名和主播排名。
                 </p>
               </div>
             </div>
@@ -722,6 +727,10 @@ export default function SynthActivityBoard() {
               </a>
               中排名。</li>
             <li>数据是通过公开飘屏获取的，不属于隐私信息，但如果粉丝/主播不想出现在榜上，可以微信联系 MRI_QA 删除。仅为娱乐...</li>
+            <li>
+              开始收集日期：{health?.startDate ? health.startDate.replace(/-/g, ".") : "未设置"}（含当天），
+              此前的数据不计入榜单统计。
+            </li>
             <li>不用刷新页面，数据会自动更新，大约有 1 分钟的延迟。</li>
             <li>如果识别到用户账号是公会号，会排除参与。</li>
           </ul>

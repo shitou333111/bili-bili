@@ -220,7 +220,7 @@ export default function ActivityLotteryCard({
               </div>
             ) : !revenueEnough ? (
               <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[13px] text-amber-700">
-                近30天流水未达到门槛（需 ≥ {minRevenue} 电池），暂不可参与
+                近30天到手流水未达到门槛（需 ≥ {minRevenue} 电池），暂不可参与
               </div>
             ) : (
               <button

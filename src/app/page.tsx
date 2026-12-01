@@ -37,6 +37,7 @@ import { fetchFollowingAnchors, likeAnchors, loadLikedAnchorsToday, markAnchorLi
 import { hasLiveRoom as checkAccountHasLiveRoom } from "@/lib/medical-client";
 import ScreenshotViewer from "@/components/ScreenshotViewer";
 import RedLotteryEntryCard from "@/components/RedLotteryEntryCard";
+import SponsorCard from "@/components/SponsorCard";
 import BiliSimulator from "@/components/bili-simulator/BiliSimulator";
 import { getStreamerInfoByUid, getHistory, addHistory, getBadgeColor, type StreamerInfo, type HistoryEntry } from "@/components/bili-simulator/liveStream";
 import RealActivityModal from "@/components/RealActivityModal";
@@ -4085,6 +4086,8 @@ export default function HomePage() {
                     </button>
                   </div>
                 </div>
+                {/* 赞助作者：位于「分享B瓜」卡片下方 */}
+                <SponsorCard />
                 {/* 天选红包：点击在 APP 内打开 /red 直播间列表 */}
                 <RedLotteryEntryCard />
                 {HELP_TOOLS.map((tool) => {
