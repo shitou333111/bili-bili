@@ -34,6 +34,12 @@
     }
   ],
   "real_activity_url": "",
+  "first_screen_notice": {
+    "enabled": false,
+    "title": "",
+    "content": "",
+    "revision": 0
+  },
   "announcement": "",
   "faq": [],
   "simulator_activities": [],

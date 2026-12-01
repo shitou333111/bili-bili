@@ -138,7 +138,30 @@ export function normalizeOfficialEntryStyle(raw: unknown, index: number): Offici
   };
 }
 
-/** 归一化 admin 配置（仅重写 blind_boxes，其余字段原样保留） */
+/** 首屏通知（客户端冷启动弹窗）：revision 递增后，已读用户会再次收到 */
+export type FirstScreenNoticeConfig = {
+  /** 总开关；关闭时客户端不弹 */
+  enabled: boolean;
+  /** 弹窗标题 */
+  title: string;
+  /** 弹窗正文（纯文本，支持换行） */
+  content: string;
+  /** 通知版本号：客户端只认这个数字，管理员“保存并作为新通知推送”时 +1 */
+  revision: number;
+};
+
+/** 归一化首屏通知（容错任意输入；幂等、不抛错） */
+export function normalizeFirstScreenNotice(raw: unknown): FirstScreenNoticeConfig {
+  const n = (raw ?? {}) as Record<string, unknown>;
+  return {
+    enabled: n.enabled === true,
+    title: String(n.title ?? "").slice(0, 60),
+    content: String(n.content ?? "").slice(0, 2000),
+    revision: Math.max(0, Math.floor(Number(n.revision) || 0)),
+  };
+}
+
+/** 归一化 admin 配置（盲盒 / 官方入场 / 红包礼物 / 首屏通知，其余字段原样保留） */
 export function normalizeAdminConfig(raw: AdminConfig): AdminConfig {
   if (!raw || typeof raw !== "object") return raw;
   return {
@@ -150,6 +173,7 @@ export function normalizeAdminConfig(raw: AdminConfig): AdminConfig {
     red_pocket_gifts: Array.isArray(raw.red_pocket_gifts)
       ? raw.red_pocket_gifts.map(normalizeSpecialGiftItem).filter((g) => g.id > 0)
       : undefined,
+    first_screen_notice: normalizeFirstScreenNotice(raw.first_screen_notice),
   };
 }
 
@@ -248,6 +272,8 @@ export type AdminConfig = {
   /** 红包礼物列表（管理员在 admin 页手动维护；系统按 gift_id 标记消费记录中的红包礼物，
    *  计算合成盈亏时扣除，并用于「其他」页天选/红包礼物统计。未配置时回退历史累积 ID） */
   red_pocket_gifts?: SpecialGiftItem[];
+  /** 首屏通知：客户端冷启动时弹出一次；revision 递增后已读用户会再次收到 */
+  first_screen_notice?: FirstScreenNoticeConfig;
 };
 
 async function ensureConfigFile() {

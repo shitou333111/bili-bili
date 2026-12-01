@@ -61,6 +61,57 @@ export async function GET(request: Request) {
   // users-list.json 是服务器上的"使用用户表"，包含所有（含服务器收集的）用户
   const usersList: UsersListEntry[] = await readUsersList();
 
+  // 统计模式：只读 users-list.json + 本地会话，不做逐用户目录遍历 / 主播状态判断。
+  // 上万用户时也能在毫秒级返回，供 admin 首屏展示。
+  if (url.searchParams.get("stats") === "1") {
+    const byMid = new Map<number, { updatedAt: number; platform?: string }>();
+    for (const entry of usersList) {
+      const prev = byMid.get(entry.mid);
+      const t = Date.parse(entry.updatedAt) || 0;
+      if (!prev) {
+        byMid.set(entry.mid, { updatedAt: t, platform: entry.platform });
+      } else {
+        if (t > prev.updatedAt) prev.updatedAt = t;
+        if (!prev.platform && entry.platform) prev.platform = entry.platform;
+      }
+    }
+    for (const s of localSessions) {
+      const prev = byMid.get(s.mid);
+      const t = Date.parse(s.updatedAt) || 0;
+      if (!prev) byMid.set(s.mid, { updatedAt: t });
+      else if (t > prev.updatedAt) prev.updatedAt = t;
+    }
+
+    const platforms = { web: 0, desktop: 0, android: 0, ios: 0, unknown: 0 };
+    let recent7d = 0;
+    let recent30d = 0;
+    const now = Date.now();
+    for (const v of byMid.values()) {
+      if (v.platform === "web" || v.platform === "desktop" || v.platform === "android" || v.platform === "ios") {
+        platforms[v.platform]++;
+      } else {
+        platforms.unknown++;
+      }
+      if (v.updatedAt > 0) {
+        if (now - v.updatedAt <= 7 * 864e5) recent7d++;
+        if (now - v.updatedAt <= 30 * 864e5) recent30d++;
+      }
+    }
+    const local = new Set(localSessions.filter((s) => s.source !== "server").map((s) => s.mid)).size;
+
+    return NextResponse.json({
+      code: 0,
+      data: {
+        stats: { total: byMid.size, local, platforms, recent7d, recent30d },
+        currentSid,
+        deviceToken,
+      },
+    });
+  }
+
+  // fast=1：跳过逐用户的文件遍历与主播状态判断，仅返回用户基础信息（加载列表时使用）
+  const fast = url.searchParams.get("fast") === "1";
+
   // 以 mid 为主键合并：本机会话提供 face/source/是否本机；users-list 提供昵称与更新时间
   const map = new Map<number, any>();
   for (const entry of usersList) {
@@ -91,10 +142,11 @@ export async function GET(request: Request) {
 
   const users = await Promise.all(
     Array.from(map.values()).map(async (u) => {
-      const lastUpload = await getLastUploadDate(u.mid);
+      // 快速模式只返回基础信息：不扫描用户目录、不读取收益记录，避免上万用户时卡住
+      const lastUpload = fast ? null : await getLastUploadDate(u.mid);
       // 是否为主播：三态判定（有收益记录=主播；已确认无收益=非主播；其余=未判定）。
       // 仅依据本地已有数据，每次加载实时计算——本地数据更新后状态自动跟随变化。
-      const streamerStatus = await readAccountStreamerStatus(u.mid, u.uname);
+      const streamerStatus = fast ? undefined : await readAccountStreamerStatus(u.mid, u.uname);
       return {
         sid: u.sid ?? null, // 本机登录账号才有本地会话 sid（可用于切换）
         uname: u.uname,

@@ -17,7 +17,7 @@ export default function AccuracyTipButton() {
         type="button"
         onClick={() => setOpen(true)}
         title="查看数据说明"
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#f0e2a0] bg-white/70 px-2.5 py-1 font-medium text-[#a67c00] transition hover:bg-amber-50"
+        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#f0e2a0] bg-white/70 px-2.5 py-1 font-medium text-[#a67c00] transition hover:bg-amber-50"
       >
         <BulbIcon className="h-3.5 w-3.5" />
         数据不准？
@@ -32,7 +32,7 @@ export default function AccuracyTipButton() {
               className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="mb-2 flex items-center gap-2">
+              <div className="mb-2 flex items-center justify-center gap-2">
                 <BulbIcon className="h-5 w-5" />
                 <h3 className="text-base font-semibold">数据说明</h3>
               </div>

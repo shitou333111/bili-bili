@@ -1354,7 +1354,8 @@ export default function BaoCastleBoard() {
 
   return (
     <>
-      <p className="flex items-center gap-3 text-[12px] text-black/50">
+      {/* 左状态、右按钮：状态可换行收缩，按钮固定宽度不被压窄，右侧留出间距 */}
+      <p className="flex items-center gap-3 pr-3 text-[12px] text-black/50">
         <span className="flex min-w-0 flex-1 flex-wrap items-center justify-center gap-x-2 gap-y-1">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#f0e2a0] bg-white/70 px-2.5 py-1 font-medium text-black/60">
             <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
@@ -1362,7 +1363,9 @@ export default function BaoCastleBoard() {
           </span>
           <span>{lastRecordText}</span>
         </span>
-        <AccuracyTipButton />
+        <span className="shrink-0">
+          <AccuracyTipButton />
+        </span>
       </p>
 
       {/* 一张大卡片：时间段 / 图表 / 记录 */}

@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 /** 外部模拟器致谢/免责文案（与 App 内模拟器保持一致） */
 const NOTICE_TEXT =
-  "这个模拟器是直接引用的他人的👍。感谢/赞善，请根据本页面的原作者信息。如果原作者觉得不妥，可以联系我删除。";
+  "这个模拟器是别人做的，推荐根据本页面信息给原作者感谢/打赏。如果原作者觉得不妥，可以联系我删除。";
 
 /** HTML 转义（用于标题、URL 等插入 HTML 的文本） */
 function escapeHtml(s: string): string {

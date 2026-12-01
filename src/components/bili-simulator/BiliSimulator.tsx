@@ -21,7 +21,7 @@ const COMBO_TIMEOUT = 5000; // 5秒连击窗口
 const QUICK_GIFT_ID = 33988; // 人气票
 /** 外部模拟器致谢/免责提示文案 */
 const EXTERNAL_ACTIVITY_NOTICE =
-  "这个模拟器是直接引用的他人的👍。感谢/赞善，请根据本页面的原作者信息。如果原作者觉得不妥，可以联系我删除。";
+  "这个模拟器是别人做的，推荐根据本页面信息给原作者感谢/打赏。如果原作者觉得不妥，可以联系我删除。";
 
 /** 外部模拟器致谢/免责模态框：所有平台打开活动时弹出，点“确认”关闭 */
 function ActivityNoticeModal({ url, onConfirm }: { url: string; onConfirm: () => void }) {

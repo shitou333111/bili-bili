@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
-import { readAdminConfig, writeAdminConfig, normalizeBlindBoxItem, normalizeOfficialEntryStyle, normalizeSpecialGiftItem, type AdminConfig, type SpecialGiftItem } from "@/lib/admin-config";
+import { readAdminConfig, writeAdminConfig, normalizeBlindBoxItem, normalizeOfficialEntryStyle, normalizeSpecialGiftItem, normalizeFirstScreenNotice, type AdminConfig, type SpecialGiftItem } from "@/lib/admin-config";
 import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
 import { invalidateSynthTargets } from "@/lib/synth/targets";
 import { ensureBaoService } from "@/lib/bao/service";
@@ -31,6 +31,7 @@ export async function GET(request: Request) {
         recommended_anchors: [],
         real_activity_url: "",
         simulator_activities: [],
+        first_screen_notice: { enabled: false, title: "", content: "", revision: 0 },
         announcement: "",
         faq: [],
         anchor_activity_materials: [],
@@ -51,6 +52,7 @@ export async function GET(request: Request) {
       recommended_anchors: adminConfig.recommended_anchors ?? [],
       real_activity_url: adminConfig.real_activity_url ?? "",
       simulator_activities: adminConfig.simulator_activities ?? [],
+      first_screen_notice: normalizeFirstScreenNotice(adminConfig.first_screen_notice),
       announcement: adminConfig.announcement ?? "",
       faq: adminConfig.faq ?? [],
       anchor_activity_materials: adminConfig.anchor_activity_materials ?? [],
@@ -115,6 +117,7 @@ export async function POST(request: Request) {
         }))
       : [],
     real_activity_url: typeof body.real_activity_url === "string" ? body.real_activity_url : "",
+    first_screen_notice: normalizeFirstScreenNotice(body.first_screen_notice),
     announcement: typeof body.announcement === "string" ? body.announcement : "",
     faq: Array.isArray(body.faq)
       ? body.faq

@@ -355,7 +355,7 @@ export default function SynthActivityBoard() {
 
   return (
     <>
-      <p className="flex items-center gap-3 text-[12px] text-black/50">
+      <p className="flex items-center gap-3 pr-3 text-[12px] text-black/50">
         <span className="flex min-w-0 flex-1 flex-wrap items-center justify-center gap-x-2 gap-y-1">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#f0e2a0] bg-white/70 px-2.5 py-1 font-medium text-black/60">
             <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
@@ -363,7 +363,9 @@ export default function SynthActivityBoard() {
           </span>
           <span>{stats?.lastTs ? `最近记录 ${agoText(stats.lastTs)}` : "暂无记录"}</span>
         </span>
-        <AccuracyTipButton />
+        <span className="shrink-0">
+          <AccuracyTipButton />
+        </span>
       </p>
 
       <section className="mt-5 rounded-3xl border border-[#f1e3a6] bg-white/75 shadow-[0_12px_40px_-28px_rgba(180,140,0,0.45)]">

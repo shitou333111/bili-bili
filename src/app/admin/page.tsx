@@ -128,6 +128,15 @@ type User = {
   streamerStatus?: "streamer" | "non-streamer" | "unknown";
 };
 
+/** 用户统计（不依赖逐用户扫描，上万用户时也能快速返回） */
+type UserStats = {
+  total: number;
+  local: number;
+  platforms: { web: number; desktop: number; android: number; ios: number; unknown: number };
+  recent7d: number;
+  recent30d: number;
+};
+
 /** 平台代号 → 中文名 */
 const PLATFORM_LABEL: Record<string, string> = {
   web: "web",
@@ -214,6 +223,13 @@ type SimulatorActivityItem = {
   enabled: boolean;
 };
 
+type FirstScreenNoticeData = {
+  enabled: boolean;
+  title: string;
+  content: string;
+  revision: number;
+};
+
 type AdminConfigData = {
   current_activity_blind_box_ids: number[];
   blind_boxes: BlindBoxItem[];
@@ -223,6 +239,8 @@ type AdminConfigData = {
   recommended_anchors: RecommendedAnchorItem[];
   real_activity_url: string;
   simulator_activities: SimulatorActivityItem[];
+  /** 首屏通知：冷启动弹窗，revision 递增后已读用户会再次收到 */
+  first_screen_notice: FirstScreenNoticeData;
   announcement: string;
   faq: FaqItemData[];
   /** 主播活动素材（名字 + 链接地址），显示在「主播」页「其他」tab 顶部供预览/下载 */
@@ -441,7 +459,10 @@ export default function AdminPage() {
 
   const [users, setUsers] = useState<User[]>([]);
   const [config, setConfig] = useState<AdminConfigData | null>(null);
-  const [configSaved, setConfigSaved] = useState(false);
+  // 最近一次成功保存的整份配置：保存单个模块时以它为基线，避免把其他模块未保存的编辑一起写入
+  const savedConfigRef = useRef<AdminConfigData | null>(null);
+  // 当前显示“已保存”的模块 id（只在该卡片上提示，不再全页面一起提示）
+  const [savedSection, setSavedSection] = useState<string | null>(null);
   // 数据加载失败时显示错误提示（而非让组件崩溃）
   const [loadError, setLoadError] = useState(false);
   // 推荐主播管理
@@ -449,6 +470,10 @@ export default function AdminPage() {
   const [addingAnchor, setAddingAnchor] = useState(false);
   // 用户搜索
   const [userSearch, setUserSearch] = useState("");
+  // 用户列表改为按需加载：首屏只取统计信息，点击“加载列表”才拉取完整列表
+  const [usersStats, setUsersStats] = useState<UserStats | null>(null);
+  const [usersLoaded, setUsersLoaded] = useState(false);
+  const [usersLoading, setUsersLoading] = useState(false);
   // 用户列表惰性渲染：先渲染前 50 条，滚动到底部再追加（避免上万用户时页面卡顿）
   const [userVisible, setUserVisible] = useState(50);
   useEffect(() => {
@@ -486,6 +511,7 @@ export default function AdminPage() {
   // 红包礼物名称搜索建议（当前展开的行）
   const [redPocketGiftSearch, setRedPocketGiftSearch] = useState<number | null>(null);
   // 公告 / 微信群二维码 / 黑抽 / 推荐主播：保持原有默认展开状态
+  const [firstScreenNoticeCollapsed, setFirstScreenNoticeCollapsed] = useState(false);
   const [announcementCollapsed, setAnnouncementCollapsed] = useState(false);
   const [wechatQrCollapsed, setWechatQrCollapsed] = useState(false);
   const [blackdrawCollapsed, setBlackdrawCollapsed] = useState(false);
@@ -620,82 +646,29 @@ export default function AdminPage() {
         ? (localStorage.getItem("bili_live_device_token") ?? localStorage.getItem("bili_live_user_token") ?? "")
         : "";
       console.log("[admin] loadData: sid=", sid, "deviceToken=", deviceToken?.slice(0, 8) + "...");
-      const usersUrl = sid
-        ? `/api/admin/users?_sid=${encodeURIComponent(sid)}&_device_token=${encodeURIComponent(deviceToken)}`
-        : `/api/admin/users?_device_token=${encodeURIComponent(deviceToken)}`;
+      // 首屏只取统计信息：不拉取上万用户列表，也不逐个扫描用户目录
+      const statsParams = new URLSearchParams({ stats: "1" });
+      if (sid) statsParams.set("_sid", sid);
+      if (deviceToken) statsParams.set("_device_token", deviceToken);
+      const statsUrl = `/api/admin/users?${statsParams.toString()}`;
       // 礼物目录只用于盲盒搜索/单价联想，体积较大：只取精简版（compact=1），
       // 且不放进下面的 await 里，避免首屏等它传输完才渲染。
       const catalogPromise = adminFetch(serverApiUrl("/api/gift-catalog?compact=1")).catch(() => null);
-      const [usersRes, configRes] = await Promise.all([
-        adminFetch(serverApiUrl(usersUrl)),
+      const [statsRes, configRes] = await Promise.all([
+        adminFetch(serverApiUrl(statsUrl)),
         adminFetch(serverApiUrl("/api/admin/config")),
       ]);
-      const usersData = await usersRes.json();
+      const statsData = await statsRes.json();
       const configData = await configRes.json();
-      console.log("[admin] usersData.code=", usersData.code, "users count=", usersData.data?.users?.length, "currentSid=", usersData.data?.currentSid, "deviceToken=", usersData.data?.deviceToken);
-
-      // 本机/当前标记：Tauri 本地会话为准（PC/iOS 会话只存本机，服务器 deviceToken 匹配不到）
-      let finalUsers = usersData.data?.users ?? [];
-      try {
-        const platform = await getPlatform();
-        if (platform.isNative) {
-          const state = await platform.getSessionState();
-          const localSessions = state.sessions;
-          const localCurrentSid = state.currentSid;
-          finalUsers = finalUsers.map((u: any) => {
-            const local = localSessions.find((s) => s.mid === u.mid);
-            if (!local) return { ...u, isLocal: false, isCurrent: false };
-            const isCurrent = local.sid === localCurrentSid;
-            // 本机 = 在本机登录、有 B站 登录凭证、可从 B站更新数据的账号。
-            // 服务器收集账号（source=server）本机无其登录凭证，仅可查看，不算本机。
-            const isLocal = local.source !== "server";
-            return {
-              ...u,
-              sid: local.sid ?? u.sid,
-              face: local.face ?? u.face,
-              uname: local.uname ?? u.uname,
-              isLocal,
-              isCurrent,
-            };
-          });
-          // 追加本地有而服务器没有的用户（Tauri 登录不经过服务器，users-list.json 可能无记录）
-          for (const local of localSessions) {
-            if (!finalUsers.some((u: any) => u.mid === local.mid)) {
-              finalUsers.push({
-                sid: local.sid,
-                mid: local.mid,
-                uname: local.uname,
-                face: local.face ?? "",
-                source: local.source ?? "qr",
-                createdAt: local.createdAt ?? "",
-                updatedAt: local.updatedAt ?? "",
-                lastUpload: undefined,
-                isCurrent: local.sid === localCurrentSid,
-                isLocal: local.source !== "server",
-              });
-            }
-          }
-          // 本机账号置顶，其余按更新时间倒序
-          finalUsers.sort((a: any, b: any) => {
-            if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
-            return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-          });
-        }
-      } catch { /* 非原生环境忽略 */ }
-
-      if (usersData.data?.users) {
-        finalUsers.forEach((u: any) => {
-          if (u.isLocal || u.isCurrent) console.log("[admin] user:", u.uname, "isLocal=", u.isLocal, "isCurrent=", u.isCurrent, "sid=", u.sid?.slice(0, 8));
-        });
-      }
-      if (usersData.code === 0) setUsers(finalUsers);
-      else if (usersData.code === 403) {
-        // 会话失效：清除本地 sid 并提示重新登录
+      if (statsData.code === 0) {
+        setUsersStats(statsData.data?.stats ?? null);
+      } else if (statsData.code === 403) {
         try { localStorage.removeItem("bili_live_admin_sid"); } catch { /* ignore */ }
         setAdminLoggedIn(false);
         setChecking(false);
         return;
       }
+
       if (configData.code === 0) {
         const data = configData.data ?? {};
         // 模拟器活动列表以 admin 配置（.data/admin-config.json）为唯一数据源，仅外部模拟器网页。
@@ -747,6 +720,12 @@ export default function AdminPage() {
             ? data.recommended_anchors
             : [],
           real_activity_url: typeof data.real_activity_url === "string" ? data.real_activity_url : "",
+          first_screen_notice: {
+            enabled: data.first_screen_notice?.enabled === true,
+            title: String(data.first_screen_notice?.title ?? ""),
+            content: String(data.first_screen_notice?.content ?? ""),
+            revision: Math.max(0, Math.floor(Number(data.first_screen_notice?.revision) || 0)),
+          },
           announcement: typeof data.announcement === "string" ? data.announcement : "",
           faq: Array.isArray(data.faq)
             ? data.faq.map((f: any) => ({ q: String(f?.q ?? ""), a: String(f?.a ?? "") }))
@@ -781,6 +760,7 @@ export default function AdminPage() {
               }))
         };
         setConfig(normalized);
+        savedConfigRef.current = normalized;
         // 礼物目录异步填充（不阻塞首屏渲染）：名称/图标用于盲盒搜索，单价用于礼物明细自动填价。
         void (async () => {
           try {
@@ -827,6 +807,88 @@ export default function AdminPage() {
     }
   }, []);
 
+  /** 按需加载完整用户列表：快速模式，不逐用户扫描目录 / 判断主播状态 */
+  const loadUsers = useCallback(async () => {
+    setUsersLoading(true);
+    try {
+      const sid = typeof window !== "undefined" ? localStorage.getItem("bili_live_sid") : null;
+      const deviceToken = typeof window !== "undefined"
+        ? (localStorage.getItem("bili_live_device_token") ?? localStorage.getItem("bili_live_user_token") ?? "")
+        : "";
+      const params = new URLSearchParams({ fast: "1" });
+      if (sid) params.set("_sid", sid);
+      if (deviceToken) params.set("_device_token", deviceToken);
+      const res = await adminFetch(serverApiUrl(`/api/admin/users?${params.toString()}`));
+      const data = await res.json();
+      if (data.code === 403) {
+        try { localStorage.removeItem("bili_live_admin_sid"); } catch { /* ignore */ }
+        setAdminLoggedIn(false);
+        setChecking(false);
+        return;
+      }
+      if (data.code !== 0) {
+        alert(data.message || "加载用户列表失败");
+        return;
+      }
+
+      let finalUsers: User[] = data.data?.users ?? [];
+      try {
+        const platform = await getPlatform();
+        if (platform.isNative) {
+          const state = await platform.getSessionState();
+          const localSessions = state.sessions;
+          const localCurrentSid = state.currentSid;
+          finalUsers = finalUsers.map((u) => {
+            const local = localSessions.find((s) => s.mid === u.mid);
+            if (!local) return { ...u, isLocal: false, isCurrent: false };
+            // 本机 = 在本机登录、有 B站 登录凭证、可从 B站更新数据的账号。
+            // 服务器收集账号（source=server）本机无其登录凭证，仅可查看，不算本机。
+            const isLocal = local.source !== "server";
+            return {
+              ...u,
+              sid: local.sid ?? u.sid,
+              face: local.face ?? u.face,
+              uname: local.uname ?? u.uname,
+              isLocal,
+              isCurrent: local.sid === localCurrentSid,
+            };
+          });
+          // 追加本地有而服务器没有的用户（Tauri 登录不经过服务器，users-list.json 可能无记录）
+          for (const local of localSessions) {
+            if (!finalUsers.some((u) => u.mid === local.mid)) {
+              finalUsers.push({
+                sid: local.sid,
+                mid: local.mid,
+                uname: local.uname,
+                face: local.face ?? "",
+                source: local.source ?? "qr",
+                createdAt: local.createdAt ?? "",
+                updatedAt: local.updatedAt ?? "",
+                lastUpload: undefined,
+                isCurrent: local.sid === localCurrentSid,
+                isLocal: local.source !== "server",
+              });
+            }
+          }
+          // 本机账号置顶，其余按更新时间倒序
+          finalUsers.sort((a, b) => {
+            if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
+            return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+          });
+        }
+      } catch { /* 非原生环境忽略 */ }
+
+      setUsers(finalUsers);
+      setUsersLoaded(true);
+      setUserVisible(50);
+    } catch (err) {
+      console.error("[admin] loadUsers error:", err);
+      alert("加载用户列表失败，请检查网络后重试");
+    } finally {
+      setUsersLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (adminLoggedIn) loadData();
   }, [adminLoggedIn, loadData]);
@@ -835,7 +897,9 @@ export default function AdminPage() {
   const avatarAttempted = useRef<Set<number>>(new Set());
   useEffect(() => {
     if (!adminLoggedIn || users.length === 0) return;
-    const missing = users.filter((u) => !u.face && u.mid && !avatarAttempted.current.has(u.mid));
+    // 只给当前可见（前 userVisible 条）的用户补头像，避免上万用户时发起成百上千个外部请求
+    const visibleUsers = users.slice(0, Math.max(50, userVisible));
+    const missing = visibleUsers.filter((u) => !u.face && u.mid && !avatarAttempted.current.has(u.mid));
     if (missing.length === 0) return;
     missing.forEach((u) => avatarAttempted.current.add(u.mid));
     let cancelled = false;
@@ -860,8 +924,7 @@ export default function AdminPage() {
       } catch { /* 头像补齐失败不影响列表 */ }
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adminLoggedIn, users]);
+  }, [adminLoggedIn, users, userVisible]);
 
   // 加载抽奖记录 + 当前概率配置（管理后台左下角抽奖模块）
   useEffect(() => {
@@ -1665,21 +1728,59 @@ export default function AdminPage() {
     }
   };
 
-  const handleSaveConfig = async () => {
-    if (!config) return;
-    setConfigSaved(false);
+  /**
+   * 保存单个配置模块：
+   * 以“上一次成功保存的整份配置”为基线，只覆盖本模块字段，
+   * 这样点击某个卡片的“保存配置”不会把其他卡片里未保存的编辑一起写进服务器。
+   */
+  const saveSection = async (
+    section: string,
+    fields: (keyof AdminConfigData)[],
+    overrides?: Partial<AdminConfigData>,
+  ) => {
+    if (!config || !savedConfigRef.current) return;
+    const next: AdminConfigData = { ...savedConfigRef.current, ...overrides };
+    for (const field of fields) {
+      if (overrides && field in overrides) continue;
+      (next as unknown as Record<string, unknown>)[field as string] = config[field];
+    }
     const res = await adminFetch(serverApiUrl("/api/admin/config"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(config),
+      body: JSON.stringify(next),
     });
     const data = await res.json();
     if (data.code === 0) {
-      setConfigSaved(true);
-      setTimeout(() => setConfigSaved(false), 2000);
+      savedConfigRef.current = next;
+      setSavedSection(section);
+      setTimeout(() => setSavedSection((cur) => (cur === section ? null : cur)), 2000);
+      // 覆盖字段（如重新推送时递增的 revision）同步回 UI；普通模块保存不需要改 UI
+      if (overrides) {
+        setConfig((cur) => (cur ? { ...cur, ...overrides } : cur));
+      }
     } else {
       alert(data.message || "保存失败");
     }
+  };
+
+  /** 首屏通知：保存时把版本号 +1，已读用户下次冷启动会再次收到 */
+  const handleRepublishFirstScreenNotice = async () => {
+    if (!config) return;
+    const nextNotice = {
+      ...config.first_screen_notice,
+      revision: (Number(config.first_screen_notice.revision) || 0) + 1,
+    };
+    await saveSection("first-screen-notice", ["first_screen_notice"], {
+      first_screen_notice: nextNotice,
+    });
+  };
+
+  const updateFirstScreenNotice = (patch: Partial<FirstScreenNoticeData>) => {
+    if (!config) return;
+    setConfig({
+      ...config,
+      first_screen_notice: { ...config.first_screen_notice, ...patch },
+    });
   };
 
   /**
@@ -2419,39 +2520,73 @@ export default function AdminPage() {
         {/* Users */}
         <div className="rounded-xl border border-black/10 bg-white/80 p-2">
           <div className="flex items-center justify-between mb-1.5 gap-2">
-            <div className="flex items-center gap-1.5">
-              <h2 className="text-sm font-bold">用户列表 ({filteredUsers.length})</h2>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h2 className="truncate text-sm font-bold">
+                用户列表 ({usersLoaded ? filteredUsers.length : usersStats?.total ?? 0})
+              </h2>
             </div>
-            <input
-              type="text"
-              value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
-              placeholder="搜索用户名 / UID"
-              className="w-44 rounded-lg border border-black/10 px-2.5 py-1.5 text-xs focus:outline-none focus:border-black/30"
-            />
+            <div className="flex shrink-0 items-center gap-1.5">
+              {usersLoaded && (
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="搜索用户名 / UID"
+                  className="w-28 rounded-lg border border-black/10 px-2.5 py-1.5 text-xs focus:outline-none focus:border-black/30 sm:w-44"
+                />
+              )}
+              <button
+                type="button"
+                onClick={loadUsers}
+                disabled={usersLoading}
+                className="rounded-lg border border-[#00a1d6]/40 bg-[#00a1d6]/5 px-2.5 py-1.5 text-xs text-[#00a1d6] transition hover:bg-[#00a1d6]/10 disabled:opacity-50"
+              >
+                {usersLoading ? "加载中..." : usersLoaded ? "刷新列表" : "加载列表"}
+              </button>
+            </div>
           </div>
-          {(() => {
-            let s = 0, n = 0, u = 0;
-            let dPc = 0, dAndroid = 0, dIos = 0, dWeb = 0, dUnknown = 0;
-            for (const user of filteredUsers) {
-              if (user.streamerStatus === "streamer") s++;
-              else if (user.streamerStatus === "non-streamer") n++;
-              else u++;
-              const p = latestPlatform(user);
-              if (p === "desktop") dPc++;
-              else if (p === "android") dAndroid++;
-              else if (p === "ios") dIos++;
-              else if (p === "web") dWeb++;
-              else dUnknown++;
-            }
-            return (
-              <div className="flex flex-wrap gap-x-6 text-[10px] text-black/45 mb-1.5">
-                <span>主播/非主播/未判定 = {s}/{n}/{u}</span>
-                <span>电脑/安卓/iOS/web/未知 = {dPc}/{dAndroid}/{dIos}/{dWeb}/{dUnknown}</span>
-              </div>
-            );
-          })()}
-          {filteredUsers.length === 0 ? (
+          {!usersLoaded ? (
+            <div className="mb-1.5 flex flex-wrap gap-x-6 text-[10px] text-black/45">
+              <span>总用户 {usersStats?.total ?? 0}</span>
+              <span>本机 {usersStats?.local ?? 0}</span>
+              <span>
+                电脑/安卓/iOS/web/未知 ={" "}
+                {usersStats
+                  ? `${usersStats.platforms.desktop}/${usersStats.platforms.android}/${usersStats.platforms.ios}/${usersStats.platforms.web}/${usersStats.platforms.unknown}`
+                  : "0/0/0/0/0"}
+              </span>
+              <span>近7天/30天活跃 = {usersStats?.recent7d ?? 0}/{usersStats?.recent30d ?? 0}</span>
+            </div>
+          ) : (
+            (() => {
+              let s = 0, n = 0, u = 0;
+              let dPc = 0, dAndroid = 0, dIos = 0, dWeb = 0, dUnknown = 0;
+              for (const user of filteredUsers) {
+                if (user.streamerStatus === "streamer") s++;
+                else if (user.streamerStatus === "non-streamer") n++;
+                else u++;
+                const p = latestPlatform(user);
+                if (p === "desktop") dPc++;
+                else if (p === "android") dAndroid++;
+                else if (p === "ios") dIos++;
+                else if (p === "web") dWeb++;
+                else dUnknown++;
+              }
+              // 快速列表不计算主播状态，全部为 undefined 时隐藏该行
+              const hasStreamerStatus = filteredUsers.some((x) => x.streamerStatus !== undefined);
+              return (
+                <div className="mb-1.5 flex flex-wrap gap-x-6 text-[10px] text-black/45">
+                  {hasStreamerStatus && <span>主播/非主播/未判定 = {s}/{n}/{u}</span>}
+                  <span>电脑/安卓/iOS/web/未知 = {dPc}/{dAndroid}/{dIos}/{dWeb}/{dUnknown}</span>
+                </div>
+              );
+            })()
+          )}
+          {!usersLoaded ? (
+            <p className="text-xs text-black/30">
+              点击右上角“加载列表”查看用户（共 {usersStats?.total ?? 0} 个）。
+            </p>
+          ) : filteredUsers.length === 0 ? (
             <p className="text-xs text-black/30">{users.length === 0 ? "暂无用户" : "无匹配用户"}</p>
           ) : (
             <div
@@ -2474,7 +2609,9 @@ export default function AdminPage() {
                         ? <span className="text-[10px] px-1.5 rounded bg-[#e54d4c]/10 text-[#e54d4c] shrink-0">主播</span>
                         : user.streamerStatus === "non-streamer"
                         ? <span className="text-[10px] px-1.5 rounded bg-black/5 text-black/40 shrink-0">非主播</span>
-                        : <span className="text-[10px] px-1.5 rounded bg-black/5 text-black/25 shrink-0">未判定</span>}
+                        : user.streamerStatus === "unknown"
+                        ? <span className="text-[10px] px-1.5 rounded bg-black/5 text-black/25 shrink-0">未判定</span>
+                        : null}
                       {user.isLocal && <span className="text-[10px] px-1.5 rounded bg-[#2ecc71]/10 text-[#2ecc71] shrink-0">本机</span>}
                     </div>
                     <div className="text-[10px] text-black/30 mt-0.5">UID {user.mid}</div>
@@ -2595,17 +2732,66 @@ export default function AdminPage() {
         {/* Config：每个配置模块为独立可折叠卡片，卡片标题栏右侧带各自的“保存配置”按钮 */}
         {config && (
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div>
               <h2 className="text-sm font-bold">配置管理</h2>
+              <p className="mt-1 text-[10px] text-black/40">
+                每个卡片的“保存配置”只保存该卡片对应模块，不会把其他卡片未保存的编辑一起提交。
+              </p>
             </div>
+
+            {/* 首屏通知（冷启动弹窗） */}
+            <ConfigCard
+              title="首屏通知"
+              collapsed={firstScreenNoticeCollapsed}
+              onToggle={() => setFirstScreenNoticeCollapsed((v) => !v)}
+              onSave={() => saveSection("first-screen-notice", ["first_screen_notice"])}
+              saved={savedSection === "first-screen-notice"}
+            >
+              <p className="text-[10px] text-black/40">
+                客户端冷启动时弹出一次，同一版本只展示一次。普通保存不会重新弹；点“保存并作为新通知推送”会把版本号 +1，所有已读用户下次冷启动会再次看到。
+              </p>
+              <label className="flex items-center gap-2 text-[11px] text-black/70">
+                <input
+                  type="checkbox"
+                  checked={config.first_screen_notice.enabled}
+                  onChange={(e) => updateFirstScreenNotice({ enabled: e.target.checked })}
+                />
+                启用首屏通知
+              </label>
+              <input
+                value={config.first_screen_notice.title}
+                onChange={(e) => updateFirstScreenNotice({ title: e.target.value })}
+                maxLength={60}
+                placeholder="标题，例如：重要通知"
+                className="w-full rounded border border-black/10 px-2 py-1.5 text-xs focus:outline-none focus:border-black/30"
+              />
+              <textarea
+                value={config.first_screen_notice.content}
+                onChange={(e) => updateFirstScreenNotice({ content: e.target.value })}
+                maxLength={2000}
+                placeholder="通知内容，支持换行..."
+                rows={4}
+                className="w-full resize-y rounded border border-black/10 px-2 py-1.5 text-xs focus:outline-none focus:border-black/30"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-black/40">当前版本：{config.first_screen_notice.revision}</span>
+                <button
+                  type="button"
+                  onClick={handleRepublishFirstScreenNotice}
+                  className="rounded-lg border border-[#00a1d6] px-2.5 py-1 text-[11px] font-medium text-[#00a1d6] transition hover:bg-[#e6f7fd]"
+                >
+                  保存并作为新通知推送
+                </button>
+              </div>
+            </ConfigCard>
 
             {/* 帮助页公告 */}
             <ConfigCard
               title="帮助页公告"
               collapsed={announcementCollapsed}
               onToggle={() => setAnnouncementCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("announcement", ["announcement"])}
+              saved={savedSection === "announcement"}
             >
               <p className="text-[10px] text-black/40">显示在“帮助”页面最上方的公告内容，留空则不显示公告卡片。支持换行。</p>
               <textarea
@@ -2622,8 +2808,8 @@ export default function AdminPage() {
               title="帮助页常见问题"
               collapsed={faqCollapsed}
               onToggle={() => setFaqCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("faq", ["faq"])}
+              saved={savedSection === "faq"}
             >
               <p className="text-[10px] text-black/40">显示在“帮助”页面“开机自启动”下方的“常见问题”卡片，每个问题为可展开折叠项（默认折叠）。全部留空则不显示该卡片。</p>
               <div className="flex justify-end">
@@ -2682,8 +2868,8 @@ export default function AdminPage() {
               title="帮助页微信群二维码"
               collapsed={wechatQrCollapsed}
               onToggle={() => setWechatQrCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("wechat-qr", ["wechat_qr_url"])}
+              saved={savedSection === "wechat-qr"}
             >
               <p className="text-[10px] text-black/40">“帮助”页面反馈卡片的微信群二维码图片，点“上传本地文件”上传到服务器（上传后需点卡片右上角“保存配置”）。留空则显示默认二维码。</p>
               <div className="flex items-center gap-2">
@@ -2791,8 +2977,8 @@ export default function AdminPage() {
               title="主播活动素材上传"
               collapsed={materialsCollapsed}
               onToggle={() => setMaterialsCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("materials", ["anchor_activity_materials"])}
+              saved={savedSection === "materials"}
             >
               <p className="text-[10px] text-black/40">显示在“主播”页面“其他”tab 顶部的“活动素材下载”卡片，每个素材含名称与图片链接（gif 或静态图片）。链接可直接粘贴远程地址，也可点“上传本地文件”上传到服务器（上传后需点卡片右上角“保存配置”）。全部留空则不显示该卡片。</p>
               <div className="flex justify-end">
@@ -2867,8 +3053,8 @@ export default function AdminPage() {
               title="官方入场提示"
               collapsed={officialEntryCollapsed}
               onToggle={() => setOfficialEntryCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("official-entry", ["official_entry_styles"])}
+              saved={savedSection === "official-entry"}
             >
               <p className="text-[10px] text-black/40">“主播”页面“展示”tab“入场提示”卡片中的官方动画选项（与“粒子聚散”单选互斥）。每个动画含名称、视频地址（B站 web_mp4 直链）与配套 JSON 地址（web_mp4_json），保存后主播面板即可选择、预览与使用。</p>
               <div className="flex justify-end">
@@ -2944,8 +3130,14 @@ export default function AdminPage() {
               title="盲盒配置"
               collapsed={blindBoxCollapsed}
               onToggle={() => setBlindBoxCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() =>
+                saveSection("blind-boxes", [
+                  "blind_boxes",
+                  "current_activity_blind_box_ids",
+                  "blind_box_profit_ids",
+                ])
+              }
+              saved={savedSection === "blind-boxes"}
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <p className="text-[10px] text-black/40">☑盈亏 = 纳入“全部盲盒”下拉框，弹幕查询盈亏涵盖该盲盒；☑卡片 = 单独作为一个盲盒卡片显示（需先勾「盈亏」）</p>
@@ -3256,8 +3448,8 @@ export default function AdminPage() {
               title="合成活动盈亏配置"
               collapsed={synthesisCollapsed}
               onToggle={() => setSynthesisCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("synthesis", ["synthesis_activities"])}
+              saved={savedSection === "synthesis"}
             >
               <div className="flex items-center justify-between">
                 <button onClick={addActivity} className="text-xs text-[#00a1d6] hover:underline">+ 添加活动</button>
@@ -3403,8 +3595,8 @@ export default function AdminPage() {
               title="红包礼物列表"
               collapsed={redPocketCollapsed}
               onToggle={() => setRedPocketCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("red-pocket", ["red_pocket_gifts"])}
+              saved={savedSection === "red-pocket"}
             >
               <div className="flex items-start justify-between gap-2">
                 <p className="text-[10px] text-black/40 flex-1">
@@ -3474,8 +3666,8 @@ export default function AdminPage() {
               title="模拟器活动配置（外部网页）"
               collapsed={simulatorCollapsed}
               onToggle={() => setSimulatorCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("simulator", ["simulator_activities"])}
+              saved={savedSection === "simulator"}
             >
               <div className="flex items-center justify-between">
                 <button onClick={addSimulatorActivity} className="text-xs text-[#00a1d6] hover:underline">+ 添加活动</button>
@@ -3552,8 +3744,8 @@ export default function AdminPage() {
               title="黑抽（真实合成活动）页面 URL"
               collapsed={blackdrawCollapsed}
               onToggle={() => setBlackdrawCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("blackdraw", ["real_activity_url"])}
+              saved={savedSection === "blackdraw"}
             >
               <p className="text-[10px] text-black/40">
                 填写 B站 真实合成活动页面 URL 模板，使用 {'{room_id}'} 和 {'{uid}'} 作为占位符（{'{room_id}'}=直播间号、{'{uid}'}=用户UID）；留空则"黑抽"卡片变灰不可点击。例如：https://live.bilibili.com/activity/...?room_id={'{room_id}'}&uid={'{uid}'}#/play?config_id=...
@@ -3578,8 +3770,8 @@ export default function AdminPage() {
               title="推荐主播配置"
               collapsed={recommendedCollapsed}
               onToggle={() => setRecommendedCollapsed((v) => !v)}
-              onSave={handleSaveConfig}
-              saved={configSaved}
+              onSave={() => saveSection("recommended", ["recommended_anchors"])}
+              saved={savedSection === "recommended"}
             >
               <p className="text-[10px] text-black/40">勾选 = 在帮助页「主播推荐」卡片中显示；顺序决定页面展示顺序</p>
               {/* 添加主播 */}
