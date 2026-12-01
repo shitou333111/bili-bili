@@ -13,12 +13,10 @@ const ALLOWED_HOSTS = [
 ];
 
 /**
- * B站 API 透传代理（供 /moniqi Web 镜像页使用）。
+ * B站 API / CDN 透传代理（供直播流背景与入场特效同源兜底使用）。
  *
- * 背景：原生 WebView 加载活动 H5 时 origin 与 api.live.bilibili.com 同源，
- * 背景接口（时间/用户信息/房间语音等）直连即可。而 Web 镜像页跑在自有域名下，
- * 这些非 mock 的背景接口直连会被 CORS 拦截。此路由同源转发 B站 真实响应，
- * 让镜像外壳完整初始化并正确切到目标玩法标签；玩法规类接口仍由 mock-shim 本地处理。
+ * 背景：浏览器直连 B站 接口/CDN 可能被 CORS 拦截，此路由同源转发真实响应，
+ * 让直播流背景与入场特效配置能正常加载。
  *
  * 支持 GET/POST（页面部分接口用 POST，如 //api.bilibili.com/bapis/... 上报），
  * 并兼容协议相对 URL（//api.bilibili.com/...，页面 JS 常见写法，需补 https:）。

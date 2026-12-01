@@ -10,10 +10,7 @@ import WindowTitleBar from "@/components/WindowTitleBar";
 import LotteryScanAdmin from "@/components/LotteryScanAdmin";
 import BaoListenerAdmin from "@/components/BaoListenerAdmin";
 import MusicAccountAdmin from "@/components/MusicAccountAdmin";
-import { DESKTOP_TITLEBAR_H } from "@/lib/layout";
-// 模拟器活动算法注册表：作为下拉框选项的唯一数据源（新增算法只需在注册表登记）
-import { ALGORITHM_REGISTRY } from "@/components/bili-simulator/activities/algorithms";
-import { extractRoomUidFromUrl } from "@/components/bili-simulator/activities/types";
+
 
 function fixImageUrl(url: string): string {
   if (!url) return "";
@@ -208,19 +205,13 @@ type RecommendedAnchorItem = {
   order: number;
 };
 
-/** 模拟器活动入口配置项（算法参数以 JSON 文本编辑，保存时解析为对象） */
+/** 模拟器活动入口配置项（仅外部模拟器网页） */
 type SimulatorActivityItem = {
   id: string;
   title: string;
   entryImage: string;
   urlTemplate: string;
-  roomId: number;
-  uid: number;
   enabled: boolean;
-  /** builtin：B站活动页 + 拦截 API 的 mock；external：直接引用第三方模拟器网页 */
-  kind: "builtin" | "external";
-  algorithmType: string;
-  algorithmParams: string;
 };
 
 type AdminConfigData = {
@@ -509,10 +500,7 @@ export default function AdminPage() {
   const [supportSponsorAmount, setSupportSponsorAmount] = useState("");
   const [supportSponsorBusy, setSupportSponsorBusy] = useState(false);
   const [supportSponsorSaved, setSupportSponsorSaved] = useState(false);
-  // 算法参数全屏编辑器：记录正在编辑的活动序号 / 临时文本 / 校验错误
-  const [paramsEditIndex, setParamsEditIndex] = useState<number | null>(null);
-  const [paramsEditText, setParamsEditText] = useState("");
-  const [paramsEditError, setParamsEditError] = useState("");
+
   // 抽奖记录（管理后台左下角模块）
   const [lotteryRecords, setLotteryRecords] = useState<
     Array<{ mid: number; uname: string; drawnAt: string; won: boolean; prize: string; odds: string; rewardGranted: boolean }>
@@ -710,24 +698,8 @@ export default function AdminPage() {
       }
       if (configData.code === 0) {
         const data = configData.data ?? {};
-        // 模拟器活动列表以 admin 配置（.data/admin-config.json）为唯一数据源。
-        // 空算法参数的活动：回填该算法类型的默认配置，便于管理员直接查看/编辑（json 内置参数透传给 admin）。
-        const simActs: any[] = (Array.isArray(data.simulator_activities) ? data.simulator_activities : []).map((a: any) => {
-          a.kind = a.kind === "external" ? "external" : "builtin";
-          // 外部模拟器不使用 roomId/uid 与算法参数，直接引用第三方网址
-          if (a.kind === "external") return a;
-          // roomId/uid 未配置（0）时，回退到 URL 模板中自带的字面参数作为默认值
-          if (!Number(a.roomId) || !Number(a.uid)) {
-            const fromUrl = extractRoomUidFromUrl(String(a.urlTemplate ?? ""));
-            if (!Number(a.roomId) && fromUrl.roomId) a.roomId = fromUrl.roomId;
-            if (!Number(a.uid) && fromUrl.uid) a.uid = fromUrl.uid;
-          }
-          if (!a.algorithmParams || !Object.keys(a.algorithmParams).length) {
-            a.algorithmParams =
-              ALGORITHM_REGISTRY[String(a.algorithmType ?? "stone-gongfang")]?.buildMockConfig?.({}) ?? {};
-          }
-          return a;
-        });
+        // 模拟器活动列表以 admin 配置（.data/admin-config.json）为唯一数据源，仅外部模拟器网页。
+        const simActs: any[] = Array.isArray(data.simulator_activities) ? data.simulator_activities : [];
         // 数组字段全部兜底，避免老配置文件缺字段引发 TypeError: undefined.length
         const normalized: AdminConfigData = {
           current_activity_blind_box_ids: Array.isArray(data.current_activity_blind_box_ids)
@@ -805,21 +777,7 @@ export default function AdminPage() {
                 title: String(a.title ?? ""),
                 entryImage: String(a.entryImage ?? ""),
                 urlTemplate: String(a.urlTemplate ?? ""),
-                roomId: Number(a.roomId) || 0,
-                uid: Number(a.uid) || 0,
                 enabled: a.enabled !== false,
-                kind: a.kind === "external" ? "external" : "builtin",
-                algorithmType: String(a.algorithmType ?? "stone-gongfang"),
-                algorithmParams:
-                  a.kind === "external"
-                    ? ""
-                    : JSON.stringify(
-                  a.algorithmParams && Object.keys(a.algorithmParams).length
-                    ? a.algorithmParams
-                    : (ALGORITHM_REGISTRY[String(a.algorithmType ?? "stone-gongfang")]?.buildMockConfig?.({}) ?? {}),
-                  null,
-                  2
-                ),
               }))
         };
         setConfig(normalized);
@@ -1710,23 +1668,10 @@ export default function AdminPage() {
   const handleSaveConfig = async () => {
     if (!config) return;
     setConfigSaved(false);
-    // 模拟器活动的算法参数以 JSON 文本编辑，保存前解析为对象（解析失败则用空对象）
-    const body = {
-      ...config,
-      simulator_activities: (config.simulator_activities ?? []).map((a) => {
-        let algorithmParams: Record<string, unknown> = {};
-        try {
-          algorithmParams = a.algorithmParams.trim() ? JSON.parse(a.algorithmParams) : {};
-        } catch {
-          algorithmParams = {};
-        }
-        return { ...a, algorithmParams };
-      }),
-    };
     const res = await adminFetch(serverApiUrl("/api/admin/config"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(config),
     });
     const data = await res.json();
     if (data.code === 0) {
@@ -2221,8 +2166,8 @@ export default function AdminPage() {
     setConfig({ ...config, synthesis_activities: acts });
   };
 
-  // ========== 模拟器活动配置管理 ==========
-  const addSimulatorActivity = (kind: "builtin" | "external" = "builtin") => {
+  // ========== 模拟器活动配置管理（仅外部模拟器网页） ==========
+  const addSimulatorActivity = () => {
     if (!config) return;
     setConfig({
       ...config,
@@ -2233,12 +2178,7 @@ export default function AdminPage() {
           title: "",
           entryImage: "",
           urlTemplate: "",
-          roomId: 0,
-          uid: 0,
           enabled: true,
-          kind,
-          algorithmType: "stone-gongfang",
-          algorithmParams: "",
         },
         ...config.simulator_activities,
       ],
@@ -2261,28 +2201,6 @@ export default function AdminPage() {
       simulator_activities: config.simulator_activities.filter((_, i) => i !== index),
     });
   };
-  // 打开算法参数全屏编辑器（临时文本，保存时才写回配置）
-  const openParamsEditor = (index: number) => {
-    if (!config) return;
-    setParamsEditIndex(index);
-    setParamsEditText(config.simulator_activities[index]?.algorithmParams ?? "{}");
-    setParamsEditError("");
-  };
-  const saveParamsEditor = () => {
-    if (paramsEditIndex === null) return;
-    const text = paramsEditText.trim();
-    if (text) {
-      try {
-        JSON.parse(text);
-      } catch {
-        setParamsEditError("JSON 格式有误，请检查后重试");
-        return;
-      }
-    }
-    updateSimulatorActivity(paramsEditIndex, "algorithmParams", text || "{}");
-    setParamsEditIndex(null);
-  };
-
   // ========== 推荐主播管理 ==========
   const addRecommendedAnchor = async () => {
     if (!config || !newAnchorUid.trim()) return;
@@ -3551,24 +3469,20 @@ export default function AdminPage() {
             </ConfigCard>
 
             {/* 模拟器活动配置（玩法可热更新） */}
+            {/* 模拟器活动配置（仅外部模拟器网页） */}
             <ConfigCard
-              title="模拟器活动配置（玩法可热更新）"
+              title="模拟器活动配置（外部网页）"
               collapsed={simulatorCollapsed}
               onToggle={() => setSimulatorCollapsed((v) => !v)}
               onSave={handleSaveConfig}
               saved={configSaved}
             >
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <button onClick={() => addSimulatorActivity("builtin")} className="text-xs text-[#00a1d6] hover:underline">+ 添加活动</button>
-                  <button onClick={() => addSimulatorActivity("external")} className="text-xs text-[#00a1d6] hover:underline">+ 添加外部模拟器</button>
-                </div>
+                <button onClick={addSimulatorActivity} className="text-xs text-[#00a1d6] hover:underline">+ 添加活动</button>
               </div>
               <p className="text-[10px] text-black/40">
-                模拟器页面活动入口。内置模拟器：配置真实 H5 链接 + 选择背后玩法算法类型（对应 mock-shim.js 的一套 mock 算法）；
-                新活动若属于已有算法类型，只需新增配置并选择对应类型即可，无需改代码。
-                外部模拟器：直接引用别人做好的模拟器网页，只填活动 ID、入口图片和网址，打开时会在页面底部注入致谢/免责 banner。
-                所有活动都会列出，勾选前面的复选框即在模拟器显示入口卡片；全部未勾选则模拟器不显示活动入口。
+                模拟器页面活动入口，只引用别人做好的模拟器网页：填写活动 ID、入口图片和网址即可。
+                打开时会在页面底部注入致谢/免责 banner。勾选前面的复选框即在模拟器显示入口卡片；全部未勾选则模拟器不显示活动入口。
               </p>
               <div className="space-y-1.5">
                 {config.simulator_activities.map((act, i) => (
@@ -3588,37 +3502,16 @@ export default function AdminPage() {
                         placeholder="活动名称（如：玲珑宝斋）"
                         className="flex-1 min-w-[120px] rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
                       />
-                      <select
-                        value={act.kind}
-                        onChange={(e) => updateSimulatorActivity(i, "kind", e.target.value)}
-                        className="rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30 shrink-0"
-                        title="活动类型"
-                      >
-                        <option value="builtin">内置模拟器（拦截 API）</option>
-                        <option value="external">外部模拟器（直接引用）</option>
-                      </select>
-                      {act.kind === "builtin" && (
-                        <select
-                          value={act.algorithmType}
-                          onChange={(e) => updateSimulatorActivity(i, "algorithmType", e.target.value)}
-                          className="rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30 shrink-0"
-                          title="选择玩法算法类型"
-                        >
-                          {Object.entries(ALGORITHM_REGISTRY).map(([key, def]) => (
-                            <option key={key} value={key}>{def.label}</option>
-                          ))}
-                        </select>
-                      )}
                       <button onClick={() => removeSimulatorActivity(i)} className="text-xs text-[#e74c3c] hover:underline ml-auto">删除</button>
                     </div>
                     <div className="space-y-1.5">
                       <label className="block">
-                        <span className="text-[10px] text-black/50">活动 ID（唯一，如 fans-autumn-2026）</span>
+                        <span className="text-[10px] text-black/50">活动 ID（唯一，如 linglong-baozhai）</span>
                         <input
                           type="text"
                           value={act.id}
                           onChange={(e) => updateSimulatorActivity(i, "id", e.target.value)}
-                          placeholder="fans-autumn-2026"
+                          placeholder="linglong-baozhai"
                           className="w-full rounded border border-black/10 px-2 py-1 text-[11px] focus:outline-none focus:border-black/30"
                         />
                       </label>
@@ -3633,83 +3526,18 @@ export default function AdminPage() {
                         />
                       </label>
                       <label className="block">
-                        {act.kind === "external" ? (
-                          <>
-                            <span className="text-[10px] text-black/50">其他模拟器网址（直接引用，无需 {'{room_id}'} / {'{uid}'}）</span>
-                            <input
-                              type="text"
-                              value={act.urlTemplate}
-                              onChange={(e) => updateSimulatorActivity(i, "urlTemplate", e.target.value)}
-                              placeholder="https://www.example.com/share/..."
-                              className="w-full rounded border border-black/10 px-2 py-1 text-[11px] focus:outline-none focus:border-black/30"
-                            />
-                          </>
-                        ) : (
-                          <>
-                            <span className="text-[10px] text-black/50">活动页面 URL 模板（{'{room_id}'}=直播间号、{'{uid}'}=主播UID，打开时替换）</span>
-                            <input
-                              type="text"
-                              value={act.urlTemplate}
-                              onChange={(e) => updateSimulatorActivity(i, "urlTemplate", e.target.value)}
-                              placeholder="https://live.bilibili.com/activity/...?room_id={room_id}&uid={uid}#/play?..."
-                              className="w-full rounded border border-black/10 px-2 py-1 text-[11px] focus:outline-none focus:border-black/30"
-                            />
-                          </>
-                        )}
+                        <span className="text-[10px] text-black/50">外部模拟器网址</span>
+                        <input
+                          type="text"
+                          value={act.urlTemplate}
+                          onChange={(e) => updateSimulatorActivity(i, "urlTemplate", e.target.value)}
+                          placeholder="https://www.example.com/share/..."
+                          className="w-full rounded border border-black/10 px-2 py-1 text-[11px] focus:outline-none focus:border-black/30"
+                        />
                       </label>
-                      {act.kind === "external" ? (
-                        <p className="text-[10px] text-black/30">
-                          直接加载该第三方网页，打开时在页面底部显示致谢/免责 banner；不注入 mock、不替换任何参数。
-                        </p>
-                      ) : (
-                        <>
-                          <div className="flex items-center gap-2">
-                            <label className="flex items-center gap-1 text-[10px] text-black/50">
-                              <span>roomId</span>
-                              <input
-                                type="number"
-                                value={act.roomId || ""}
-                                onChange={(e) => updateSimulatorActivity(i, "roomId", Number(e.target.value))}
-                                placeholder="0"
-                                className="w-24 rounded border border-black/10 px-2 py-1 text-[11px] focus:outline-none focus:border-black/30"
-                              />
-                            </label>
-                            <label className="flex items-center gap-1 text-[10px] text-black/50">
-                              <span>uid</span>
-                              <input
-                                type="number"
-                                value={act.uid || ""}
-                                onChange={(e) => updateSimulatorActivity(i, "uid", Number(e.target.value))}
-                                placeholder="0"
-                                className="w-28 rounded border border-black/10 px-2 py-1 text-[11px] focus:outline-none focus:border-black/30"
-                              />
-                            </label>
-                            <span className="text-[10px] text-black/30 ml-auto">运行时会被当前主播信息覆盖</span>
-                          </div>
-                          <label className="block">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[10px] text-black/50">算法参数（JSON，可选；覆盖算法默认值，如 {"{"}"draw_price":3000{"}"}）</span>
-                              <button
-                                type="button"
-                                onClick={() => openParamsEditor(i)}
-                                className="text-[10px] text-[#00a1d6] hover:underline shrink-0"
-                              >
-                                全屏编辑
-                              </button>
-                            </div>
-                            <textarea
-                              value={act.algorithmParams}
-                              onChange={(e) => updateSimulatorActivity(i, "algorithmParams", e.target.value)}
-                              rows={6}
-                              placeholder="{ }"
-                              className="w-full rounded border border-black/10 px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-black/30 resize-y"
-                            />
-                          </label>
-                          {ALGORITHM_REGISTRY[act.algorithmType]?.description && (
-                            <p className="text-[10px] text-black/30">{ALGORITHM_REGISTRY[act.algorithmType].description}</p>
-                          )}
-                        </>
-                      )}
+                      <p className="text-[10px] text-black/30">
+                        直接加载该第三方网页，不注入 mock、不拦截接口；打开时弹出致谢/免责提示框（点“确认”关闭）。
+                      </p>
                     </div>
                   </div>
                 ))}
@@ -4659,62 +4487,6 @@ export default function AdminPage() {
           </div>
         </div>
       </div>
-
-      {/* 算法参数全屏编辑器：PC 端避开顶部窗口标题栏（DESKTOP_TITLEBAR_H），移动端/浏览器全屏 */}
-      {paramsEditIndex !== null && config && (
-        (() => {
-          const isMobile = typeof navigator !== "undefined" && /iPad|iPhone|iPod|Android/.test(navigator.userAgent);
-          const titlebarH = isTauri() && !isMobile ? DESKTOP_TITLEBAR_H : 0;
-          return (
-            <div
-              className="fixed left-0 right-0 bottom-0 z-[99998] flex flex-col bg-white"
-              style={{ top: titlebarH, boxShadow: "0 -8px 24px rgba(0,0,0,.14)" }}
-            >
-              <div className="flex items-center justify-between border-b border-black/10 px-4 py-3 shrink-0">
-                <div className="flex flex-col">
-                  <span className="text-sm font-semibold">编辑算法参数（JSON）</span>
-                  <span className="text-[10px] text-black/40">
-                    {config.simulator_activities[paramsEditIndex]?.title || ""} ·{" "}
-                    {ALGORITHM_REGISTRY[config.simulator_activities[paramsEditIndex]?.algorithmType || ""]?.label || "未知算法"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setParamsEditIndex(null)}
-                    className="rounded border border-black/10 px-3 py-1.5 text-xs text-black/60 hover:bg-black/5"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={saveParamsEditor}
-                    className="rounded bg-[#00a1d6] px-4 py-1.5 text-xs text-white hover:opacity-90"
-                  >
-                    保存
-                  </button>
-                </div>
-              </div>
-              {paramsEditError && (
-                <div className="border-b border-[#e74c3c]/20 bg-[#fdf0ef] px-4 py-2 text-xs text-[#e74c3c] shrink-0">
-                  {paramsEditError}
-                </div>
-              )}
-              <textarea
-                value={paramsEditText}
-                onChange={(e) => {
-                  setParamsEditText(e.target.value);
-                  if (paramsEditError) setParamsEditError("");
-                }}
-                className="flex-1 w-full resize-none p-4 font-mono text-xs outline-none"
-                spellCheck={false}
-                placeholder="{ }"
-                autoFocus
-              />
-            </div>
-          );
-        })()
-      )}
 
       {/* 从服务器拉取账号数据的加载遮罩（样式与首次登录一致，因无月度数据进度故为不确定进度条） */}
       {serverLoading && (

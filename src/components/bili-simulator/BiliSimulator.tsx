@@ -1,12 +1,12 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from "react";
 import GiftPanel from "./GiftPanel";
 import AlphaVideoPlayer from "./AlphaVideoPlayer";
 import ComboNotification from "./ComboNotification";
 import type { Gift, EffectConfig, GiftEffectInfo } from "./types";
 import { useActivities } from "./activities/registry";
-import { openActivityNative, closeActivityNative, isTauriRuntime } from "./activities/native";
+import { isTauriRuntime } from "./activities/native";
 import type { ActivityConfig } from "./activities/types";
 import { buildActivityUrl } from "./activities/types";
 import { ensureGiftCatalogLoaded, getGiftList, getRoomGiftData } from "@/lib/gift-catalog-client";
@@ -14,15 +14,58 @@ import { getEffectsMap } from "@/lib/gift-effects-client";
 import { refreshGiftData, getGiftEffectsMap, loadGiftExtraIds } from "@/lib/gift-local-store";
 import { getPlatform } from "@/lib/platform";
 import { serverApiUrl } from "@/lib/server-api";
-import { readActivityState, writeActivityState, type BagGift } from "./activityState";
 import LiveStreamBackground from "./LiveStreamBackground";
 import type { StreamerInfo } from "./liveStream";
 
 const COMBO_TIMEOUT = 5000; // 5秒连击窗口
 const QUICK_GIFT_ID = 33988; // 人气票
-/** 外部模拟器致谢文案（与原生层注入的 banner 文案一致） */
+/** 外部模拟器致谢/免责提示文案 */
 const EXTERNAL_ACTIVITY_NOTICE =
   "这个模拟器是直接引用的他人的👍。感谢/赞善，请根据本页面的原作者信息。如果原作者觉得不妥，可以联系我删除。";
+
+/** 外部模拟器致谢/免责模态框：所有平台打开活动时弹出，点“确认”关闭 */
+function ActivityNoticeModal({ url, onConfirm }: { url: string; onConfirm: () => void }) {
+  const handleOpen = async (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!isTauriRuntime()) return; // Web 端走浏览器默认行为
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+    } catch {
+      /* 打不开就算了 */
+    }
+  };
+  return (
+    <div className="absolute inset-0 z-[70] flex items-center justify-center bg-black/60 px-6">
+      <div
+        className="max-h-full w-full max-w-sm overflow-y-auto rounded-2xl border border-white/10 bg-[#1c1c1e] p-5 text-center text-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="text-[14px] leading-relaxed">{EXTERNAL_ACTIVITY_NOTICE}</div>
+        <div className="mt-2 text-[12px] text-white/60">
+          原网址{" "}
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={handleOpen}
+            className="break-all text-[#7cc4ff] underline"
+          >
+            {url}
+          </a>
+        </div>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="mt-5 h-10 w-full rounded-full bg-[#FB7299] text-[15px] font-medium text-white active:opacity-80"
+        >
+          确认
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /**
  * 模拟器静态礼物数据（同一页面会话内共享）。
@@ -32,7 +75,7 @@ const EXTERNAL_ACTIVITY_NOTICE =
  */
 type SimulatorStaticData = {
   gifts: Gift[];
-  tabGifts: Record<string, Gift[] | BagGift[]>;
+  tabGifts: Record<string, Gift[]>;
   effectInfoMap: Map<number, GiftEffectInfo>;
   blindboxConfig: Record<string, any>;
 };
@@ -46,10 +89,13 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   const [comboMultiplier, setComboMultiplier] = useState(1);
   const [comboProgress, setComboProgress] = useState(0);
   const [showFloatingCombo, setShowFloatingCombo] = useState(false);
-  // 原生活动面板（桌面子 WebView 下方 2/3 / 移动端窗口）是否打开：仅此时显示顶部遮罩
-  const [nativePanelOpen, setNativePanelOpen] = useState(false);
-  // Web 端外部模拟器面板：浏览器里用页面内 iframe 承载第三方网页（原生端由子 WebView 承载）
-  const [webExternalActivity, setWebExternalActivity] = useState<ActivityConfig | null>(null);
+  // 外部模拟器面板：所有平台统一用页面内 iframe 承载第三方网页。
+  // 客户端（Tauri）全屏展示；浏览器统一为下方 2/3 半截面板（上方透出直播背景）。
+  const [externalActivity, setExternalActivity] = useState<ActivityConfig | null>(null);
+  // 致谢/免责模态框是否显示（每次打开活动弹出，点“确认”关闭）
+  const [noticeVisible, setNoticeVisible] = useState(false);
+  // iframe 重载计数：点击刷新按钮加一，强制 iframe 重新加载
+  const [activityReloadKey, setActivityReloadKey] = useState(0);
   // 活动入口卡片轮播：展开/收起 + 当前展示下标
   const [activityCarouselOpen, setActivityCarouselOpen] = useState(true);
   const [activityCarouselIndex, setActivityCarouselIndex] = useState(0);
@@ -57,7 +103,7 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   const [isAndroid, setIsAndroid] = useState(false);
   const { activities: activityConfigs } = useActivities();
   const [gifts, setGifts] = useState<Gift[]>([]);
-  const [tabGifts, setTabGifts] = useState<Record<string, Gift[] | BagGift[]>>({ gift: [], fans: [], voyage: [], bag: [], all: [] });
+  const [tabGifts, setTabGifts] = useState<Record<string, Gift[]>>({ gift: [], fans: [], voyage: [], all: [] });
   const [effectInfoMap, setEffectInfoMap] = useState<Map<number, GiftEffectInfo>>(new Map());
   const [loading, setLoading] = useState(true);
   const [playingEffect, setPlayingEffect] = useState<{ src: string; config: EffectConfig | null } | null>(null);
@@ -75,13 +121,13 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   const currentEffectRef = useRef<{ giftId: number; info: GiftEffectInfo } | null>(null);
   // 特效按需回源进行中标记（防止并发触发整表重拉）
   const effectsRefreshingRef = useRef(false);
-  // 活动（山海工坊）本地状态：槽位抽取状态 + 包裹合成礼物（用于持久化与还原）
-  const slotStateRef = useRef<Record<string, number>>({});
-  const bagGiftsRef = useRef<BagGift[]>([]);
   const giftsRef = useRef<Gift[]>([]);
 
   // 最终显示的连击数 = 连击次数 * 单次倍数
   const comboCount = comboHits * comboMultiplier;
+  // 客户端（Tauri）活动面板全屏展示；浏览器统一半截展示。
+  // 仅在打开活动（客户端交互后）才会用到，SSR 首屏不渲染该分支，无 hydration 差异。
+  const isNativeClient = isTauriRuntime();
 
   // 检测 Android 平台（底部栏需要额外高度避开虚拟导航栏）
   useEffect(() => {
@@ -192,7 +238,6 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
           gift: giftTabGifts,
           fans: pickByIds(fansIds).filter((g) => !giftTabIds.has(g.id)),
           voyage: pickByIds(voyageIds),
-          bag: [],
           all: allGifts,
         };
         setTabGifts(baseTabGifts);
@@ -297,56 +342,6 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
     }
     loadData();
   }, []);
-
-  // 合成礼物入库"包裹"选项卡（按 gift_id 去重，数量+1），并持久化到本地文件。
-  // price 始终使用 B站礼物目录的电池价（目录加载时已转换为电池单位）。
-  const addComposedGift = useCallback(
-    (g?: { gift_id: number; gift_name?: string; gift_img?: string; gift_price?: number }) => {
-      if (!g || !g.gift_id) return;
-      const found = gifts.find((x) => x.id === g.gift_id);
-      const base: Gift = found || {
-        id: g.gift_id,
-        // 目录找不到时，使用游戏配置的 gift_price（已是电池数）
-        price: g.gift_price || 0,
-        name: g.gift_name || "合成礼物",
-        img: g.gift_img || "",
-        effect_id: 0,
-      };
-      const existing = bagGiftsRef.current.find((b) => b.id === base.id);
-      let next: BagGift[];
-      if (existing) {
-        next = bagGiftsRef.current.map((b) =>
-          b.id === base.id ? { ...b, count: b.count + 1 } : b
-        );
-      } else {
-        next = [...bagGiftsRef.current, { ...base, count: 1 }];
-      }
-      bagGiftsRef.current = next;
-      setTabGifts((prev) => ({ ...prev, bag: next }));
-      writeActivityState({ slot_state: slotStateRef.current, bag_gifts: next });
-    },
-    [gifts]
-  );
-
-  // 恢复活动本地状态（槽位抽取状态 + 包裹礼物），下次打开可还原
-  useEffect(() => {
-    if (loading || !isTauriRuntime()) return;
-    (async () => {
-      const st = await readActivityState();
-      slotStateRef.current = st.slot_state;
-      if (st.bag_gifts.length) {
-        // 用 B站礼物目录修正持久化数据中的价格/名称/图标/特效
-        const catalog = giftsRef.current;
-        const migrated = st.bag_gifts.map((bg) => {
-          const found = catalog.find((g) => g.id === bg.id);
-          return found ? { ...bg, ...found } : bg;
-        });
-        bagGiftsRef.current = migrated;
-        setTabGifts((prev) => ({ ...prev, bag: migrated }));
-        writeActivityState({ slot_state: slotStateRef.current, bag_gifts: migrated });
-      }
-    })();
-  }, [loading]);
 
   // 便捷礼物（人气票）
   const quickGift = useMemo(() => {
@@ -537,17 +532,6 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
 
   // 触发送礼（count: 单次数量）
   const triggerGift = useCallback((gift: Gift, count: number = 1) => {
-    // 包裹礼物：送出后扣减库存，库存归零则从包裹移除
-    const bagGift = bagGiftsRef.current.find((b) => b.id === gift.id);
-    if (bagGift) {
-      const newCount = Math.max(0, bagGift.count - count);
-      const next = newCount > 0
-        ? bagGiftsRef.current.map((b) => (b.id === gift.id ? { ...b, count: newCount } : b))
-        : bagGiftsRef.current.filter((b) => b.id !== gift.id);
-      bagGiftsRef.current = next;
-      setTabGifts((prev) => ({ ...prev, bag: next }));
-      writeActivityState({ slot_state: slotStateRef.current, bag_gifts: next });
-    }
     // 连击身份始终是被点击的礼物（盲盒保持"盲盒连击"状态）
     const comboIdentity = gift;
     const isBlindbox = !!blindboxConfig[gift.id];
@@ -686,7 +670,6 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
             ...base.params,
             roomId: streamerInfo.roomId,
             uid: streamerInfo.uid,
-            anchorName: streamerInfo.uname,
           },
         };
       }),
@@ -706,72 +689,17 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
     setActivityCarouselIndex(0);
   }, [activitiesWithStreamer.length]);
 
-  // 点击活动入口：
-  //  - 原生客户端：用原生 WebView 面板打开真实 H5（内置活动注入 mock）；
-  //  - 浏览器/Web：内置 B站活动无法 mock（不再维护本地复刻页），但外部模拟器是直接引用
-  //    第三方网页，Web 端用页面内 iframe 面板即可完整游玩，并在面板底部展示致谢 banner。
-  const handleActivityCardClick = useCallback(async (activity: ActivityConfig) => {
-    if (!activity) return;
-    if (!isTauriRuntime()) {
-      if (activity.kind === "external") setWebExternalActivity(activity);
-      return;
-    }
-    // 把上次保存的槽位抽取状态传给原生层，活动页打开即可还原
-    const opened = await openActivityNative(activity, slotStateRef.current);
-    if (opened) {
-      // 原生面板打开后，前端只需显示顶部遮罩（点击关闭），底部面板由原生子 WebView 承载
-      setNativePanelOpen(true);
-    }
+  // 点击活动入口：所有平台都用页面内 iframe 承载第三方网页，并弹出致谢/免责模态框
+  const handleActivityCardClick = useCallback((activity: ActivityConfig) => {
+    setExternalActivity(activity);
+    setNoticeVisible(true);
   }, []);
 
-  // 关闭原生活动面板（顶部遮罩点击时调用）
-  const handleCloseActivity = useCallback(async () => {
-    setNativePanelOpen(false);
-    setWebExternalActivity(null);
-    await closeActivityNative();
+  // 关闭活动面板（顶部遮罩 / 标题栏关闭按钮）
+  const handleCloseActivity = useCallback(() => {
+    setExternalActivity(null);
+    setNoticeVisible(false);
   }, []);
-
-  // 监听原生面板关闭事件（返回按钮 / 原生层主动关闭）同步前端状态
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    (async () => {
-      if (!isTauriRuntime()) return;
-      const { listen } = await import("@tauri-apps/api/event");
-      unlisten = await listen("activity-panel-closed", () => {
-        setNativePanelOpen(false);
-      });
-    })();
-    return () => {
-      unlisten?.();
-    };
-  }, []);
-
-  // 监听活动面板状态事件：
-  //  - activity-slot-sync：槽位抽取/替换后同步状态，前端持久化到本地文件
-  //  - activity-compose：合成成功后把礼物放入"包裹"选项卡并持久化
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let unlisteners: Array<() => void> = [];
-    (async () => {
-      const { listen } = await import("@tauri-apps/api/event");
-      const un1 = await listen<{ slots: Record<string, number> }>("activity-slot-sync", (e) => {
-        slotStateRef.current = e.payload?.slots || {};
-        writeActivityState({
-          slot_state: slotStateRef.current,
-          bag_gifts: bagGiftsRef.current,
-        });
-      });
-      const un2 = await listen<{
-        gift: { gift_id: number; gift_name?: string; gift_img?: string; gift_price?: number };
-      }>("activity-compose", (e) => {
-        addComposedGift(e.payload?.gift);
-      });
-      unlisteners = [un1, un2];
-    })();
-    return () => {
-      unlisteners.forEach((u) => u());
-    };
-  }, [addComposedGift]);
 
   // 悬浮连击按钮环形进度
   const floatRingR = 25;
@@ -788,7 +716,7 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   return (
     <div className="fixed inset-0 z-[9999] bg-[#2B1F2B] flex flex-col overflow-hidden" style={{ maxWidth: "var(--page-max-width)", margin: "0 auto" }}>
       {/* 直播流背景（最底层） */}
-      {streamerInfo && <LiveStreamBackground roomId={streamerInfo.roomId} panelOpen={nativePanelOpen} muted={muted} />}
+      {streamerInfo && <LiveStreamBackground roomId={streamerInfo.roomId} panelOpen={!!externalActivity} muted={muted} />}
       {!streamerInfo && <div className="absolute inset-0 bg-[#2B1F2B]" />}
 
       {/* 顶部栏（安全区 padding-top 移到此处，让视频可铺满全屏） */}
@@ -1008,66 +936,68 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
         cornerMarkOverride={cornerMarkOverride}
       />
 
-      {/* 活动原生面板顶部遮罩 - 原生面板占据下方 2/3，遮罩覆盖上方 1/3，点击关闭（同礼物面板交互）。
-          透明背景：让上方的直播流背景透出（用户要求看到直播流，而非黑色遮罩） */}
-      {nativePanelOpen && (
-        <div
-          className="absolute inset-x-0 top-0 z-[40] transition-opacity duration-300"
-          style={{ height: "33.333%", backgroundColor: "transparent" }}
-          onClick={handleCloseActivity}
-        />
-      )}
-
-      {/* Web 端外部模拟器面板：手机窄屏下整屏承载（与客户端拉起全屏子 WebView 一致），
-          宽屏保持下方 2/3 面板 + 上方 1/3 透明遮罩可点击关闭。
-          第三方网页放进 iframe 直接游玩。致谢 banner 与客户端形式一致：拼接在内容流最下方，
-          只有滚动到底部才可见（跨域 iframe 无法注入 DOM，只能放在面板滚动容器内、iframe 之后）。
-          标题栏用 sticky 固定在面板顶部，滚动时保持可见（对齐客户端的固定标题栏）。 */}
-      {webExternalActivity && (
+      {/* 外部模拟器面板：所有平台统一用 iframe 承载。
+          客户端（Tauri）全屏展示；浏览器（电脑/手机）统一为下方 2/3 面板 + 上方 1/3 透明遮罩，
+          上方可直接看到直播背景，点击遮罩关闭。 */}
+      {externalActivity && (
         <>
+          {!isNativeClient && (
+            <div
+              className="absolute inset-x-0 top-0 z-[60]"
+              style={{ height: "33.333%", backgroundColor: "transparent" }}
+              onClick={handleCloseActivity}
+            />
+          )}
           <div
-            className="absolute inset-x-0 top-0 z-[60] hidden sm:block"
-            style={{ height: "33.333%", backgroundColor: "transparent" }}
-            onClick={handleCloseActivity}
-          />
-          <div className="absolute inset-x-0 bottom-0 z-[61] h-full overflow-y-auto overscroll-contain border-t border-white/10 bg-black sm:h-[66.667%] sm:rounded-t-xl">
-            <div className="sticky top-0 z-10 flex h-11 items-center justify-center bg-black">
-              <span className="max-w-[70%] truncate text-[15px] text-white/90">{webExternalActivity.title || "活动"}</span>
-              <button
-                type="button"
-                className="absolute right-2 flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:bg-white/10"
-                aria-label="关闭活动"
-                onClick={handleCloseActivity}
-              >
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <path d="M6 6l12 12M18 6L6 18" />
-                </svg>
-              </button>
+            className={`absolute inset-x-0 bottom-0 z-[61] flex flex-col overflow-hidden rounded-t-xl border-t border-white/10 bg-black ${
+              isNativeClient ? "" : "h-[66.667%]"
+            }`}
+            style={isNativeClient ? { top: "var(--safe-top, 0px)" } : undefined}
+          >
+            <div className="relative z-10 flex h-11 shrink-0 items-center justify-center bg-black">
+              <span className="max-w-[58%] truncate text-[15px] text-white/90">{externalActivity.title || "活动"}</span>
+              <div className="absolute right-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-[#4b515a] text-white/90 hover:bg-[#5b626c]"
+                  aria-label="刷新活动"
+                  onClick={() => setActivityReloadKey((k) => k + 1)}
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                    <path d="M3 3v5h5" />
+                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                    <path d="M16 16h5v5" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-[#4b515a] text-white/90 hover:bg-[#5b626c]"
+                  aria-label="关闭活动"
+                  onClick={handleCloseActivity}
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              </div>
             </div>
-            {/* iframe 高度 = 面板可视高度 - 标题栏：首屏刚好铺满面板，banner 位于其下方 */}
-            <div style={{ height: "calc(100% - 44px)" }}>
+            <div className="relative min-h-0 flex-1">
               <iframe
-                src={buildActivityUrl(webExternalActivity)}
-                title={webExternalActivity.title || "外部模拟器"}
+                key={activityReloadKey}
+                src={buildActivityUrl(externalActivity)}
+                title={externalActivity.title || "外部模拟器"}
                 className="h-full w-full border-0 bg-black"
                 allow="autoplay; fullscreen; gamepad; clipboard-write"
               />
             </div>
-            <div className="border-t border-white/10 bg-black/80 px-3 py-2 text-center text-[12px] leading-relaxed text-white">
-              <div>{EXTERNAL_ACTIVITY_NOTICE}</div>
-              <div className="mt-0.5">
-                原网址{" "}
-                <a
-                  href={buildActivityUrl(webExternalActivity)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="break-all text-[#7cc4ff] underline"
-                >
-                  {buildActivityUrl(webExternalActivity)}
-                </a>
-              </div>
-            </div>
           </div>
+          {noticeVisible && (
+            <ActivityNoticeModal
+              url={buildActivityUrl(externalActivity)}
+              onConfirm={() => setNoticeVisible(false)}
+            />
+          )}
         </>
       )}
     </div>

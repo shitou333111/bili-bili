@@ -3,51 +3,42 @@
 /**
  * 活动配置归一化
  *
- * - 活动配置唯一数据源为服务器 /api/simulator-activities（管理员在 admin 页维护，
- *   含 URL 模板 + 算法类型），不再使用打包静态 public/activities.json；
- * - 所有活动均以 iframe 模式打开真实 H5（原生客户端注入 mock-shim 本地返回模拟数据），
- *   不再维护浏览器本地复刻页；
+ * - 活动配置唯一数据源为服务器 /api/simulator-activities（管理员在 admin 页维护）；
+ * - 所有活动都是外部模拟器网页，直接加载第三方页面，不做任何 mock 注入；
  * - 本文件把远程配置归一化为 ActivityConfig。
- *
- * 新增一个活动：
- *  1. 若玩法属于已有算法类型：只需在 admin 页新增配置并选择对应算法类型即可，无需改代码；
- *  2. 若玩法全新：在 mock-shim.js 增加分派 + algorithms.ts 注册算法，
- *     客户端通过前端热更新推送，无需原生包更新。
  */
 
 import { useEffect, useState } from "react";
 import type { ActivityConfig } from "./types";
-import { resolveActivityMode } from "./environment";
-import { extractRoomUidFromUrl } from "./types";
 import { serverFetch } from "@/lib/server-api";
 
 /**
  * 把远程活动配置归一化为 ActivityConfig。
- * 远程 admin 配置格式：{ id, title, entryImage, urlTemplate, roomId, uid, enabled, kind, algorithmType, algorithmParams }
+ * 远程 admin 配置格式：{ id, title, entryImage, urlTemplate, enabled }
  */
 function toActivityConfig(raw: unknown): ActivityConfig | null {
-  const a = raw as Record<string, any>;
-  if (!a || typeof a !== "object") return null;
-  const url = typeof a.urlTemplate === "string" ? a.urlTemplate : a.params?.url;
-  if (typeof url !== "string" || !url) return null;
-  // roomId/uid 未配置（0）时，回退到 URL 模板中自带的字面参数作为默认值
-  const fromUrl = extractRoomUidFromUrl(url);
-  const kind: ActivityConfig["kind"] = a.kind === "external" ? "external" : "builtin";
+  if (!raw || typeof raw !== "object") return null;
+  const a = raw as {
+    id?: unknown;
+    title?: unknown;
+    entryImage?: unknown;
+    urlTemplate?: unknown;
+    roomId?: unknown;
+    uid?: unknown;
+    enabled?: unknown;
+  };
+  const url = typeof a.urlTemplate === "string" ? a.urlTemplate : "";
+  if (!url) return null;
   return {
     id: String(a.id || url),
     title: String(a.title || "活动"),
     entryImage: String(a.entryImage || ""),
-    pageType: (a.pageType as ActivityConfig["pageType"]) || "iframe",
-    mode: resolveActivityMode(),
-    kind,
     params: {
-      roomId: Number(a.roomId ?? a.params?.roomId ?? 0) || fromUrl.roomId || 0,
-      uid: Number(a.uid ?? a.params?.uid ?? 0) || fromUrl.uid || 0,
+      roomId: Number(a.roomId) || 0,
+      uid: Number(a.uid) || 0,
       url,
     },
     enabled: a.enabled !== false,
-    algorithmType: a.algorithmType || "stone-gongfang",
-    algorithmParams: a.algorithmParams ?? {},
   };
 }
 
@@ -75,7 +66,7 @@ export function useActivities() {
         const remote = await fetchRemoteActivities();
         if (!cancelled) setActivities(remote);
       } catch {
-        // 服务器不可达 / 返回异常 → 无活动入口（不再回退本地配置）
+        // 服务器不可达 / 返回异常 → 无活动入口
         if (!cancelled) setActivities([]);
       } finally {
         if (!cancelled) setLoading(false);

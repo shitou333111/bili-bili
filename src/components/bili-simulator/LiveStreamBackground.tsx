@@ -10,10 +10,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { getLiveStreamUrl } from "./liveStream";
+import { isTauriRuntime } from "./activities/native";
 
 interface Props {
   roomId: number;
-  /** 原生活动面板是否打开（面板占下方 2/3，仅上方 1/3 可见）。
+  /** 活动面板是否打开（浏览器半截面板仅上方 1/3 可见；客户端全屏时背景被完全遮挡）。
    *  为 true 时横屏视频贴顶显示，避免顶部留出黑色空隙。 */
   panelOpen?: boolean;
   /** 是否静音直播流 */
@@ -28,6 +29,15 @@ export default function LiveStreamBackground({ roomId, panelOpen = false, muted 
   const [portrait, setPortrait] = useState(false);
   // 上次计算的方向值，避免轮询/多事件重复 setState
   const portraitRef = useRef(false);
+  // iOS 浏览器 / PWA：顶部状态栏（Liquid Glass）会采样页面顶部像素着色。
+  // 直播视频必须铺满页面最顶端，否则状态栏会一直显示底层的灰紫色背景。
+  // （客户端 WKWebView 是 edge-to-edge，本身没有该问题）
+  const isIOSWeb =
+    typeof navigator !== "undefined" &&
+    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    !isTauriRuntime();
+  // iOS Web 下横屏流也强制 object-cover 铺满，保证页面顶部像素来自视频
+  const fillTop = isIOSWeb;
 
   // 读取视频真实分辨率并更新竖屏判定。
   // iOS/WKWebView 播 HLS 时 loadedmetadata 触发的瞬间 videoWidth/Height 常为 0，
@@ -143,8 +153,8 @@ export default function LiveStreamBackground({ roomId, panelOpen = false, muted 
           活动面板打开时（仅上方 1/3 可见）改为贴顶，避免顶部黑色空隙 */}
       <video
         ref={videoRef}
-        className={portrait ? "absolute inset-0 w-full h-full object-cover" : "absolute left-0 w-full object-contain"}
-        style={!portrait && !panelOpen ? { top: "200px" } : undefined}
+        className={portrait || fillTop ? "absolute inset-0 w-full h-full object-cover" : "absolute left-0 w-full object-contain"}
+        style={!portrait && !fillTop && !panelOpen ? { top: "200px" } : undefined}
         onLoadedMetadata={updatePortrait}
         onLoadedData={updatePortrait}
         onCanPlay={updatePortrait}

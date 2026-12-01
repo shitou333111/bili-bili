@@ -6,7 +6,7 @@
  * 用户输入主播 UID → 查询主播昵称 → 风险确认 → 打开真实 B站 活动页面。
  *
  * 与模拟器完全独立：
- * - 不注入 mock-shim，不拦截任何请求
+ * - 不注入 mock，不拦截任何请求
  * - 使用当前登录账号的 Cookie（WebView 共享 Cookie）
  * - 真实消费、真实交易
  * - 标题栏带返回按钮（点击通过 Tauri IPC 调用 close_real_activity_panel 关闭）

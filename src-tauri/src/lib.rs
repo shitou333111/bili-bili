@@ -6,22 +6,8 @@ use tauri::WebviewBuilder;
 #[cfg(not(desktop))]
 use tauri::WebviewWindowBuilder;
 
-/// 活动面板子 WebView label（桌面端 + 移动端统一使用）
-const ACTIVITY_PANEL_LABEL: &str = "activity-panel";
 /// 真实活动面板子 WebView label（桌面端 + 移动端统一使用）
 const REAL_ACTIVITY_PANEL_LABEL: &str = "real-activity-panel";
-
-/// 判断是否 B站 登录相关地址（用于在导航层拦截，跳过登录跳转）
-fn is_login_url(url: &str) -> bool {
-    let u = url.to_lowercase();
-    if u.contains("passport.bilibili.com") || u.contains("passlogin") {
-        return true;
-    }
-    if (u.contains("bilibili.com") || u.contains("biligame")) && u.contains("/login") {
-        return true;
-    }
-    false
-}
 
 /// 全局复用单个 reqwest Client（连接池/TLS 会话跨请求复用，避免每请求重建握手）。
 /// 各命令的超时通过 tokio::time::timeout 单独控制，不影响连接池复用。
@@ -78,20 +64,6 @@ async fn fetch_json(url: String) -> Result<Value, String> {
     serde_json::from_str(&body).map_err(|e| format!("JSON解析失败: {} body: {}", e, &body[..body.len().min(200)]))
 }
 
-/// 在系统默认浏览器中打开链接。
-/// 外部模拟器 banner 里的「原网址」通过它打开：注入的 WebView 内直接点 <a> 会在
-/// 当前 WebView 里导航（离开模拟器页面、丢掉 banner），因此统一交给系统浏览器。
-#[tauri::command]
-fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("仅支持 http/https 链接".to_string());
-    }
-    use tauri_plugin_opener::OpenerExt;
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| format!("打开外部浏览器失败: {e}"))
-}
-
 #[tauri::command]
 fn debug_acl(webview: tauri::Webview) -> String {
     let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
@@ -104,200 +76,6 @@ fn debug_acl(webview: tauri::Webview) -> String {
         "hint": "检查 webview_url 是否匹配 capabilities/default.json 中 remote.urls 的 URLPattern"
     })
     .to_string()
-}
-
-/// 活动窗口黑色标题栏注入脚本：固定在页面顶部（不随滚动），显示活动标题，顶部两角圆角。
-/// 标题栏圆角下方用一块黑色不透明遮罩层（同样固定定位、无圆角）封住缝隙，
-/// 确保活动页面内容不会透过圆角缝隙漏到标题栏上方。
-/// 页面框架可能在渲染后清空 body（SPA 重新挂载），因此用定时器周期性检查，
-/// 若标题栏或遮罩被页面清掉则重新挂载，保证始终存在。
-/// 生成时把活动标题内联进脚本，因此返回 String（标题需转义）。
-///
-/// `top_offset`：标题栏距离窗口顶部的逻辑像素偏移。
-///  - 桌面端 = 0（标题栏贴顶，子 WebView 面板本身已占下方 2/3）
-///  - 移动端 = -1（iOS/Android 窗口天然全屏，无法用原生尺寸裁剪；由脚本按视口高度动态计算：
-///    偏移 = 视口高度 / 3，即活动面板从底部起占屏 2/3，上方 1/3 为可点击收起区 + 标题栏）
-fn activity_title_bar_script(title: &str, top_offset: f64) -> String {
-    let escaped = title
-        .replace('\\', "\\\\")
-        .replace('\'', "\\'")
-        .replace('\n', "\\n")
-        .replace('\r', "");
-    format!(
-        r##"(function () {{
-  if (window.__BILI_ACTIVITY_TITLEBAR__) return;
-  window.__BILI_ACTIVITY_TITLEBAR__ = true;
-  var TITLE = '{escaped}';
-  var TOP_OFFSET = {top_offset};
-  var BAR_H = 44;
-  var TOTAL_H = 0;
-  // top_offset < 0 表示移动端：按视口高度的 1/3 计算偏移（面板从底部起占屏 2/3）。
-  function resolveTop() {{
-    if (TOP_OFFSET >= 0) return TOP_OFFSET;
-    var vh = window.innerHeight || document.documentElement.clientHeight || 600;
-    return Math.max(40, Math.round(vh / 3));
-  }}
-  function dismiss() {{
-    if (window.__BILI_ACTIVITY_DISMISSING__) return;
-    window.__BILI_ACTIVITY_DISMISSING__ = true;
-    try {{
-      // 整页向下收起（含固定标题栏/遮罩，body transform 会把 fixed 子元素一起带下去）
-      document.body.style.transition = "transform 0.32s ease-in";
-      document.body.style.transform = "translateY(100%)";
-    }} catch (e) {{}}
-    setTimeout(function () {{
-      // 直接通过 Tauri IPC 调用关闭命令，而非导航到自定义 URL scheme。
-      // iOS WKWebView 只为 http/https 触发 on_navigation 回调，自定义 scheme
-      // （close-activity://）会被静默忽略 → Rust 永远收不到关闭事件 → 窗口无法销毁。
-      // Tauri 的 IPC bridge 在初始化脚本注入前已就绪，所有平台可靠可用。
-      window.__TAURI_INTERNALS__.invoke("close_activity_panel");
-    }}, 320);
-  }}
-  function mount() {{
-    try {{
-      if (!document.body) return false;
-      var TOP = resolveTop();
-      TOTAL_H = BAR_H + TOP;
-      var existing = document.getElementById("__bili_activity_titlebar__");
-      if (existing) existing.remove();
-      var oldMask = document.getElementById("__bili_activity_titlebar_mask__");
-      if (oldMask) oldMask.remove();
-      var oldScrim = document.getElementById("__bili_activity_scrim__");
-      if (oldScrim) oldScrim.remove();
-      // 1. 可点击收起区（仅移动端 TOP_OFFSET>0）：覆盖标题栏上方偏移区，
-      //    暗紫色遮罩，点击整页向下收起（同礼物栏交互）。
-      //    背景改为完全不透明：否则页面内容滚动时会从半透明处"透到标题栏上方"，
-      //    造成"内容可以滑动超出标题栏"的错觉。不再用纯黑铺满偏移区（避免黑屏观感）。
-      //    曾在此区居中显示"↑ 收起"胶囊作视觉提示，已按需求删除，仅保留可点击暗紫遮罩。
-      if (TOP > 0) {{
-        var scrim = document.createElement("div");
-        scrim.id = "__bili_activity_scrim__";
-        scrim.style.cssText =
-          "position:fixed;top:0;left:0;right:0;height:" + TOP + "px;z-index:2147483644;" +
-          "background:linear-gradient(to bottom, #2b1f2b 0%, #241a2e 60%, #1c1426 100%);" +
-          "display:flex;align-items:center;justify-content:center;cursor:pointer;";
-        scrim.onclick = dismiss;
-        document.body.appendChild(scrim);
-      }}
-      // 2. 标题栏圆角缝隙遮罩：黑色，仅盖住标题栏一行（不再向上延伸铺黑）。
-      var mask = document.createElement("div");
-      mask.id = "__bili_activity_titlebar_mask__";
-      mask.style.cssText =
-        "position:fixed;top:" + TOP + "px;left:0;right:0;height:" + BAR_H + "px;z-index:2147483645;" +
-        "background:#000;pointer-events:none;";
-      // 3. 标题栏本体（黑色、顶部两角圆角、居中显示标题、固定不随页面滚动）
-      var bar = document.createElement("div");
-      bar.id = "__bili_activity_titlebar__";
-      bar.textContent = TITLE;
-      bar.style.cssText =
-        "position:fixed;top:" + TOP + "px;left:0;right:0;height:" + BAR_H + "px;z-index:2147483646;" +
-        "background:#000;color:#fff;font-size:16px;font-weight:500;line-height:" + BAR_H + "px;" +
-        "text-align:center;font-family:'PingFang SC','Microsoft YaHei',sans-serif;" +
-        "border-radius:12px 12px 0 0;user-select:none;-webkit-user-select:none;";
-      document.documentElement.style.backgroundColor = "#000";
-      document.body.style.backgroundColor = "#000";
-      document.body.appendChild(mask);
-      document.body.appendChild(bar);
-      document.body.style.paddingTop = TOTAL_H + "px";
-      return true;
-    }} catch (e) {{ return false; }}
-  }}
-  function keep() {{
-    try {{
-      if (!document.body) {{ setTimeout(keep, 100); return; }}
-      var bar = document.getElementById("__bili_activity_titlebar__");
-      var mask = document.getElementById("__bili_activity_titlebar_mask__");
-      var scrim = document.getElementById("__bili_activity_scrim__");
-      var need = resolveTop() > 0 ? (!bar || !mask || !scrim) : (!bar || !mask);
-      if (need) mount();
-      // SPA 可能重置 body 样式，持续保证 paddingTop
-      if (document.body.style.paddingTop !== TOTAL_H + "px") {{
-        document.body.style.paddingTop = TOTAL_H + "px";
-      }}
-    }} catch (e) {{}}
-  }}
-  // Android 系统返回键拦截：向历史压入哨兵记录，使 WryActivity 的返回键回调
-  // 判定 canGoBack()=true → goBack() → 触发本页 popstate → 关闭面板。
-  // Rust/tao 在 Android 上收不到返回键事件（tao 输入事件处理整段被注释），只能靠 WebView 历史栈。
-  (function installAndroidBackGuard() {{
-    try {{
-      if (!/Android/i.test(navigator.userAgent || "")) return;
-      if (window.__bili_activity_back_guard) return;
-      window.__bili_activity_back_guard = true;
-      history.pushState({{ __biliBack: true }}, "");
-      window.addEventListener("popstate", function () {{
-        dismiss();
-      }});
-    }} catch (e) {{}}
-  }})();
-  keep();
-  setInterval(keep, 400);
-}})();"##
-    )
-}
-
-/// 外部模拟器页面底部的致谢 / 免责 banner。
-///
-/// 外部网页属于第三方，无法修改其内容，只能在原生 WebView 里注入一段说明。
-/// banner 以普通文档流追加在页面内容之后（不是固定悬浮条），只有滚动到页面底部才可见；
-/// 页面重新挂载（SPA）后会被自动补回。banner 末尾展示外部模拟器原网址并可点击。
-fn external_activity_banner_script(url: &str) -> String {
-    // JSON 字符串字面量即为合法的 JS 字符串字面量，避免手工转义引号/反斜杠
-    let url_js = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_string());
-    const TEMPLATE: &str = r##"(function () {
-  if (window.__BILI_EXTERNAL_BANNER__) return;
-  window.__BILI_EXTERNAL_BANNER__ = true;
-  var URL = __BILI_EXTERNAL_URL__;
-  var TEXT = "这个模拟器是直接引用的他人的👍。感谢/赞善，请根据本页面的原作者信息。如果原作者觉得不妥，可以联系我删除。";
-  var ID = "__bili_external_banner__";
-  function mount() {
-    try {
-      if (!document.body) return false;
-      if (document.getElementById(ID)) return true;
-      var el = document.createElement("div");
-      el.id = ID;
-      el.style.cssText =
-        "position:relative;z-index:2147483646;box-sizing:border-box;" +
-        "width:100%;margin-top:8px;padding:8px 12px;" +
-        "background:rgba(0,0,0,0.78);color:#fff;" +
-        "font-size:12px;line-height:1.5;text-align:center;" +
-        "font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;";
-      var line1 = document.createElement("div");
-      line1.textContent = TEXT;
-      var line2 = document.createElement("div");
-      line2.style.marginTop = "2px";
-      line2.appendChild(document.createTextNode("原网址 "));
-      var a = document.createElement("a");
-      a.href = URL;
-      a.textContent = URL;
-      a.style.cssText = "color:#7cc4ff;text-decoration:underline;word-break:break-all;cursor:pointer;";
-      // 点击在原网址 → 交给系统浏览器打开，避免在当前 WebView 内导航导致模拟器页面被替换
-      a.addEventListener("click", function (ev) {
-        try {
-          if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return;
-          ev.preventDefault();
-          window.__TAURI_INTERNALS__.invoke("open_external_url", { url: URL }).catch(function () {
-            try { window.open(URL, "_blank"); } catch (e) {}
-          });
-        } catch (e) {}
-      });
-      line2.appendChild(a);
-      el.appendChild(line1);
-      el.appendChild(line2);
-      document.body.appendChild(el);
-      return true;
-    } catch (e) { return false; }
-  }
-  function keep() {
-    try {
-      if (!document.body) { setTimeout(keep, 100); return; }
-      if (!document.getElementById(ID)) mount();
-    } catch (e) {}
-  }
-  keep();
-  setInterval(keep, 400);
-})();"##;
-    TEMPLATE.replace("__BILI_EXTERNAL_URL__", &url_js)
 }
 
 /// 读取页面最大宽度（单一源头：src/lib/page-config.json，TypeScript 也读同一文件）。
@@ -318,33 +96,6 @@ fn desktop_titlebar_h() -> f64 {
     let v: serde_json::Value = serde_json::from_str(raw)
         .unwrap_or(serde_json::json!({"desktop_titlebar_h": 36}));
     v["desktop_titlebar_h"].as_f64().unwrap_or(36.0)
-}
-
-/// 根据给定的逻辑窗口宽高计算活动面板矩形。
-/// 宽度与"模拟器页面"（固定 inset-0 + max-width:page_max_width 水平居中）保持一致：
-/// 宽 = min(窗口宽, 页面最大宽度) 并水平居中；高 = 窗口高 * 2/3，贴底（顶部留 1/3）。
-/// 这样无论软件窗口放大缩小，活动页都只落在模拟器页面范围内，与模拟器对齐。
-#[cfg(desktop)]
-fn activity_panel_rect_of(
-    w: f64,
-    h: f64,
-) -> (tauri::LogicalPosition<f64>, tauri::LogicalSize<f64>) {
-    let panel_w = if w < page_max_width() { w } else { page_max_width() };
-    let panel_h = h * 2.0 / 3.0;
-    let pos = tauri::LogicalPosition::new((w - panel_w) / 2.0, h - panel_h);
-    let size = tauri::LogicalSize::new(panel_w, panel_h);
-    (pos, size)
-}
-
-#[cfg(desktop)]
-fn activity_panel_rect(
-    window: &tauri::Window,
-) -> Result<(tauri::LogicalPosition<f64>, tauri::LogicalSize<f64>), String> {
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let phys = window.inner_size().map_err(|e| e.to_string())?;
-    let w = phys.width as f64 / scale;
-    let h = phys.height as f64 / scale;
-    Ok(activity_panel_rect_of(w, h))
 }
 
 /// Android：通过 JNI 调用面板 Activity 的 finish()，真正结束它并从返回栈移除。
@@ -418,260 +169,9 @@ fn hide_mobile_panel(app: &tauri::AppHandle, label: &str) {
     }
 }
 
-/// 打开 B站 活动页，做成「主窗口内下方 2/3 面板」（像礼物面板弹出一部分页面）。
-///
-/// 实现：不是 HTML iframe（跨域沙箱限制绕不过），而是用原生 WebView 承载真实 H5，
-/// 并在文档开始前注入 mock-shim.js —— 脚本运行在 B站 页面自身 origin 上下文里，
-/// 覆盖 fetch/XHR 返回本地 mock，达到「真实 B站 UI + 本地数据 + 不登录 + 不扣费 + 无服务器」。
-///
-///  - 桌面端：向主窗口 add_child 一个子 WebView，宽度与模拟器页面一致（水平居中），占下方 2/3；
-///  - 移动端：Tauri 子 WebView 不支持，回退为独立全屏窗口。
-///
-/// 移动端窗口生命周期（Android 采用 Tauri 官方多窗口机制，见
-/// https://v2.tauri.app/learn/mobile-multiwindow/）：
-///  - Android：每个面板用 `activity_name()` 指定独立 Activity，打开 = startActivity 压栈；
-///    关闭 = JNI finish() → onActivityDestroy → WindowEvent::Destroyed → label 释放。
-///    系统返回键由 WryActivity 原生处理（canGoBack? goBack : finish）。
-///  - iOS：tao 只在应用退出时发 WindowEvent::Destroyed，单窗口关闭不发 → label 永远无法释放，
-///    重复"创建→销毁→创建"必然失败。修复：窗口"创建一次 + 复用"，关闭仅隐藏（set_visible(false)），
-///    每次打开都重新导航（避免复用旧页出现按钮无响应）。
-#[tauri::command]
-async fn open_activity_panel(app: tauri::AppHandle, config: Value) -> Result<(), String> {
-    let url = config
-        .get("url")
-        .and_then(|v| v.as_str())
-        .ok_or("缺少 url")?;
-    let mock_cfg = config
-        .get("mockConfig")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
-    let title = config
-        .get("title")
-        .and_then(|v| v.as_str())
-        .unwrap_or("活动");
-    // 外部模拟器：直接引用第三方网页，不注入 mock，仅在底部加致谢/免责 banner
-    let external = config
-        .get("external")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let parsed_url: tauri::Url = url
-        .parse()
-        .map_err(|e| format!("活动 URL 解析失败: {}", e))?;
-    let mock_cfg_js = mock_cfg.to_string();
-    // mock-shim.js（各活动算法的实现载体）读取优先级：
-    //  1. 开发模式：直接从 public/native-inject/mock-shim.js 文件读取（修改即时生效，无需重新编译）
-    //  2. asset_resolver：从前端资源目录或热更新缓存读取（生产模式/OTA 更新）
-    //  3. include_str：编译时嵌入的默认版本（最终回退）
-    let mock_shim: String = {
-        #[cfg(debug_assertions)]
-        {
-            // Tauri 运行时工作目录为 src-tauri/，项目根目录需向上一级
-            let dev_paths = [
-                "../public/native-inject/mock-shim.js",
-                "public/native-inject/mock-shim.js",
-            ];
-            let mut content_opt: Option<String> = None;
-            for dev_path in &dev_paths {
-                match std::fs::read_to_string(dev_path) {
-                    Ok(content) => {
-                        eprintln!("[BILI-MOCK] 开发模式：从文件系统读取 mock-shim.js path={} ({} bytes)", dev_path, content.len());
-                        content_opt = Some(content);
-                        break;
-                    }
-                    Err(_) => {
-                        eprintln!("[BILI-MOCK] 开发模式：文件 {} 不存在", dev_path);
-                    }
-                }
-            }
-            content_opt.unwrap_or_else(|| {
-                eprintln!("[BILI-MOCK] 开发模式：所有路径均失败，使用 asset_resolver");
-                app
-                    .asset_resolver()
-                    .get("native-inject/mock-shim.js".to_string())
-                    .map(|asset| String::from_utf8_lossy(&asset.bytes).into_owned())
-                    .unwrap_or_else(|| include_str!("../../public/native-inject/mock-shim.js").to_string())
-            })
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            app
-                .asset_resolver()
-                .get("native-inject/mock-shim.js".to_string())
-                .map(|asset| String::from_utf8_lossy(&asset.bytes).into_owned())
-                .unwrap_or_else(|| include_str!("../../public/native-inject/mock-shim.js").to_string())
-        }
-    };
-    // 按序注入：①mock 配置 → ②mock-shim → ③返回按钮 → ④标题栏
-    let inject_config = format!("window.__BILI_ACTIVITY_MOCK_CONFIG__ = {};", mock_cfg_js);
-    // 标题栏顶部偏移：桌面端子 WebView 面板占下方 2/3，标题栏贴顶（0）；
-    // 移动端窗口天然全屏，由脚本按视口 1/3 动态偏移（-1 触发），使面板从底部起占屏 2/3。
-    let title_bar_script = {
-        #[cfg(desktop)]
-        {
-            activity_title_bar_script(title, 0.0)
-        }
-        #[cfg(not(desktop))]
-        {
-            activity_title_bar_script(title, -1.0)
-        }
-    };
-
-    #[cfg(desktop)]
-    {
-        let Some(main_window) = app.get_window("main") else {
-            return Err("找不到主窗口".into());
-        };
-        // 已存在则聚焦，避免重复创建
-        if let Some(wv) = main_window
-            .webviews()
-            .iter()
-            .find(|w| w.label() == ACTIVITY_PANEL_LABEL)
-        {
-            let _ = wv.set_focus();
-            return Ok(());
-        }
-
-        // 子 WebView 尺寸：宽与"模拟器页面"一致（min(窗口宽, 页面最大宽度) 并水平居中），
-        // 高占主窗口下方 2/3。无论软件窗口如何缩放，活动页都只落在模拟器页面范围内。
-        let (position, size) = activity_panel_rect(&main_window)?;
-
-        let mut builder = WebviewBuilder::new(ACTIVITY_PANEL_LABEL, WebviewUrl::External(parsed_url))
-            .initialization_script(&title_bar_script)
-            // 仅阻止 B站 登录页跳转（跳过登录）。关闭由标题栏脚本通过 IPC 调用
-            // close_activity_panel 完成（close-activity:// 旧导航方案已废弃）。
-            .on_navigation(|nav_url| !is_login_url(nav_url.as_str()));
-        if external {
-            let banner = external_activity_banner_script(url);
-            builder = builder.initialization_script(&banner);
-        } else {
-            builder = builder
-                .initialization_script(inject_config)
-                .initialization_script(mock_shim);
-        }
-
-        let webview = main_window
-            .add_child(builder, position, size)
-            .map_err(|e| format!("创建活动面板失败: {}", e))?;
-        let _ = webview.set_focus();
-        Ok(())
-    }
-
-    #[cfg(target_os = "android")]
-    {
-        // Android 官方多窗口机制：面板是独立 Activity（activity_name 指定类名，由 CI 注入到
-        // gen/android）。打开 = startActivity 压到模拟器返回栈上方；关闭 = finish()（见
-        // android_finish_activity）；系统返回键由 WryActivity 原生处理。
-        // 窗口被 finish 后会触发 Destroyed 并释放 label，因此正常路径下这里不会"已存在"；
-        // 仅当面板仍在前台（未 finish）时命中，此时重新导航刷新页面即可。
-        if app.get_webview_window(ACTIVITY_PANEL_LABEL).is_some() {
-            eprintln!("[BILI-ANDROID] open_activity_panel: 面板已存在，navigate 刷新");
-            if let Some(panel) = app.get_webview_window(ACTIVITY_PANEL_LABEL) {
-                let _ = panel.navigate(parsed_url);
-            }
-            return Ok(());
-        }
-
-        eprintln!("[BILI-ANDROID] open_activity_panel: 首次创建面板（独立 Activity）");
-        let mut builder = WebviewWindowBuilder::new(
-            &app,
-            ACTIVITY_PANEL_LABEL,
-            WebviewUrl::External(parsed_url),
-        )
-        .activity_name("ActivityPanelActivity")
-        .initialization_script(&title_bar_script)
-        // 仅阻止 B站 登录页跳转（跳过登录）。关闭由标题栏脚本通过 IPC 调用 close_activity_panel
-        .on_navigation(|nav_url| !is_login_url(nav_url.as_str()));
-        if external {
-            let banner = external_activity_banner_script(url);
-            builder = builder.initialization_script(&banner);
-        } else {
-            builder = builder
-                .initialization_script(inject_config)
-                .initialization_script(mock_shim);
-        }
-
-        // 新窗口创建时即 startActivity，自动成为前台全屏内容
-        let panel = builder
-            .build()
-            .map_err(|e| format!("创建活动面板失败: {}", e))?;
-        let _ = panel.set_focus();
-        Ok(())
-    }
-
-    #[cfg(target_os = "ios")]
-    {
-        // iOS：tao 关闭窗口不触发 Destroyed，label 无法释放 → 不能重复创建销毁。
-        // 采用"创建一次 + 复用"：窗口常驻，关闭仅隐藏（见 hide_mobile_panel）。
-        if let Some(panel) = app.get_webview_window(ACTIVITY_PANEL_LABEL) {
-            // 每次打开都重新导航：WKWebView 窗口被隐藏后可能被系统挂起/冻结，
-            // 复用旧页面会出现按钮无响应等异常（如黑抽页"已确认风险"按钮）。
-            // 重新加载保证页面功能始终正常。
-            let _ = panel.navigate(parsed_url);
-            let _ = panel.show();
-            let _ = panel.set_focus();
-            return Ok(());
-        }
-
-        let mut builder = WebviewWindowBuilder::new(
-            &app,
-            ACTIVITY_PANEL_LABEL,
-            WebviewUrl::External(parsed_url),
-        )
-        .initialization_script(&title_bar_script)
-        // 仅阻止 B站 登录页跳转（跳过登录）。关闭由标题栏脚本通过 IPC 调用
-        // close_activity_panel 完成（close-activity:// 旧导航方案已废弃）。
-        .on_navigation(|nav_url| !is_login_url(nav_url.as_str()));
-        if external {
-            let banner = external_activity_banner_script(url);
-            builder = builder.initialization_script(&banner);
-        } else {
-            builder = builder
-                .initialization_script(inject_config)
-                .initialization_script(mock_shim);
-        }
-
-        let panel = builder
-            .build()
-            .map_err(|e| format!("创建活动面板失败: {}", e))?;
-        let _ = panel.show();
-        let _ = panel.set_focus();
-        Ok(())
-    }
-}
-
-/// 关闭活动面板（供前端顶部遮罩点击时调用，或标题栏脚本通过 Tauri IPC 调用）
-#[tauri::command]
-async fn close_activity_panel(app: tauri::AppHandle) -> Result<(), String> {
-    // 先 emit 再 close：确保前端收到事件复位 nativePanelOpen
-    let _ = app.emit_to("main", "activity-panel-closed", ());
-    // 桌面端：子 WebView 面板（Window::webviews 枚举）
-    #[cfg(desktop)]
-    if let Some(main_window) = app.get_window("main") {
-        if let Some(wv) = main_window
-            .webviews()
-            .iter()
-            .find(|w| w.label() == ACTIVITY_PANEL_LABEL)
-        {
-            let _ = wv.close();
-        }
-    }
-    // 移动端：
-    //  - Android：JNI finish() 面板 Activity → 触发 Destroyed → label 释放、返回栈回退到模拟器
-    //  - iOS：仅隐藏（复用策略，不销毁窗口，避免 label 永久泄漏导致无法再次打开）
-    #[cfg(target_os = "android")]
-    {
-        eprintln!("[BILI-ANDROID] close_activity_panel: finish Activity");
-        android_finish_activity(&app, ACTIVITY_PANEL_LABEL);
-    }
-    #[cfg(target_os = "ios")]
-    hide_mobile_panel(&app, ACTIVITY_PANEL_LABEL);
-    Ok(())
-}
-
 /// 真实活动页标题栏注入脚本：带左侧返回按钮，点击返回通过 Tauri IPC 调用
 /// close_real_activity_panel 命令关闭面板。
-/// 与模拟器的 activity_title_bar_script 完全独立，不复用任何代码。
+/// 与模拟器活动（页面内 iframe，无原生窗口）完全独立，不复用任何代码。
 ///
 /// `top_offset`：标题栏额外顶部偏移（桌面/移动端均为 0）。
 ///  - 桌面端 = 0：子 WebView 已由 Rust 下移到自定义窗口标题栏下方，标题栏贴面板顶（安全区=0）。
@@ -819,7 +319,7 @@ fn real_activity_title_bar_script(title: &str, top_offset: f64) -> String {
   mount();
   // Android 系统返回键拦截：压入哨兵记录 → WryActivity 返回回调判定 canGoBack()=true
   // → goBack() → 触发本页 popstate → closePanel()。Rust/tao 在 Android 收不到返回键，
-  // 只能靠 WebView 历史栈拦截（与 activity_panel 脚本一致）。
+  // 只能靠 WebView 历史栈拦截。
   (function installAndroidBackGuard() {{
     try {{
       if (!/Android/i.test(navigator.userAgent || "")) return;
@@ -897,7 +397,7 @@ fn apply_bili_cookies(webview: &tauri::Webview, cookies: &[String]) {
 }
 
 /// 打开真实 B站 活动页（无 mock，真实交易）。
-/// 与模拟器的 open_activity_panel 完全独立：不注入 mock-shim，不拦截登录，
+/// 与模拟器的外部模拟器活动完全独立：不拦截登录，
 /// 标题栏带返回按钮（点击通过 IPC 调用 close_real_activity_panel 关闭面板）。
 /// config.cookies: ["k=v", "k2=v2"]，将软件当前登录账号的 B站 Cookie 注入到 WebView，
 /// 使 live.bilibili.com / .bilibili.com 请求自动携带登录态。
@@ -2265,7 +1765,7 @@ pub fn run() {
                         let y = avail_y + ((avail_h - h) / 2.0).round();
                         let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
                     }
-                    // 活动面板（桌面子 WebView）跟随主窗口缩放：窗口 resize 时动态重算
+                    // 真实活动面板（桌面子 WebView）跟随主窗口缩放：窗口 resize 时动态重算
                     // 面板位置/尺寸，让活动页宽度始终与"模拟器页面"（min(窗口宽, 页面最大宽度) 居中）
                     // 保持一致，避免窗口放大缩小后活动页与模拟器页面错位。
                     let win = window.as_ref().window();
@@ -2276,13 +1776,9 @@ pub fn run() {
                             };
                             let w = size.width as f64 / scale;
                             let h = size.height as f64 / scale;
-                            let (pos, size) = activity_panel_rect_of(w, h);
                             let tb = desktop_titlebar_h();
                             for wv in win.webviews() {
-                                if wv.label() == ACTIVITY_PANEL_LABEL {
-                                    let _ = wv.set_position(pos);
-                                    let _ = wv.set_size(size);
-                                } else if wv.label() == REAL_ACTIVITY_PANEL_LABEL {
+                                if wv.label() == REAL_ACTIVITY_PANEL_LABEL {
                                     // 黑抽页：宽度与模拟器页面一致（min(窗口宽, 页面最大宽度) 水平居中），
                                     // 高度铺满自定义窗口标题栏下方，避免页面内容漏出模拟器列宽
                                     let panel_w = if w < page_max_width { w } else { page_max_width };
@@ -2300,9 +1796,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             debug_acl,
             fetch_json,
-            open_external_url,
-            open_activity_panel,
-            close_activity_panel,
             open_real_activity_panel,
             close_real_activity_panel,
             pick_video_file,

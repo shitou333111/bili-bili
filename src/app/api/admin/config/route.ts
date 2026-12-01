@@ -140,21 +140,14 @@ export async function POST(request: Request) {
           .filter((s: { name: string; video: string; json: string }) => s.video && s.json)
           .map((s: { name: string }) => s.name ? s : { ...s, name: "官方动画" })
       : [],
-    // 模拟器活动入口配置（含算法类型），按原样持久化
+    // 模拟器活动入口（仅外部网页）：id / 标题 / 入口图 / 网址
     simulator_activities: Array.isArray(body.simulator_activities)
       ? body.simulator_activities.map((a: any) => ({
           id: String(a.id || ""),
           title: String(a.title || ""),
           entryImage: String(a.entryImage || ""),
           urlTemplate: String(a.urlTemplate || ""),
-          roomId: Number(a.roomId) || 0,
-          uid: Number(a.uid) || 0,
           enabled: a.enabled !== false,
-          kind: a.kind === "external" ? "external" : "builtin",
-          algorithmType: String(a.algorithmType || "stone-gongfang"),
-          algorithmParams: a.algorithmParams && typeof a.algorithmParams === "object"
-            ? a.algorithmParams
-            : {},
         }))
       : [],
   };

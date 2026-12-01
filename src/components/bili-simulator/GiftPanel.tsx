@@ -2,13 +2,11 @@
 
 import { useState, useEffect, useRef } from "react";
 import type { Gift } from "./types";
-import type { BagGift } from "./activityState";
 
 const TABS = [
   { key: "gift", label: "礼物" },
   { key: "fans", label: "粉丝团" },
   { key: "voyage", label: "航海" },
-  { key: "bag", label: "包裹" },
   { key: "all", label: "全部" },
 ];
 
@@ -17,7 +15,7 @@ const QUANTITY_OPTIONS = [10, 100, 520, 1314];
 interface GiftPanelProps {
   isOpen: boolean;
   onClose: () => void;
-  tabGifts: Record<string, Gift[] | BagGift[]>;
+  tabGifts: Record<string, Gift[]>;
   selectedGift: Gift | null;
   comboGift: Gift | null;
   comboProgress: number;
@@ -72,9 +70,9 @@ export default function GiftPanel({
     return arr;
   }
 
-  // 当前选项卡显示的礼物列表（包裹选项卡过滤掉数量为0的礼物）
+  // 当前选项卡显示的礼物列表
   const currentGifts = sortGifts(
-    (tabGifts[activeTab] || []).filter((g) => activeTab !== "bag" || !(g as BagGift).count || (g as BagGift).count > 0),
+    tabGifts[activeTab] || [],
     sortState[activeTab] || "none"
   );
 
@@ -323,9 +321,6 @@ export default function GiftPanel({
                               ) : (
                                 <span className="text-[10px] text-white/80 truncate leading-none">
                                   {gift.name}
-                                  {activeTab === "bag" && (gift as BagGift).count !== undefined && (gift as BagGift).count > 0 && (
-                                    <span className="text-white/50"> x{(gift as BagGift).count}</span>
-                                  )}
                                 </span>
                               )}
                             </div>

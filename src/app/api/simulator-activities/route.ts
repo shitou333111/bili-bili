@@ -5,9 +5,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * 公开API：返回模拟器页面的活动入口配置（无需管理员权限）。
- * 仅返回启用(enabled)的活动，含算法类型 algorithmType 与算法参数 algorithmParams，
- * 由模拟器页面据此打开真实 H5 并注入对应算法类型的 mock-shim。
- * 玩法算法本身走前端热更新（mock-shim.js），无需原生包更新。
+ * 仅返回启用(enabled)的活动；模拟器只展示外部模拟器网页，由页面直接打开第三方网址。
  */
 export async function GET() {
   const config = await readAdminConfig();

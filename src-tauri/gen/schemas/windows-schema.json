@@ -2325,12 +2325,6 @@
           "markdownDescription": "Enables the check_native_update command without any pre-configured scope."
         },
         {
-          "description": "Enables the close_activity_panel command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-close-activity-panel",
-          "markdownDescription": "Enables the close_activity_panel command without any pre-configured scope."
-        },
-        {
           "description": "Enables the close_real_activity_panel command without any pre-configured scope.",
           "type": "string",
           "const": "allow-close-real-activity-panel",
@@ -2407,12 +2401,6 @@
           "type": "string",
           "const": "allow-music-state",
           "markdownDescription": "Enables the music_state command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the open_activity_panel command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-open-activity-panel",
-          "markdownDescription": "Enables the open_activity_panel command without any pre-configured scope."
         },
         {
           "description": "Enables the open_material_folder command without any pre-configured scope.",
@@ -2535,12 +2523,6 @@
           "markdownDescription": "Denies the check_native_update command without any pre-configured scope."
         },
         {
-          "description": "Denies the close_activity_panel command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-close-activity-panel",
-          "markdownDescription": "Denies the close_activity_panel command without any pre-configured scope."
-        },
-        {
           "description": "Denies the close_real_activity_panel command without any pre-configured scope.",
           "type": "string",
           "const": "deny-close-real-activity-panel",
@@ -2617,12 +2599,6 @@
           "type": "string",
           "const": "deny-music-state",
           "markdownDescription": "Denies the music_state command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the open_activity_panel command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-open-activity-panel",
-          "markdownDescription": "Denies the open_activity_panel command without any pre-configured scope."
         },
         {
           "description": "Denies the open_material_folder command without any pre-configured scope.",

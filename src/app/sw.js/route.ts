@@ -24,7 +24,7 @@ const SW_TEMPLATE = `/**
  * 缓存策略（保守优先，避免任何"缓存旧页面导致白屏"的事故）：
  *  - 导航请求：network-first（永远优先拿新 HTML），断网才回退缓存
  *  - /_next/static/* 与静态图片/字体：cache-first（内容带 hash，天然安全）
- *  - /api/*、/admin、/moniqi、/display、/artifacts、跨域请求：完全不拦截
+ *  - /api/*、/admin、/display、/artifacts、跨域请求：完全不拦截
  *  - 新版本不在 install 阶段 skipWaiting，必须等用户点击横幅后才切换
  */
 const BUILD_SEQ = "__BUILD_SEQ__";
@@ -103,7 +103,7 @@ if (!ENABLED) {
   });
 
   // 这些路径既不缓存也不拦截：API 必须实时，后台/镜像/展示页缓存会造成难以排查的问题
-  const PASSTHROUGH = ["/api/", "/admin", "/moniqi", "/display", "/artifacts/", "/landing"];
+  const PASSTHROUGH = ["/api/", "/admin", "/display", "/artifacts/", "/landing"];
 
   self.addEventListener("fetch", (event) => {
     const req = event.request;

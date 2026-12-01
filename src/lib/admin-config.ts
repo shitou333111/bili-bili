@@ -170,41 +170,23 @@ export type RecommendedAnchor = {
   click_count?: number;
 };
 
-/** 算法类型专属参数（随 mock 配置注入 shim，由对应算法解释；无固定结构） */
-export type SimulatorAlgorithmParams = Record<string, unknown>;
-
 /**
  * 模拟器页面的活动入口配置（管理员在 admin 页维护）。
  *
- * 玩法可热更新：算法类型 algorithmType 对应前端 algorithms.ts 注册表里的一套 mock 算法，
- * 新活动若属于已有算法类型，只需新增一条配置并选择对应类型即可；
- * 全新玩法则在实现新算法后通过前端热更新推送（无需原生包更新）。
+ * 模拟器页面只展示外部模拟器网页：直接引用第三方做好的活动网页，
+ * 不再维护站内 H5 + mock 算法 / API 拦截实现。
  */
 export type SimulatorActivityConfig = {
-  /** 活动唯一 ID（如 fans-autumn-2026） */
+  /** 活动唯一 ID */
   id: string;
   /** 活动标题（展示用） */
   title: string;
-  /** 入口卡片图片（外部 URL） */
+  /** 入口卡片图片（外部 URL 或 public 静态资源） */
   entryImage: string;
-  /** 真实 H5 页面 URL 模板，含 {room_id} / {uid} 占位符 */
+  /** 外部模拟器网页地址 */
   urlTemplate: string;
-  /** 目标直播间 room_id（实际运行时会被当前主播信息覆盖） */
-  roomId: number;
-  /** 目标主播 uid（实际运行时会被当前主播信息覆盖） */
-  uid: number;
   /** 是否启用（在模拟器页面显示该活动入口） */
   enabled: boolean;
-  /**
-   * 活动类型：
-   * - builtin（默认）：站内活动页 + 拦截 API 的 mock 算法；
-   * - external：直接引用第三方做好的模拟器网页，仅注入底部致谢/免责 banner。
-   */
-  kind?: "builtin" | "external";
-  /** 算法类型：对应 activities/algorithms.ts 注册表中的键（仅 builtin 使用） */
-  algorithmType: string;
-  /** 算法类型专属参数（透传给 mock-shim 的 CONFIG，仅 builtin 使用） */
-  algorithmParams?: SimulatorAlgorithmParams;
 };
 
 /** 红包礼物分类条目（管理员在 admin 页手动维护，用于标记消费记录中的红包礼物） */
