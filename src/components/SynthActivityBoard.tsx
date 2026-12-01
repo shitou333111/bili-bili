@@ -471,6 +471,7 @@ export default function SynthActivityBoard() {
                 <div className="text-[15px] font-semibold text-[#6d3fd0]">名人堂 · 敬请期待</div>
                 <p className="mt-2 max-w-sm text-[12px] leading-6 text-black/50">
                   这里将展示每期的合成用户冠军与合成主播冠军。目前收集到的历史数据还不足以评选，榜单暂未开放。
+                  <br />
                   你可以单独选择每期的合成活动，然后点击[用户]排序或者[主播]排序，就能看到当前活动的用户排名和主播排名。
                 </p>
               </div>
@@ -726,6 +727,7 @@ export default function SynthActivityBoard() {
                 黑白榜
               </a>
               中排名。</li>
+            <li>主播没开播时，送出是可以记录到的；但是合成礼物到期自动从包裹送出的，记录不到。</li>
             <li>数据是通过公开飘屏获取的，不属于隐私信息，但如果粉丝/主播不想出现在榜上，可以微信联系 MRI_QA 删除。仅为娱乐...</li>
             <li>
               开始收集日期：{health?.startDate ? health.startDate.replace(/-/g, ".") : "未设置"}（含当天），

@@ -592,19 +592,26 @@ class BaoService {
 
   private async start(): Promise<void> {
     if (this.started) return;
-    this.started = true;
     this.state.enabled = process.env.BAO_LISTENER !== "0";
+    // 注意：started 必须等初始化全部成功后再置 true。
+    // 否则这里任何一步抛错（读盘失败、热更新期间模块异常等）都会让服务永久停在
+    // 「已启动但从未连接」的状态，后续所有 ensureStarted() 直接返回，监听再也起不来。
     await baoStore.ensureLoaded();
     if (!this.state.enabled) {
       console.log("[bao] BAO_LISTENER=0，监听未启动");
+      this.started = true;
       return;
     }
     const rooms = parseRooms();
     this.customRooms = !!(process.env.BAO_ROOMS || process.env.BAO_ROOM_ID);
     // 先恢复历史异常时间段（若有上次进程遗留的未结束记录，会在此补上结束时间）
     await baoMonitor.ensureLoaded();
-    // 榜单起始日期：早于该日期（不含）的记录不再计入统计
-    await loadBaoStartDate(true);
+    // 榜单起始日期：读不到配置不应阻止监听启动
+    try {
+      await loadBaoStartDate(true);
+    } catch (err) {
+      console.warn("[bao] 读取榜单起始日期失败，按不限制处理", err instanceof Error ? err.message : String(err));
+    }
     this.queue = rooms;
     this.queueIndex = 0;
     this.state.rooms = rooms;
@@ -618,8 +625,15 @@ class BaoService {
       roomId: rooms[0],
       reason: "监听服务启动，等待连接",
     });
-    this.connectNext();
-    this.startWatch();
+    this.started = true;
+    try {
+      this.connectNext();
+      this.startWatch();
+    } catch (err) {
+      // 建连异常同样允许后续重试
+      this.started = false;
+      throw err;
+    }
     console.log("[bao] 飘屏监听已启动", { rooms, custom: this.customRooms });
     // 启动后异步回填历史回放记录缺失的 uid/头像，不阻塞监听启动
     void this.enrichSynthIdentities().catch((err) =>
@@ -665,6 +679,12 @@ class BaoService {
     this.watchTimer = setInterval(() => {
       if (!this.state.enabled) return;
       const now = Date.now();
+      // 自愈：连接对象意外丢失（异常 / 热更新）时主动重建，避免永久停摆
+      if (!this.active) {
+        console.warn("[bao] 未找到活动连接，自动重建");
+        this.connectNext();
+        return;
+      }
       if (!this.state.connected) {
         // 任何没有监听的时间段都要留痕：从断开瞬间开始，不设最小间隔
         if (this.disconnectedSince == null) this.disconnectedSince = now;

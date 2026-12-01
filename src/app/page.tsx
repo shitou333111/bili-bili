@@ -3675,17 +3675,19 @@ export default function HomePage() {
       <div style={{ display: activeModule === "anchor" ? "block" : "none" }}>
         {showAnchorPromo && (
           <div className="content-wrapper px-2 min-w-0 py-3">
-            <div className="mx-auto max-w-2xl overflow-hidden rounded-2xl border border-black/10 bg-white/85 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
+            <div className="mx-auto max-w-2xl overflow-hidden rounded-2xl border border-black/10 bg-white/85 pb-6 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
               {/* 头部：图标 + 标题 + 引导语 */}
               <div className="bg-gradient-to-b from-[#f5f5f5] to-white px-6 pb-6 pt-8 text-center sm:px-8">
-                <img
-                  src="/orig_icon.png"
-                  alt="B瓜"
-                  width={64}
-                  height={64}
-                  className="mx-auto h-16 w-16 rounded-[18px]"
-                />
-                <h2 className="mt-4 text-xl font-semibold text-[#1f1c17]">主播功能</h2>
+                <div className="flex items-center justify-center gap-3">
+                  <img
+                    src="/orig_icon.png"
+                    alt="B瓜"
+                    width={64}
+                    height={64}
+                    className="h-16 w-16 rounded-[18px]"
+                  />
+                  <h2 className="text-2xl font-semibold text-[#1f1c17]">主播功能</h2>
+                </div>
                 {/* WEB 端：仅保留第一条提示，且不用无序列表格式（纯文本段落） */}
                 {isWeb ? (
                   <p className="mx-auto mt-3 max-w-md text-left text-sm leading-relaxed text-black/60">

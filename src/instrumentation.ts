@@ -13,6 +13,14 @@ export async function register() {
   } catch (err) {
     console.error("[bao] 启动飘屏监听失败", err);
   }
+  // 自愈看门狗：启动阶段任何瞬时失败（磁盘、热更新时的模块状态等）都不能让监听永久停摆。
+  // ensureStarted 成功后是空操作；失败则每 60 秒重试一次。
+  const watchdog = setInterval(() => {
+    void import("./lib/bao/service")
+      .then(({ ensureBaoService }) => ensureBaoService())
+      .catch((err) => console.error("[bao] 监听自愈重试失败", err));
+  }, 60_000) as unknown as { unref?: () => void };
+  watchdog.unref?.();
   try {
     // 服务端会话保活：定期检查/刷新 B站 凭证，避免长期无请求时错过续期窗口
     const { startSessionKeepAlive } = await import("./lib/bilibili/cookie-refresh");
