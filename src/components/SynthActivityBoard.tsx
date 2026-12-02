@@ -556,7 +556,7 @@ export default function SynthActivityBoard() {
                         <TimeRecordRow
                           key={rec.id}
                           rec={rec}
-                          giftSrc={giftSrc} hideFriday
+                          giftSrc={giftSrc} hideFriday variant="synth"
                           giftName={giftName}
                           onUser={() => openUserModal(rec)}
                           onAnchor={() => openAnchorModal(rec)}
@@ -609,7 +609,7 @@ export default function SynthActivityBoard() {
                             <div className="hidden sm:block">
                               <TimeRecordRow
                                 rec={rec}
-                                giftSrc={giftSrc} hideFriday
+                                giftSrc={giftSrc} hideFriday variant="synth"
                                 giftName={giftName}
                                 onUser={() => openUserModal(rec)}
                                 onAnchor={() => openAnchorModal(rec)}
@@ -623,7 +623,7 @@ export default function SynthActivityBoard() {
                                 onPerson={openPerson}
                                 onTopPerson={openTopPerson}
                                 leftColW={groupLeftW}
-                                giftSrc={giftSrc} hideFriday
+                                giftSrc={giftSrc} hideFriday variant="synth"
                                 giftName={giftName}
                               >
                                 <TimeRecordRow
@@ -631,7 +631,7 @@ export default function SynthActivityBoard() {
                                   hideSender={group.kind === "user"}
                                   hideAnchor={group.kind === "anchor"}
                                   compactNarrow
-                                  giftSrc={giftSrc} hideFriday
+                                  giftSrc={giftSrc} hideFriday variant="synth"
                                   giftName={giftName}
                                   onUser={() => openUserModal(rec)}
                                   onAnchor={() => openAnchorModal(rec)}
@@ -652,7 +652,7 @@ export default function SynthActivityBoard() {
                           onPerson={openPerson}
                           onTopPerson={openTopPerson}
                           leftColW={groupLeftW}
-                          giftSrc={giftSrc} hideFriday
+                          giftSrc={giftSrc} hideFriday variant="synth"
                           giftName={giftName}
                         >
                           {items ? (
@@ -667,7 +667,7 @@ export default function SynthActivityBoard() {
                                   arrowAnchor={group.kind === "anchor"}
                                   arrowKind={group.kind}
                                   compactNarrow
-                                  giftSrc={giftSrc} hideFriday
+                                  giftSrc={giftSrc} hideFriday variant="synth"
                                   giftName={giftName}
                                   onUser={() => openUserModal(rec)}
                                   onAnchor={() => openAnchorModal(rec)}
@@ -735,7 +735,7 @@ export default function SynthActivityBoard() {
               开始收集日期：{health?.startDate ? health.startDate.replace(/-/g, ".") : "未设置"}（含当天），
               此前的数据不计入榜单统计。
             </li>
-            <li>不用刷新页面，数据会自动更新，大约有 1 分钟的延迟。</li>
+            <li>不用刷新页面，数据会自动更新，大约几秒的延迟。</li>
             <li>如果识别到用户账号是公会号，会排除参与。</li>
           </ul>
           {/* 工程状态信息：不作为列表项，折叠面板内末尾展示 */}
@@ -754,6 +754,7 @@ export default function SynthActivityBoard() {
           unitLabel="礼物"
           giftSrc={giftSrc}
           giftName={giftName}
+          variant="synth"
         />
       )}
     </>

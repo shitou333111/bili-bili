@@ -223,11 +223,14 @@ function PersonBadge({
   name,
   face,
   onClick,
+  variant = "castle",
 }: {
   kind: "user" | "anchor";
   name: string;
   face?: string;
   onClick?: () => void;
+  /** castle=城堡页；synth=合成活动页（两页共用 badge，但 tooltip 文案不同） */
+  variant?: "castle" | "synth";
 }) {
   const tone =
     kind === "user"
@@ -247,7 +250,13 @@ function PersonBadge({
         e.stopPropagation();
         onClick();
       }}
-      title={kind === "user" ? "查看该用户全部城堡记录" : "查看该主播全部收礼记录"}
+      title={variant === "synth"
+        ? kind === "user"
+          ? "查看该用户最大合成礼物全部记录"
+          : "查看该主播收到的最大合成礼物全部记录"
+        : kind === "user"
+          ? "查看该用户爆出的全部城堡记录"
+          : "查看该主播收到的全部城堡记录"}
       className={`${badgeClass} transition hover:brightness-[0.97] active:scale-[0.98]`}
     >
       {inner}
@@ -451,17 +460,8 @@ export function BarChart({
   const mode = chart.mode ?? "days";
   const isWeek = mode === "week";
   const isMonths = mode === "months";
-  const labelStep = sparse
-    ? 1
-    : isWeek
-      ? 1
-      : isMonths
-        ? Math.max(1, Math.ceil(points.length / 12))
-        : points.length <= 31
-          ? 3
-          : Math.max(2, Math.ceil(points.length / 10));
-  /* 列宽下限 / 列间隔 / 柱子最大宽度：宽屏尽量装下整月，装不下时可横向滚动 */
-  const colMin = sparse ? 64 : isWeek ? 0 : isMonths ? 34 : 20;
+  /* 横坐标全部显示，不再按间隔抽稀：给足列宽下限，装不下时横向滚动，避免文字重叠 */
+  const colMin = sparse ? 64 : isWeek ? 0 : 34;
   const gap = sparse ? 24 : isWeek ? 16 : isMonths ? 8 : 2;
   const barMax = sparse ? 40 : isWeek ? 36 : isMonths ? 16 : 8;
   const scrollable = sparse ? points.length > 14 : !isWeek;
@@ -538,7 +538,7 @@ export function BarChart({
         </div>
 
         <div className="mt-1 flex h-4 items-start" style={{ gap }}>
-          {points.map((p, index) => {
+          {points.map((p) => {
             const isToday = p.date === todayKey;
             const isCurrentMonth =
               isMonths && !!p.date && p.date.slice(0, 7) === todayKey.slice(0, 7);
@@ -555,9 +555,6 @@ export function BarChart({
                       ? `${Number(p.date.slice(5, 7))}月`
                       : ""
                     : (p.date?.slice(5).replace("-", ".") ?? "");
-            /* 今天一定显示；并避开与今天相邻的步进标签，防止文字重叠 */
-            const show =
-              isToday || (index % labelStep === 0 && Math.abs(index - todayIndex) > 1);
             return (
               <div key={p.date} className="flex min-w-0 flex-1 justify-center">
                 <span
@@ -567,7 +564,7 @@ export function BarChart({
                       : "text-black/45"
                   }`}
                 >
-                  {show ? text : ""}
+                  {text}
                 </span>
               </div>
             );
@@ -638,6 +635,7 @@ export function TimeRecordRow({
   giftSrc,
   giftName,
   hideFriday,
+  variant = "castle",
 }: {
   rec: BaoCastleRecord;
   onUser?: () => void;
@@ -656,14 +654,16 @@ export function TimeRecordRow({
   giftName?: string;
   /** 合成活动页不需要周五标记 */
   hideFriday?: boolean;
+  /** badge tooltip 文案：城堡页 / 合成活动页 */
+  variant?: "castle" | "synth";
 }) {
   const showSender = !hideSender;
   const showAnchor = !hideAnchor;
   const senderBadge = (
-    <PersonBadge kind="user" name={rec.sender} face={rec.senderFace} onClick={onUser} />
+    <PersonBadge kind="user" name={rec.sender} face={rec.senderFace} onClick={onUser} variant={variant} />
   );
   const anchorBadge = (
-    <PersonBadge kind="anchor" name={rec.anchor} face={rec.anchorFace} onClick={onAnchor} />
+    <PersonBadge kind="anchor" name={rec.anchor} face={rec.anchorFace} onClick={onAnchor} variant={variant} />
   );
   const left = showSender ? senderBadge : arrowSender ? <SameAsParent kind={arrowKind} /> : null;
   const right = showAnchor ? anchorBadge : arrowAnchor ? <SameAsParent kind={arrowKind} /> : null;
@@ -739,6 +739,7 @@ export function GroupCard({
   giftSrc,
   giftName,
   hideFriday,
+  variant = "castle",
   children,
 }: {
   group: BaoGroup;
@@ -754,6 +755,8 @@ export function GroupCard({
   giftName?: string;
   /** 合成活动页不需要周五标记 */
   hideFriday?: boolean;
+  /** badge tooltip 文案：城堡页 / 合成活动页 */
+  variant?: "castle" | "synth";
   children?: ReactNode;
 }) {
   const otherKind = group.kind === "user" ? "anchor" : "user";
@@ -777,6 +780,7 @@ export function GroupCard({
       name={group.top.name}
       face={group.top.face}
       onClick={onTopPerson}
+      variant={variant}
     />
   ) : null;
   const topNode = (
@@ -796,7 +800,7 @@ export function GroupCard({
   );
   const groupBadge = (
     <span data-group-badge className="inline-flex min-w-0">
-      <PersonBadge kind={group.kind} name={group.name} face={group.face} onClick={onPerson} />
+      <PersonBadge kind={group.kind} name={group.name} face={group.face} onClick={onPerson} variant={variant} />
     </span>
   );
   /* 用户组：左=用户 badge，右=最大主播 badge + 等n位 + 箭头；主播组左右对调 */
@@ -920,6 +924,7 @@ export function HistoryModal({
   unitLabel = "城堡",
   giftSrc,
   giftName,
+  variant = "castle",
 }: {
   target: ModalTarget;
   onClose: () => void;
@@ -930,6 +935,8 @@ export function HistoryModal({
   /** 礼物图标/名称（默认浪漫城堡；合成活动页传入活动最大礼物，否则会被显示成城堡记录） */
   giftSrc?: string;
   giftName?: string;
+  /** badge tooltip 文案：城堡页 / 合成活动页 */
+  variant?: "castle" | "synth";
 }) {
   const [data, setData] = useState<BaoHistoryResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1040,6 +1047,7 @@ export function HistoryModal({
                 hideAnchor={!isUser}
                 giftSrc={giftSrc}
                 giftName={giftName}
+                variant={variant}
               />
             ))
           )}
