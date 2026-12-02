@@ -22,7 +22,7 @@ import RawRecordPanel from "@/components/RawRecordPanel";
 import PieTooltip from "@/components/PieTooltip";
 import DisplayPanel from "@/components/display/DisplayPanel";
 import ActivityLotteryCard from "@/components/ActivityLotteryCard";
-import { showToast } from "@/lib/toast";
+import { showToast as showGlobalToast } from "@/lib/toast";
 import { saveMobileOrDownload } from "@/lib/save-image";
 import { saveToMaterialFolder, usesOutputFolder } from "@/lib/output-folder";
 import FolderIconButton from "@/components/FolderIconButton";
@@ -177,7 +177,7 @@ function GiftSaveModal({
     if (!generatedImage) return;
     const res = await saveMobileOrDownload(generatedImage, `gift_list_${Date.now()}.png`);
     if (res === "fallback") {
-      showToast("未保存到相册，请长按上方图片保存");
+      showGlobalToast("未保存到相册，请长按上方图片保存");
     }
   }
 
@@ -442,13 +442,15 @@ const AnchorDataModule = memo(function AnchorDataModule({
   const [quotaHint, setQuotaHint] = useState<string | null>(null);
   const [blindBoxDateFilter, setBlindBoxDateFilter] = useState<string>("all");
   const [blindBoxFanFilter, setBlindBoxFanFilter] = useState<string>("");
+  // 切换时间段/粉丝/主播后重新拉取盲盒数据时，在卡片标题旁显示转圈提示
+  const [blindBoxRefreshing, setBlindBoxRefreshing] = useState(false);
   // 保存完整粉丝列表（不受筛选影响），用于下拉框始终显示全部粉丝
   const [fullBlindBoxAnchors, setFullBlindBoxAnchors] = useState<Record<number, Array<{ ruid: number; rname: string; count: number }>>>({});
   // 盲盒盈亏独立数据（与收入统计解耦，互不影响）
   // blindBoxProfits = admin「卡片」勾选的盲盒（单独成卡片）；blindBoxProfitStats = admin「盈亏」勾选的盲盒（"全部盲盒"统计）
   const [blindBoxProfits, setBlindBoxProfits] = useState<AnchorStats["blindBoxProfits"]>(undefined);
   const [blindBoxProfitStats, setBlindBoxProfitStats] = useState<AnchorStats["blindBoxProfitStats"]>(undefined);
-  const [yesterdayAvailable, setYesterdayAvailable] = useState(true); // 默认 true，避免初始闪烁
+  const [yesterdayAvailable, setYesterdayAvailable] = useState(true); // 礼物截图面板使用；盲盒页面已不再展示昨日
   // 浪漫城堡统计模态框：选中"所有粉丝"时点击心动盲盒内城堡行打开
   const [castleModal, setCastleModal] = useState<{ name: string; fans: NonNullable<AnchorStats["blindBoxProfits"]>[number]["castleFans"] } | null>(null);
   // "全部盲盒"卡片：下拉选"全部盲盒合计"或指定盲盒（值为盲盒 gift_id）
@@ -553,6 +555,23 @@ const AnchorDataModule = memo(function AnchorDataModule({
       }
     } catch {
       // 快速读取本地缓存失败则忽略，走常规拉取
+    }
+  }
+
+  const todayDisabledHint = "今日数据只在电脑端有，本机所有时间段数据都不包含今日的";
+
+  /** 切换时间段/粉丝后重新拉取盲盒数据；请求期间卡片标题旁显示转圈图标 */
+  async function refreshBlindBox(url: string) {
+    setBlindBoxRefreshing(true);
+    try {
+      const res = await dataFetch(url, { cache: "no-store" });
+      const data = await res.json();
+      if (data.code === 0 && data.data) {
+        setBlindBoxProfits(data.data.blindBoxProfits);
+        setBlindBoxProfitStats(data.data.blindBoxProfitStats);
+      }
+    } finally {
+      setBlindBoxRefreshing(false);
     }
   }
 
@@ -1655,7 +1674,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                     uploadKey={`anchor:${mid}`}
                   />
                   {blindBoxProfits && blindBoxProfits.length > 0 ? (
-                    <div className="space-y-4">
+                    <div className="space-y-5">
                       {blindBoxProfits.map((bb, idx) => {
                         const isXindong = bb.gift_id === 32251;
                         const blindPrice = bb.blindPrice; // 单位：电池（完整爆出价值，不折半）
@@ -1664,39 +1683,46 @@ const AnchorDataModule = memo(function AnchorDataModule({
                         const totalEarned = bb.totalHamster / 50;
                         const profit = bb.profit / 50;
                         return (
-                          <div key={bb.gift_id} className={`rounded-lg border border-black/10 p-2 ${getBlindBoxCardBg(idx)}`}>
+                          <div key={bb.gift_id} className={`rounded-lg border border-black/15 p-2 shadow-[0_2px_8px_rgba(31,28,23,0.06)] ${getBlindBoxCardBg(idx)}`}>
                             {/* Row 1: 盲盒图标+名称 + 统计时间 */}
                             <div className="flex items-center gap-2 mb-2">
                               {(bb.img || BLIND_BOX_CONFIG.icons[bb.gift_id]) && (
                                 <img src={bb.img || BLIND_BOX_CONFIG.icons[bb.gift_id]} alt="" className="w-6 h-6 rounded" />
                               )}
                               <span className="font-semibold text-sm truncate max-w-[80px]">{bb.name.slice(0, 6)}{bb.name.length > 6 ? "..." : ""}</span>
+                              {(blindBoxRefreshing || loading) && (
+                                <span
+                                  aria-label="刷新中"
+                                  className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-[#00a1d6]"
+                                />
+                              )}
                               <span className="ml-auto text-xs text-black/65 inline-flex items-center gap-1">
                                 {bb.dateRange
                                   ? `${bb.dateRange.start.replace(/-/g, ".")} - ${bb.dateRange.end.replace(/-/g, ".")}`
                                   : "无数据"}
-                                <InfoHint align="right" text="最长只有最近3年记录" />
+                                {idx === 0 && <InfoHint align="right" text="最长只有最近3年记录，今日数据例外，官方更新有一天延迟，所以只在本软件打开期间才能记录" />}
                               </span>
                             </div>
 
                             {/* Row 2: 时间筛选 + 粉丝筛选 */}
                             <div className="grid grid-cols-2 gap-2 mb-2">
                               <div className="flex border border-black/10 rounded-lg overflow-hidden">
-                                {(["all", "thisMonth", "thisWeek", "yesterday", "today"] as const).map((key) => {
-                                    const isYesterday = key === "yesterday";
-                                    const disabled = isYesterday && !yesterdayAvailable;
+                                {(["all", "thisMonth", "thisWeek", "today"] as const).map((key) => {
+                                    const disabled = key === "today" && !displaySupported;
                                     return (
                                     <button
                                       key={key}
-                                      disabled={disabled}
-                                      title={disabled ? "昨日数据官方尚未更新，预计12点前更新" : undefined}
+                                      aria-disabled={disabled}
+                                      title={disabled ? todayDisabledHint : undefined}
                                       onClick={() => {
+                                        if (disabled) {
+                                          showGlobalToast(todayDisabledHint);
+                                          return;
+                                        }
                                         setBlindBoxDateFilter(key);
                                         const fanParam = blindBoxFanFilter ? `&fan=${blindBoxFanFilter}` : "";
                                         const url = `/api/anchor/gifts${key !== "all" ? `?dateRange=${key}${fanParam}` : (fanParam ? `?${fanParam.slice(1)}` : "")}`;
-                                        dataFetch(url, { cache: "no-store" }).then(r => r.json()).then(data => {
-                                          if (data.code === 0 && data.data) { setBlindBoxProfits(data.data.blindBoxProfits); setBlindBoxProfitStats(data.data.blindBoxProfitStats); }
-                                        });
+                                        void refreshBlindBox(url);
                                       }}
                                       className={`flex-1 px-1 py-1 text-[10px] whitespace-nowrap transition ${
                                         blindBoxDateFilter === key
@@ -1706,7 +1732,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                             : "bg-white text-black/65 hover:bg-black/5"
                                       }`}
                                     >
-                                      {key === "all" ? "全部" : key === "today" ? "今日" : key === "thisMonth" ? "本月" : key === "thisWeek" ? "本周" : "昨日"}
+                                      {key === "all" ? "全部" : key === "today" ? "今日" : key === "thisMonth" ? "本月" : "本周"}
                                     </button>
                                     );
                                   })}
@@ -1719,9 +1745,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                   const fanParam = fanUid ? `fan=${fanUid}` : "";
                                   const params = [dateParam, fanParam].filter(Boolean).join("&");
                                   const url = `/api/anchor/gifts${params ? `?${params}` : ""}`;
-                                  dataFetch(url, { cache: "no-store" }).then(r => r.json()).then(data => {
-                                    if (data.code === 0 && data.data) { setBlindBoxProfits(data.data.blindBoxProfits); setBlindBoxProfitStats(data.data.blindBoxProfitStats); }
-                                  });
+                                  void refreshBlindBox(url);
                                 }}
                                 className="rounded-lg border border-black/10 bg-white px-2 py-1 text-[11px] text-black/65 outline-none"
                                 options={[
@@ -1737,7 +1761,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                             </div>
 
                             {/* Row 3: 统计数据 */}
-                            <div className="flex items-center justify-between gap-3 rounded-lg bg-black/5 px-3 py-2 text-xs">
+                            <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
                               <span className="text-black/50">单价 <b className="text-black/80">{blindPrice}</b></span>
                               <span className="text-black/50">共 <b className="text-black/80">{bb.drawCount}</b> 次</span>
                               <span className="text-black/50">花费 <b className="text-black/80">{totalSpent}</b></span>
@@ -1848,7 +1872,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                         });
                       };
                       return (
-                        <div className="rounded-lg border border-black/10 p-2 bg-[#fff7e6]">
+                        <div className="rounded-lg border border-black/15 p-2 shadow-[0_2px_8px_rgba(31,28,23,0.06)] bg-[#ffe6cf]">
                           {/* 盲盒名称位置：下拉框（全部盲盒 + 每个查询盲盒） */}
                           <div className="flex items-center gap-2 mb-2">
                             <Dropdown
@@ -1868,6 +1892,12 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                 })),
                               ]}
                             />
+                            {(blindBoxRefreshing || loading) && (
+                              <span
+                                aria-label="刷新中"
+                                className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-[#00a1d6]"
+                              />
+                            )}
                             <span className="ml-auto text-xs text-black/65 inline-flex items-center gap-1">
                               {(() => {
                                 const dd = boxes
@@ -1875,27 +1905,27 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                   .sort();
                                 return dd.length > 0 ? `${dd[0].replace(/-/g, ".")} - ${dd[dd.length - 1].replace(/-/g, ".")}` : "无数据";
                               })()}
-                              <InfoHint align="right" text="最长只有最近3年记录" />
                             </span>
                           </div>
                           {/* 时间筛选 + 粉丝分析：与上方单个盲盒卡片一致的控件 */}
                           <div className="grid grid-cols-2 gap-2 mb-2">
                             <div className="flex border border-black/10 rounded-lg overflow-hidden">
-                              {(["all", "thisMonth", "thisWeek", "yesterday", "today"] as const).map((key) => {
-                                const isYesterday = key === "yesterday";
-                                const disabled = isYesterday && !yesterdayAvailable;
+                              {(["all", "thisMonth", "thisWeek", "today"] as const).map((key) => {
+                                const disabled = key === "today" && !displaySupported;
                                 return (
                                   <button
                                     key={key}
-                                    disabled={disabled}
-                                    title={disabled ? "昨日数据官方尚未更新，预计12点前更新" : undefined}
+                                    aria-disabled={disabled}
+                                    title={disabled ? todayDisabledHint : undefined}
                                     onClick={() => {
+                                      if (disabled) {
+                                        showGlobalToast(todayDisabledHint);
+                                        return;
+                                      }
                                       setBlindBoxDateFilter(key);
                                       const fanParam = blindBoxFanFilter ? `&fan=${blindBoxFanFilter}` : "";
                                       const url = `/api/anchor/gifts${key !== "all" ? `?dateRange=${key}${fanParam}` : (fanParam ? `?${fanParam.slice(1)}` : "")}`;
-                                      dataFetch(url, { cache: "no-store" }).then(r => r.json()).then(data => {
-                                        if (data.code === 0 && data.data) { setBlindBoxProfits(data.data.blindBoxProfits); setBlindBoxProfitStats(data.data.blindBoxProfitStats); }
-                                      });
+                                      void refreshBlindBox(url);
                                     }}
                                     className={`flex-1 px-1 py-1 text-[10px] whitespace-nowrap transition ${
                                       blindBoxDateFilter === key
@@ -1905,7 +1935,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                           : "bg-white text-black/65 hover:bg-black/5"
                                     }`}
                                   >
-                                    {key === "all" ? "全部" : key === "today" ? "今日" : key === "thisMonth" ? "本月" : key === "thisWeek" ? "本周" : "昨日"}
+                                    {key === "all" ? "全部" : key === "today" ? "今日" : key === "thisMonth" ? "本月" : "本周"}
                                   </button>
                                 );
                               })}
@@ -1918,9 +1948,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                 const fanParam = fanUid ? `fan=${fanUid}` : "";
                                 const params = [dateParam, fanParam].filter(Boolean).join("&");
                                 const url = `/api/anchor/gifts${params ? `?${params}` : ""}`;
-                                dataFetch(url, { cache: "no-store" }).then(r => r.json()).then(data => {
-                                  if (data.code === 0 && data.data) { setBlindBoxProfits(data.data.blindBoxProfits); setBlindBoxProfitStats(data.data.blindBoxProfitStats); }
-                                });
+                                void refreshBlindBox(url);
                               }}
                               className="rounded-lg border border-black/10 bg-white px-2 py-1 text-[11px] text-black/65 outline-none"
                               options={[
@@ -1933,7 +1961,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                             />
                           </div>
                           {/* 统计 */}
-                          <div className="flex items-center justify-between gap-3 rounded-lg bg-black/5 px-3 py-2 text-xs">
+                          <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
                             <span className="text-black/50">共 <b className="text-black/80">{agg.drawCount}</b> 次</span>
                             <span className="text-black/50">花费 <b className="text-black/80">{Math.round(aggSpent)}</b></span>
                             <span className="text-black/50">爆出 <b className="text-black/80">{Math.round(aggEarned)}</b></span>

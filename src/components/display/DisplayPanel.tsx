@@ -3541,11 +3541,11 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
           <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1 rounded-xl bg-white/50 p-3 text-[11px] leading-relaxed text-black/60">
             <div className="font-medium text-black/75">查询全部盲盒的盈亏（不加盲盒名称）</div>
             <div>
-              <span className="font-mono text-black/70">盲盒/今日盲盒，昨日盲盒，本周盲盒，本月盲盒，历史盲盒</span>
+              <span className="font-mono text-black/70">盲盒/今日盲盒，本周盲盒，本月盲盒，历史盲盒</span>
             </div>
             <div className="font-medium text-black/75">指定盲盒按名称查询（以心动盲盒为例子）</div>
             <div>
-              <span className="font-mono text-black/70">心动盲盒/今日心动盲盒，昨日心动盲盒，本周心动盲盒，本月心动盲盒，历史心动盲盒</span>
+              <span className="font-mono text-black/70">心动盲盒/今日心动盲盒，本周心动盲盒，本月心动盲盒，历史心动盲盒</span>
             </div>
             <div className="font-medium text-black/75">其他盲盒同理（按其真实名称）</div>
             <div className="font-mono text-black/70">

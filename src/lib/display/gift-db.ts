@@ -2,7 +2,7 @@
  * 展示模块 —— 礼物逐条记录 + 盲盒盈亏 · 弹幕查询。
  *
  * 目的解决"收入记录只能查到昨天/前天，没有今天（凌晨刚过 0 点连昨天也没有）"的缺陷：
- * 通过弹幕监听实时把礼物逐条记录到本地文件，供"今日 / 昨日（收入未更新时）"的盲盒盈亏计算，
+ * 通过弹幕监听实时把礼物逐条记录到本地文件，供"今日"及范围查询的盲盒盈亏计算，
  * 从而让观众发送查询弹幕即可得实时盈亏。礼物文件同时也作为"礼物展示"模块的数据来源，
  * 该模块按"最近一周"（今天 + 前 6 天）聚合展示。
  *
@@ -19,8 +19,8 @@
  *
  * 数据来源按时间段优先级：
  *   - 今日：只用弹幕礼物记录（收入记录无当日）
- *   - 昨日：收入记录已有昨日（yesterdayAvailable）→ 用收入记录（最准）；否则回退弹幕记录
- *   - 本周 / 本月 / 历史：只用收入记录（本地已拉取缓存，最多近 3 年）
+ *   - 本周 / 本月 / 历史：收入记录 + 今日弹幕礼物记录；
+ *     若官方收入尚未更新昨日，再用昨日弹幕记录补齐（昨日不作为独立查询项）
  */
 import { getPlatform } from "@/lib/platform";
 import type { Platform } from "@/lib/platform/types";
@@ -69,7 +69,7 @@ function localDayStr(d: Date): string {
   return `${d.getFullYear()}-${m}-${day}`;
 }
 
-/** 昨天的本地自然日 YYYY-MM-DD */
+/** 昨天的本地自然日 YYYY-MM-DD（内部补齐范围数据用，不开放给弹幕查询） */
 function yesterdayDayStr(): string {
   const d = new Date();
   d.setDate(d.getDate() - 1);
@@ -77,7 +77,7 @@ function yesterdayDayStr(): string {
 }
 
 /** 允许保留的最早自然日 = 6 天前（保留"今天 + 前 6 天"共 7 个自然日的逐条记录，供"礼物展示"按最近一周聚合；
- *  盲盒"今日/昨日"查询读取时会按日期/时间段过滤，不受保留期影响） */
+ *  盲盒"今日"查询读取时会按日期过滤，不受保留期影响） */
 function minKeepDayStr(): string {
   const d = new Date();
   d.setDate(d.getDate() - 6);
@@ -109,7 +109,7 @@ let writeChain: Promise<void> = Promise.resolve();
 
 /**
  * 追加一条礼物记录并落盘；写入时顺手清掉超过"今天 + 前 6 天"的过期记录。
- * 供展示模块"礼物展示"与盲盒"今日/昨日"查询共用。
+ * 供展示模块"礼物展示"与盲盒"今日"查询共用。
  */
 export async function appendGiftRecord(mid: number, e: GiftLogEntry): Promise<void> {
   writeChain = writeChain.then(async () => {
@@ -426,7 +426,7 @@ const PERIOD_TEXT: Record<BlindBoxPeriod, string> = {
 
 /**
  * 查询弹幕采用【完全匹配】：弹幕内容必须与某个"查询短语"一字不差。
- * - 时间段前缀：空 / 今日 / 昨日 / 本周 / 本月 / 历史
+ * - 时间段前缀：空 / 今日 / 本周 / 本月 / 历史
  * - 盲盒名：admin"盲盒盈亏配置"指定的每个盲盒真实名称（心动盲盒 / 幸运盲盒 / 活动盲盒等）
  * - 快捷语："盲盒"＝不带名称，查询全部可查询盲盒的总和统计
  * 例如："今日盲盒""今日心动盲盒""今日幸运盲盒""历史中秋盲盒"均有效；
@@ -436,7 +436,6 @@ const PERIOD_TEXT: Record<BlindBoxPeriod, string> = {
 const PERIOD_PREFIXES: Array<{ label: string; period: BlindBoxPeriod }> = [
   { label: "", period: "today" },
   { label: "今日", period: "today" },
-  { label: "昨日", period: "yesterday" },
   { label: "本周", period: "thisWeek" },
   { label: "本月", period: "thisMonth" },
   { label: "历史", period: "history" },
@@ -585,6 +584,7 @@ export async function tryHandleBlindBoxQuery(
     const a = await aggregateBoxes(mid, uid, queryBoxIds, periodRange(period), "danmu");
     result = { ...a, blindBoxName: resultName };
   } else if (period === "yesterday") {
+    // 昨日不作为可查询时间段，但范围查询需要用昨日数据补齐收入缺口
     const yesterday = periodRange(period)!;
     const yesterdayDate = localDayStr(new Date(yesterday.start));
     const incomeReady = await hasIncomeRecordOn(mid, yesterdayDate);
@@ -593,7 +593,7 @@ export async function tryHandleBlindBoxQuery(
       : await aggregateBoxes(mid, uid, queryBoxIds, yesterday, "danmu");
     result = { ...a, blindBoxName: resultName };
   } else {
-    // 本周/本月/历史：收入记录 + 弹幕礼物记录，两者相加。
+    // 本周/本月/历史：收入记录 + 今日弹幕礼物记录，两者相加。
     // 收入记录通常已覆盖至昨天（唯一的系统性缺口是"今天"），故默认只补"今日"弹幕数据；
     // 若收入记录尚未含昨日（缺口延伸到昨天），则再补"昨日"弹幕数据，避免遗漏。
     const income = await aggregateBoxes(mid, uid, queryBoxIds, periodRange(period), "income");

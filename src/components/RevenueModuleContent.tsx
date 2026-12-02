@@ -639,6 +639,20 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
   }, [giftSearchText, giftSearchCandidates]);
   // 月度统计柱状图全屏模态框
   const [monthlyChartFullscreen, setMonthlyChartFullscreen] = React.useState(false);
+  // 切换盲盒时间段/主播后重算时，在卡片标题旁显示转圈提示
+  const [blindBoxRefreshing, setBlindBoxRefreshing] = React.useState(false);
+
+  /** 先让浏览器画出转圈图标，再执行可能较重的本地重算 */
+  const refreshBlindBox = (fn: () => void) => {
+    setBlindBoxRefreshing(true);
+    window.setTimeout(() => {
+      try {
+        fn();
+      } finally {
+        setBlindBoxRefreshing(false);
+      }
+    }, 0);
+  };
   const antiKillDescRef = React.useRef<HTMLDivElement>(null);
   const antiKillStatsRef = React.useRef<HTMLDivElement>(null);
   const antiKillHintBtnRef = React.useRef<HTMLButtonElement>(null);
@@ -1355,24 +1369,32 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
             <>
               <LeaderboardLink mode="user-blind" upload={uploadUserLeaderboardNow} uploadKey="user" />
               {blindBoxStats ? (
-                <div className="space-y-4">
+                <div className="space-y-5">
                   {blindBoxStats.map((stat, boxIndex) => {
                     const currentFilter = blindBoxFilters[stat.blindBoxId] ?? { ruid: "", dateRange: "all" };
                     const isXindong = stat.blindBoxId === 32251;
                     const cardBg = getBlindBoxCardBg(boxIndex);
                     return (
-                      <div key={stat.blindBoxId} className={`rounded-lg border border-black/10 p-2 ${cardBg}`}>
+                      <div key={stat.blindBoxId} className={`rounded-lg border border-black/15 p-2 shadow-[0_2px_8px_rgba(31,28,23,0.06)] ${cardBg}`}>
                         {/* Row 1: 盲盒图标+名称 + 统计时间 */}
                         <div className="flex items-center gap-2 mb-2">
                           {(stat.blindBoxImg || BLIND_BOX_CONFIG.icons[stat.blindBoxId]) && (
                             <img src={stat.blindBoxImg || BLIND_BOX_CONFIG.icons[stat.blindBoxId]} alt="" className="w-6 h-6 rounded" />
                           )}
                           <span className="font-semibold text-sm truncate max-w-[80px]">{stat.blindBoxName.slice(0, 6)}{stat.blindBoxName.length > 6 ? "..." : ""}</span>
+                          {blindBoxRefreshing && (
+                            <span
+                              aria-label="刷新中"
+                              className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-[#00a1d6]"
+                            />
+                          )}
                           <span className="ml-auto flex items-center gap-1 text-xs text-black/65">
                             {stat.dateRange
                               ? `${stat.dateRange.start.split(" ")[0].replace(/-/g, ".")} - ${stat.dateRange.end.split(" ")[0].replace(/-/g, ".")}`
                               : "无数据"}
-                            <InfoHint text="只显示最近2个月数据，主播安装后可以查询3年。选择主播后可以发送统计弹幕" align="right" />
+                            {boxIndex === 0 && (
+                              <InfoHint text="只显示最近2个月数据，主播安装后可以查询3年。选择主播后可以发送统计弹幕" align="right" />
+                            )}
                           </span>
                         </div>
 
@@ -1382,7 +1404,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                             {(["all", "thisMonth", "thisWeek", "today"] as const).map((key) => (
                               <button
                                 key={key}
-                                onClick={() => handleDateFilter(stat.blindBoxId, key)}
+                                onClick={() => refreshBlindBox(() => handleDateFilter(stat.blindBoxId, key))}
                                 className={`flex-1 px-1 py-1 text-[10px] whitespace-nowrap transition ${
                                   currentFilter.dateRange === key
                                     ? "bg-[#1f1c17] text-white"
@@ -1395,7 +1417,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                           </div>
                           <Dropdown
                             value={currentFilter.ruid}
-                            onChange={(v) => handleAnchorFilter(stat.blindBoxId, v)}
+                            onChange={(v) => refreshBlindBox(() => handleAnchorFilter(stat.blindBoxId, v))}
                             className="rounded-lg border border-black/10 bg-white px-2 py-1 text-[11px] text-black/65 outline-none"
                             options={[
                               { value: "", label: "全部主播" },
@@ -1408,7 +1430,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                         </div>
 
                         {/* Row 3: 统计数据 */}
-                        <div className="flex items-center justify-between gap-3 rounded-lg bg-black/5 px-3 py-2 text-xs">
+                        <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
                           <span className="text-black/50">单价 <b className="text-black/80">{stat.blindPrice}</b></span>
                           <span className="text-black/50">共 <b className="text-black/80">{stat.drawCount}</b> 次</span>
                           <span className="text-black/50">花费 <b className="text-black/80">{stat.totalSpent}</b></span>
@@ -1517,9 +1539,11 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
               {synthesisStats ? (
                 <>
               {synthesisStats.activities.length > 0 ? (
-                synthesisStats.activities.map((activity, actIndex) => (
-                  <SynthesisActivityCard key={activity.id} activity={activity} index={actIndex} />
-                ))
+                <div className="space-y-5">
+                  {synthesisStats.activities.map((activity, actIndex) => (
+                    <SynthesisActivityCard key={activity.id} activity={activity} index={actIndex} />
+                  ))}
+                </div>
               ) : (
                 <div className="rounded-xl border border-black/10 bg-[#f9f4ea] p-6 shadow-[0_20px_80px_rgba(31,28,23,0.08)]">
                   <div className="text-xs uppercase tracking-[0.2em] text-black/45">当前活动</div>

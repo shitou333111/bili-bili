@@ -8,8 +8,14 @@ import BaoCastleBoard from "@/components/BaoCastleBoard";
 import StatsSwitcher from "@/components/StatsSwitcher";
 import SynthActivityBoard from "@/components/SynthActivityBoard";
 
-export default function StatsPage({ synthIcon }: { synthIcon?: string }) {
-  const [view, setView] = useState<"castle" | "synth">("castle");
+export default function StatsPage({
+  synthIcon,
+  initialView = "castle",
+}: {
+  synthIcon?: string;
+  initialView?: "castle" | "synth";
+}) {
+  const [view, setView] = useState<"castle" | "synth">(initialView);
 
   return (
     <main

@@ -32,14 +32,14 @@ interface SynthesisActivityCardProps {
 
 // 合成活动卡片背景色板：每个活动使用不同颜色作区分（新增活动自动取新的颜色）
 const ACTIVITY_CARD_BG = [
-  "bg-[#fff7ef]", // 淡橙色
-  "bg-[#f0f7ee]", // 淡绿色
-  "bg-[#eef3fb]", // 淡蓝色
-  "bg-[#f3f0fa]", // 淡紫色
-  "bg-[#fdf0f4]", // 淡粉色
-  "bg-[#eaf7f3]", // 淡青色
-  "bg-[#f5f0e8]", // 淡驼色
-  "bg-[#eef9e6]", // 淡黄绿
+  "bg-[#ffe6cf]", // 淡橙色
+  "bg-[#ddf1d8]", // 淡绿色
+  "bg-[#dce9fb]", // 淡蓝色
+  "bg-[#e6def8]", // 淡紫色
+  "bg-[#fadbe6]", // 淡粉色
+  "bg-[#d5efe7]", // 淡青色
+  "bg-[#ebdfcc]", // 淡驼色
+  "bg-[#e4f1cf]", // 淡黄绿
 ];
 
 export default function SynthesisActivityCard({ activity, index = 0 }: SynthesisActivityCardProps) {
@@ -136,7 +136,7 @@ export default function SynthesisActivityCard({ activity, index = 0 }: Synthesis
   const activityRange = formatActivityRange(activity.start_time, activity.end_time);
 
   return (
-    <div key={activity.id} ref={cardRef} className={`w-full min-w-0 rounded-xl border border-black/10 ${cardBgColor} p-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)]`}>
+    <div key={activity.id} ref={cardRef} className={`w-full min-w-0 rounded-xl border border-black/15 ${cardBgColor} p-2 shadow-[0_6px_20px_rgba(31,28,23,0.10)]`}>
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 min-w-0">
           {activity.icon && <img src={fixImageUrl(activity.icon)} alt="" className="w-7 h-7 rounded flex-shrink-0" />}

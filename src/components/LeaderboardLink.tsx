@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import LeaderboardViewer, { type LeaderboardBoardMode } from "@/components/LeaderboardViewer";
+import InAppWebViewer from "@/components/InAppWebViewer";
 import { isTauri } from "@/lib/server-api";
 
 export type LeaderboardUploadResult = { ok: boolean; at?: number };
@@ -26,8 +27,9 @@ function hhmm(ts: number): string {
 }
 
 /**
- * 「全站黑白榜」入口：粉丝页与主播页共用的同一样式链接。
- * 点击后在软件内以全屏 iframe 打开 /hbb，并按入口定位到对应榜单。
+ * 「B瓜黑白榜」入口：粉丝页与主播页共用的同一样式链接。
+ * 右侧卡片点击后在软件内以全屏 iframe 打开 /hbb，并按入口定位到对应榜单；
+ * 左侧「全站榜」按钮不触发上传，直接打开 /bao。
  *
  * 上传：
  * - 提供 upload 时，右侧显示「上传」按钮与最近一次上传时间（HH:MM）；
@@ -54,7 +56,7 @@ export default function LeaderboardLink({
   /** 上传时间持久化的键（区分账号/入口） */
   uploadKey?: string;
 }) {
-  const [phase, setPhase] = useState<"idle" | "uploading" | "viewer">("idle");
+  const [phase, setPhase] = useState<"idle" | "uploading" | "viewer" | "bao">("idle");
   const [busy, setBusy] = useState(false);
   const [lastAt, setLastAt] = useState<number | null>(null);
   // 网页端不上传本地数据（服务器自动上报），上传入口整体置灰
@@ -125,41 +127,48 @@ export default function LeaderboardLink({
   return (
     <>
       <div
-        className={`mt-3 rounded-2xl border border-black/10 bg-white/70 px-3 py-2.5 shadow-[0_8px_24px_rgba(31,28,23,0.06)] backdrop-blur ${className}`}
+        className={`mt-3 grid grid-cols-3 items-center gap-3 rounded-2xl border border-black/5 bg-white/60 px-2.5 py-2 shadow-[0_8px_24px_rgba(31,28,23,0.05)] backdrop-blur ${className}`}
       >
-        <div className="grid w-full grid-cols-2 items-center gap-2">
-          <div className="flex justify-center">
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => setPhase("bao")}
+            className="flex h-8 items-center justify-center rounded-full border border-[#dcc084] bg-gradient-to-r from-[#f3e1b2] to-[#ead08f] px-3.5 text-[12px] font-semibold text-[#4b3a16] shadow-[0_6px_18px_rgba(31,28,23,0.08)] transition hover:from-[#efd9a3] hover:to-[#e3c47c] hover:text-[#33270d] active:scale-[0.98]"
+          >
+            全站榜
+          </button>
+        </div>
+
+        <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-1">
             <button
               type="button"
               onClick={openViewer}
-              className="flex items-center justify-center rounded-full border border-[#dcc084] bg-gradient-to-r from-[#f3e1b2] to-[#ead08f] px-4 py-1.5 text-[13px] font-semibold text-[#4b3a16] transition hover:from-[#efd9a3] hover:to-[#e3c47c] hover:text-[#33270d] active:scale-[0.99]"
+              className="flex h-8 shrink-0 items-center justify-center rounded-full border border-[#c1b3bb] bg-[#d7cbd2] px-3 text-[12px] font-semibold text-[#4a4046] transition hover:bg-[#cbbec6] active:scale-[0.99]"
             >
-              👑全站黑白榜👻
+              B瓜黑白榜
             </button>
-          </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
             <button
               type="button"
               onClick={() => void runUpload()}
               disabled={disabled}
               title={hint}
-              className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition ${
+              className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
                 disabled
-                  ? "cursor-not-allowed bg-gray-200 text-gray-400"
-                  : "bg-[#5b3fa8] text-white hover:bg-[#4a2f92] active:scale-95"
+                  ? "cursor-not-allowed border-black/5 bg-gray-200 text-gray-400"
+                  : "border-[#c1b3bb] bg-[#d7cbd2] text-[#4a4046] hover:bg-[#cbbec6] active:scale-95"
               }`}
             >
               上传
             </button>
+
             <span
-              className={`whitespace-nowrap text-[11px] ${
+              className={`whitespace-nowrap text-[10px] ${
                 webMode || uploadDisabledHint ? "text-black/30" : busy ? "text-[#5b3fa8]" : "text-black/40"
               }`}
             >
               {hint}
             </span>
-          </div>
         </div>
       </div>
 
@@ -174,6 +183,16 @@ export default function LeaderboardLink({
       )}
 
       {phase === "viewer" && <LeaderboardViewer mode={mode} onBack={() => setPhase("idle")} />}
+
+      {phase === "bao" && (
+        <InAppWebViewer
+          path={mode === "user-synthesis" ? "/bao?view=synth" : "/bao?view=castle"}
+          title="B瓜全站榜"
+          displayUrl="bili-bili.icu/bao"
+          shareUrl="https://bili-bili.icu/bao"
+          onBack={() => setPhase("idle")}
+        />
+      )}
     </>
   );
 }

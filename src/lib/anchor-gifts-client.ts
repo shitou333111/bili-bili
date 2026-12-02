@@ -358,7 +358,7 @@ const DANMU_BATTERY_TO_HAMSTER = 50;
  *
  * 规则（与「盲盒盈亏 · 弹幕查询」的数据整合口径一致）：
  * - 某天官方流水已有记录 → 该天完全用官方（最准），忽略弹幕记录；
- * - 某天官方流水无记录（今天 / 昨日官方尚未更新）→ 用弹幕记录补齐；
+ * - 官方流水无记录的日期（今天 / 昨日官方尚未更新）→ 用弹幕记录补齐；
  * - 弹幕记录只保留最近 7 天，且只在 Windows 桌面客户端才有（监听能力），
  *   手机 / Web / 其它系统直接返回官方记录，行为完全不变。
  *
@@ -382,7 +382,8 @@ async function mergeDanmuIncomeRecords(
     for (const e of rows) {
       if (!(e.giftId > 0) || !(e.num > 0)) continue;
       const date = beijingDateKey(e.ts * 1000);
-      // 官方已有该日流水：说明该日数据已汇总完成，弹幕记录不再重复计入
+      // 官方已有该日流水：说明该日数据已汇总完成，弹幕记录不再重复计入；
+      // 官方尚未更新的日期（如今天 / 昨日）则用本地弹幕记录补齐
       if (officialDates.has(date)) continue;
       extra.push({
         uid: e.uid,
