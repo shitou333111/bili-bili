@@ -37,6 +37,8 @@ class BaoStore {
   private writeChain: Promise<void> = Promise.resolve();
   private statsCache: { key: string; stats: BaoStats } | null = null;
   private statsDirty = true;
+  /** 已存在的记录 id：加载与写入时去重，避免同一补录被写多次导致 React key 冲突 */
+  private ids = new Set<string>();
   /** uid → 最近一次观察到的昵称/头像，用于把同一用户的历史记录统一显示为最新昵称 */
   private latestSender = new Map<number, { name: string; face?: string }>();
 
@@ -55,6 +57,7 @@ class BaoStore {
       files = [];
     }
     const all: BaoCastleRecord[] = [];
+    const ids = new Set<string>();
     for (const file of files) {
       let raw = "";
       try {
@@ -68,6 +71,8 @@ class BaoStore {
         try {
           const rec = JSON.parse(text) as BaoCastleRecord;
           if (!rec || typeof rec.id !== "string" || !Number.isFinite(rec.ts)) continue;
+          if (ids.has(rec.id)) continue; // 历史重复写入的同一 id 只保留一条
+          ids.add(rec.id);
           all.push(rec);
         } catch {
           /* 跳过损坏行 */
@@ -76,6 +81,7 @@ class BaoStore {
     }
     all.sort((a, b) => a.ts - b.ts);
     this.records = all;
+    this.ids = ids;
     this.latestSender.clear();
     for (const rec of all) {
       if (rec.senderUid && rec.sender) {
@@ -94,9 +100,11 @@ class BaoStore {
     return { ...rec, sender: latest.name, senderFace: latest.face ?? rec.senderFace };
   }
 
-  /** 写入一条记录（单连接模式不做跨连接去重，完整保留每一条广播） */
+  /** 写入一条记录（同一 id 只写一次，避免重复补录造成重复数据与重复 key） */
   async add(record: BaoCastleRecord): Promise<boolean> {
     await this.ensureLoaded();
+    if (this.ids.has(record.id)) return false;
+    this.ids.add(record.id);
     this.records.push(record);
     if (record.senderUid && record.sender) {
       this.latestSender.set(record.senderUid, { name: record.sender, face: record.senderFace });
@@ -110,11 +118,16 @@ class BaoStore {
     return true;
   }
 
-  recent(limit: number, startDate: string | null = null): BaoCastleRecord[] {
+  recent(
+    limit: number,
+    startDate: string | null = null,
+    exclude?: (rec: BaoCastleRecord) => boolean,
+  ): BaoCastleRecord[] {
     const list = startDate
       ? this.records.filter((r) => r.date >= startDate)
       : this.records;
-    return list.slice(-Math.max(1, limit)).reverse().map((r) => this.decorate(r));
+    const scoped = exclude ? list.filter((r) => !exclude(r)) : list;
+    return scoped.slice(-Math.max(1, limit)).reverse().map((r) => this.decorate(r));
   }
 
   /** 全量记录（已按 uid 替换为最新昵称） */
@@ -122,18 +135,25 @@ class BaoStore {
     return this.records.map((r) => this.decorate(r));
   }
 
-  list(q: string, limit: number, offset: number, startDate: string | null = null): BaoListResult {
+  list(
+    q: string,
+    limit: number,
+    offset: number,
+    startDate: string | null = null,
+    exclude?: (rec: BaoCastleRecord) => boolean,
+  ): BaoListResult {
     const query = q.trim().toLowerCase();
     const inScope = startDate
       ? this.records.filter((r) => r.date >= startDate)
       : this.records;
+    const allowed = exclude ? inScope.filter((r) => !exclude(r)) : inScope;
     const filtered = query
-      ? inScope.filter((r) => {
+      ? allowed.filter((r) => {
           const latest = r.senderUid ? this.latestSender.get(r.senderUid)?.name : "";
           const hay = `${r.sender}\n${latest ?? ""}\n${r.anchor}\n${r.roomId}\n${r.date}\n${r.text}`.toLowerCase();
           return hay.includes(query);
         })
-      : inScope;
+      : allowed;
     const items = filtered
       .slice(Math.max(0, filtered.length - offset - limit), Math.max(0, filtered.length - offset))
       .reverse()
@@ -141,8 +161,12 @@ class BaoStore {
     return { items, total: filtered.length };
   }
 
-  stats(startDate: string | null = null): BaoStats {
-    const cacheKey = startDate ?? "";
+  stats(
+    startDate: string | null = null,
+    exclude?: (rec: BaoCastleRecord) => boolean,
+    extraKey = "",
+  ): BaoStats {
+    const cacheKey = `${startDate ?? ""}|${extraKey}`;
     if (!this.statsDirty && this.statsCache?.key === cacheKey) return this.statsCache.stats;
 
     const now = Date.now();
@@ -170,6 +194,8 @@ class BaoStore {
     for (const rec of this.records) {
       // 起始日期（含当天）之前的数据不计入榜单统计
       if (startDate && rec.date < startDate) continue;
+      // 被屏蔽的用户/主播：记录已落库，但不计入任何统计
+      if (exclude && exclude(rec)) continue;
       if (firstTs === null) firstTs = rec.ts;
       lastTs = rec.ts;
       const n = Math.max(1, Number(rec.count) || 1);
@@ -227,4 +253,10 @@ class BaoStore {
   }
 }
 
-export const baoStore = new BaoStore();
+/**
+ * 与 synthStore 一致：必须挂到 globalThis。
+ * 生产构建（Turbopack）会把 admin 补录接口和 /api/bao/* 分到不同 bundle，
+ * 若各自 new 一份，补录只会写进其中一个实例的内存，榜单接口读不到（合成榜能生效、城堡榜不生效）。
+ */
+const G = globalThis as unknown as { __baoStore?: BaoStore };
+export const baoStore: BaoStore = (G.__baoStore ??= new BaoStore());

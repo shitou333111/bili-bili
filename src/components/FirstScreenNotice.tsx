@@ -13,6 +13,23 @@ type FirstScreenNoticeValue = {
 };
 
 /**
+ * 允许出现首屏通知的页面（白名单）。
+ *
+ * 之前挂在根布局并只排除 /admin，导致浏览器源 /display、模拟器 /moniqi、
+ * 截图 /screenshot、落地页 /landing 等所有页面都会弹窗；其中 /display 由 OBS
+ * 「浏览器源」加载，没有鼠标交互，弹窗会永久挡住画面且无法关闭。
+ *
+ * 首屏通知只属于应用首页（客户端冷启动 / PWA 启动），因此这里改成明确白名单，
+ * 以后新增页面默认不会弹出。
+ */
+function isNoticeAllowedPage(): boolean {
+  if (typeof window === "undefined") return false;
+  // Tauri 静态导出的首页可能带 /index.html
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  return path === "/" || path === "/index.html";
+}
+
+/**
  * 首屏通知：仅在冷启动（根布局首次挂载，即一次页面加载/一次 App 启动）时检查一次。
  * 拉取公开配置 /api/config，与本地已读 revision 比较，新版本才弹模态框。
  */
@@ -24,10 +41,8 @@ export default function FirstScreenNotice() {
   useEffect(() => {
     let cancelled = false;
 
-    // 管理后台不打扰管理员
-    if (typeof window !== "undefined" && window.location.pathname.startsWith("/admin")) {
-      return;
-    }
+    // 只允许首页；管理后台、浏览器源、模拟器、截图页等一律不打扰
+    if (!isNoticeAllowedPage()) return;
 
     void (async () => {
       try {

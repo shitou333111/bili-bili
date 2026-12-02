@@ -450,6 +450,8 @@ export function BarChart({
   const [todayKey] = useState(() => dayOf(Date.now()));
   const scrollRef = useRef<HTMLDivElement>(null);
   const todayRef = useRef<HTMLDivElement>(null);
+  /* 拖动横向滚动后吞掉这一次点击，避免误触发柱子的日期筛选 */
+  const dragMovedRef = useRef(false);
   const points = chart.points;
   const todayIndex = points.findIndex((p) => p.date === todayKey);
 
@@ -460,11 +462,12 @@ export function BarChart({
   const mode = chart.mode ?? "days";
   const isWeek = mode === "week";
   const isMonths = mode === "months";
-  /* 横坐标全部显示，不再按间隔抽稀：给足列宽下限，装不下时横向滚动，避免文字重叠 */
-  const colMin = sparse ? 64 : isWeek ? 0 : 34;
-  const gap = sparse ? 24 : isWeek ? 16 : isMonths ? 8 : 2;
-  const barMax = sparse ? 40 : isWeek ? 36 : isMonths ? 16 : 8;
+  /* 横坐标全部显示，不再按间隔抽稀：列宽只是下限，空间够时柱子均匀撑满，装不下时横向滚动 */
+  const colMin = sparse ? 64 : isWeek ? 0 : isMonths ? 24 : 16;
+  const gap = sparse ? 24 : isWeek ? 16 : isMonths ? 2 : 1;
+  const barMax = sparse ? 40 : isWeek ? 36 : isMonths ? 12 : 10;
   const scrollable = sparse ? points.length > 14 : !isWeek;
+  const chartWidth = points.length * (colMin + gap) + 16;
   const valueFont = sparse
     ? "text-[11px]"
     : isMonths || points.length > 31
@@ -480,6 +483,66 @@ export function BarChart({
     box.scrollLeft = Math.max(0, Math.min(target, box.scrollWidth - box.clientWidth));
   }, [mode, todayIndex, points.length]);
 
+  /* 鼠标滚轮：图表横向超出时，把纵向滚轮转为左右滚动 */
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box || !scrollable) return;
+    const onWheel = (e: WheelEvent) => {
+      if (box.scrollWidth <= box.clientWidth) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      e.preventDefault();
+      box.scrollLeft += delta;
+    };
+    box.addEventListener("wheel", onWheel, { passive: false });
+    return () => box.removeEventListener("wheel", onWheel);
+  }, [scrollable, mode, points.length]);
+
+  /* 鼠标按住拖动左右移动；移动超过阈值才算拖动，不干扰柱子点击 */
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box || !scrollable) return;
+    let dragging = false;
+    let startX = 0;
+    let startLeft = 0;
+    const onDown = (e: MouseEvent) => {
+      if (e.button !== 0 || box.scrollWidth <= box.clientWidth) return;
+      dragging = true;
+      startX = e.clientX;
+      startLeft = box.scrollLeft;
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      if (!dragMovedRef.current && Math.abs(dx) < 4) return;
+      dragMovedRef.current = true;
+      e.preventDefault();
+      box.scrollLeft = startLeft - dx;
+      box.style.cursor = "grabbing";
+      box.style.userSelect = "none";
+    };
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      box.style.cursor = "";
+      box.style.userSelect = "";
+      /* 先让随后的 click 读到「已拖动」，再复位 */
+      window.setTimeout(() => {
+        dragMovedRef.current = false;
+      }, 0);
+    };
+    box.addEventListener("mousedown", onDown);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      box.removeEventListener("mousedown", onDown);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      box.style.cursor = "";
+      box.style.userSelect = "";
+    };
+  }, [scrollable, mode, points.length]);
+
   if (points.length === 0) {
     return <div className="py-16 text-center text-[12px] text-black/35">该时间段暂无数据</div>;
   }
@@ -490,13 +553,13 @@ export function BarChart({
       ref={scrollRef}
       className={`relative px-1 ${
         scrollable
-          ? "overflow-x-auto [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-black/20 [&::-webkit-scrollbar-track]:bg-transparent"
+          ? "cursor-grab overflow-x-auto [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-black/20 [&::-webkit-scrollbar-track]:bg-transparent"
           : ""
       }`}
     >
       <div
         className="flex flex-col"
-        style={scrollable ? { minWidth: points.length * (colMin + gap) + 16 } : undefined}
+        style={scrollable ? { minWidth: chartWidth } : undefined}
       >
         <div className="flex items-end" style={{ height: BOX_H, gap }}>
           {points.map((p) => {
@@ -510,7 +573,10 @@ export function BarChart({
                 ref={p.date === todayKey ? todayRef : undefined}
                 className="relative flex h-full min-w-0 flex-1 cursor-pointer flex-col justify-end"
                 title={`${isMonths ? (p.date ?? "").slice(0, 7).replace("-", ".") : (p.date ?? "").replace(/-/g, ".")} · ${p.value} 个`}
-                onClick={() => onSelect(selected === p.date ? null : (p.date ?? null))}
+                onClick={() => {
+                  if (dragMovedRef.current) return;
+                  onSelect(selected === p.date ? null : (p.date ?? null));
+                }}
               >
                 {p.value > 0 && (
                   <span
@@ -554,7 +620,7 @@ export function BarChart({
                     ? p.date
                       ? `${Number(p.date.slice(5, 7))}月`
                       : ""
-                    : (p.date?.slice(5).replace("-", ".") ?? "");
+                    : (p.date?.slice(8, 10) ?? "");
             return (
               <div key={p.date} className="flex min-w-0 flex-1 justify-center">
                 <span
@@ -599,6 +665,58 @@ function FridayInline({ ts }: { ts: number }) {
   return (
     <span className="inline-flex shrink-0 items-center rounded-[3px] bg-[#ffe1ec] px-1 text-[9px] font-semibold leading-[12px] text-[#d63368]">
       周五
+    </span>
+  );
+}
+
+/** 窄屏单行记录中间的投喂箭头：上方时间、下方日期（不显示年份） */
+function FeedArrow({ ts, hideFriday }: { ts: number; hideFriday?: boolean }) {
+  const friday = !hideFriday && isFriday(ts);
+  return (
+    <span className="mx-2 flex shrink-0 flex-col items-center justify-center leading-none">
+      <span className="text-[9px] tabular-nums text-black/50 translate-x-1">{timeOf(ts)}</span>
+      <span className="flex items-center justify-center gap-0.5">
+        {/* 固定 12px 宽的槽位保证箭头位置不变；badge 绝对定位，不撑高这一行，避免拉开与时间/日期的间距 */}
+        <span className="relative h-1.5 w-3 shrink-0">
+          {friday && (
+            <span className="absolute left-1/2 top-1/2 flex w-3 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-[3px] bg-[#ffe1ec] py-1 text-[8px] font-semibold leading-[9px] text-[#d63368]">
+              <span>周</span>
+              <span>五</span>
+            </span>
+          )}
+        </span>
+        <svg
+          viewBox="0 0 40 10"
+          preserveAspectRatio="none"
+          className="-my-0.5 h-2.5 w-8 text-black/60"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden
+        >
+          <path d="M1 5h36M33 2l4 3-4 3" vectorEffect="non-scaling-stroke" />
+        </svg>
+      </span>
+      <span className="text-[9px] tabular-nums text-black/45 translate-x-1">{dotDate(ts).slice(5)}</span>
+    </span>
+  );
+}
+
+/** 窄屏记录行末端的礼物图标：固定占位保证各行图标水平对齐；数量 >1 时在右上角贴一个纯数字（不带 ×） */
+function NarrowGiftIcons({ count, src, alt }: { count: number; src?: string; alt?: string }) {
+  const n = Math.max(1, Math.floor(count) || 1);
+  const iconSrc = src || GIFT_IMG;
+  const iconAlt = alt || "浪漫城堡";
+  return (
+    <span className="relative flex w-5 shrink-0 items-center justify-center">
+      <GiftIcon src={iconSrc} alt={iconAlt} size={20} />
+      {n > 1 && (
+        <span className="absolute -right-1 -top-1 text-[9px] font-semibold leading-none tabular-nums text-[#8a5a00]">
+          {n}
+        </span>
+      )}
     </span>
   );
 }
@@ -699,24 +817,26 @@ export function TimeRecordRow({
         </div>
       )}
 
-      <div
-        className={`${compactNarrow ? "hidden sm:flex" : "flex"} flex-wrap items-center gap-x-2 gap-y-1.5 py-2.5`}
-      >
-        {/* 日期 / 时间 / 周五：窄屏独占一行并在最右带城堡图标，宽屏固定宽度与内容同行 */}
+      {/* 窄屏时间排序：单行（用户 badge | 时间/箭头/日期 | 主播 badge | 礼物图标） */}
+      {!compactNarrow && (
+        <div className="flex items-center gap-1 py-2.5 sm:hidden">
+          <span className="flex min-w-0 flex-1 items-center overflow-hidden">{left}</span>
+          <FeedArrow ts={rec.ts} hideFriday={hideFriday} />
+          <span className="flex min-w-0 flex-1 items-center overflow-hidden">{right}</span>
+          <NarrowGiftIcons count={rec.count ?? 1} src={giftSrc} alt={giftName} />
+        </div>
+      )}
+
+      <div className="hidden flex-wrap items-center gap-x-2 gap-y-1.5 py-2.5 sm:flex">
+        {/* 日期 / 时间 / 周五：宽屏固定宽度与内容同行 */}
         <div
           className={`flex w-full shrink-0 items-center gap-1.5 text-[12px] leading-5 text-black/45 ${DATE_COL} sm:text-[13px]`}
         >
           <span className="tabular-nums">{dotDate(rec.ts)}</span>
           <span className="tabular-nums text-black/55">{timeOf(rec.ts)}</span>
           {!hideFriday && <FridaySlot ts={rec.ts} />}
-          {/* 窄屏：城堡图标移到本行最右；固定宽度左对齐，保证第一个图标位置一致 */}
-          <span className="ml-auto flex w-[76px] shrink-0 items-center justify-start sm:hidden">
-            <CastleIcons count={rec.count ?? 1} src={giftSrc} alt={giftName} />
-          </span>
         </div>
 
-        {/* 窄屏第二行：用户 badge | 投喂（居中） | 主播 badge */}
-        <BadgeSlots wide={false} gapEm={0.75} left={left} center="投喂" right={right} />
         {/* 宽屏：与日期同行，投喂位于日期块与城堡图标之间的中心 */}
         <BadgeSlots wide gapEm={1} left={left} center="投喂" right={right} />
 
@@ -1045,6 +1165,7 @@ export function HistoryModal({
                 rec={rec}
                 hideSender={isUser}
                 hideAnchor={!isUser}
+                compactNarrow
                 giftSrc={giftSrc}
                 giftName={giftName}
                 variant={variant}

@@ -12,7 +12,27 @@ const DATA_DIR = path.join(process.cwd(), ".data", "bao");
 const FILE = path.join(DATA_DIR, "board-config.json");
 const CACHE_MS = 5_000;
 
-type BoardConfig = { startDate: string | null };
+type BoardConfig = {
+  startDate: string | null;
+  /** 屏蔽的送礼用户 UID：记录仍会保存，但不展示、不计入统计 */
+  blockedUserUids: number[];
+  /** 屏蔽的主播 UID：同上 */
+  blockedAnchorUids: number[];
+};
+
+function emptyConfig(): BoardConfig {
+  return { startDate: null, blockedUserUids: [], blockedAnchorUids: [] };
+}
+
+function normalizeUidList(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const out: number[] = [];
+  for (const v of raw) {
+    const n = Math.floor(Number(v));
+    if (Number.isFinite(n) && n > 0 && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
 
 let cache: BoardConfig | null = null;
 let cachedAt = 0;
@@ -39,12 +59,26 @@ export function normalizeStartDate(raw: unknown): string | null | undefined {
 async function readConfig(): Promise<BoardConfig> {
   try {
     const raw = await fs.readFile(FILE, "utf8");
-    const parsed = JSON.parse(raw) as { startDate?: unknown };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
     const startDate = normalizeStartDate(parsed?.startDate);
-    return { startDate: startDate ?? null };
+    return {
+      startDate: startDate ?? null,
+      blockedUserUids: normalizeUidList(parsed?.blockedUserUids),
+      blockedAnchorUids: normalizeUidList(parsed?.blockedAnchorUids),
+    };
   } catch {
-    return { startDate: null };
+    return emptyConfig();
   }
+}
+
+/** 原子写入并刷新缓存 */
+async function writeConfig(config: BoardConfig): Promise<void> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const tmp = `${FILE}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(config, null, 2), "utf8");
+  await fs.rename(tmp, FILE);
+  cache = config;
+  cachedAt = Date.now();
 }
 
 /** 读取起始日期（短缓存；admin 写入后会立即刷新缓存） */
@@ -67,13 +101,8 @@ export async function setBaoStartDate(
   if (startDate === undefined) {
     return { ok: false, message: "日期格式不正确，应为 YYYY-MM-DD", startDate: cache?.startDate ?? null };
   }
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const payload: BoardConfig = { startDate };
-  const tmp = `${FILE}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(payload, null, 2), "utf8");
-  await fs.rename(tmp, FILE);
-  cache = payload;
-  cachedAt = Date.now();
+  const current = await readConfig();
+  await writeConfig({ ...current, startDate });
   return {
     ok: true,
     message: startDate
@@ -86,4 +115,60 @@ export async function setBaoStartDate(
 /** 记录是否在统计范围内（date 为 Asia/Shanghai 的 YYYY-MM-DD） */
 export function inRange(date: string, startDate: string | null): boolean {
   return !startDate || date >= startDate;
+}
+
+/* ---------------- 屏蔽用户/主播 ---------------- */
+
+export type BaoBlocklist = { users: number[]; anchors: number[] };
+
+export async function loadBaoBlocklist(force = false): Promise<BaoBlocklist> {
+  if (!force && cache && Date.now() - cachedAt < CACHE_MS) {
+    return { users: cache.blockedUserUids, anchors: cache.blockedAnchorUids };
+  }
+  cache = await readConfig();
+  cachedAt = Date.now();
+  return { users: cache.blockedUserUids, anchors: cache.blockedAnchorUids };
+}
+
+/** 同步读取已加载的屏蔽列表（未加载时返回空） */
+export function getBaoBlocklistCached(): BaoBlocklist {
+  return cache
+    ? { users: cache.blockedUserUids, anchors: cache.blockedAnchorUids }
+    : { users: [], anchors: [] };
+}
+
+/** 用作 stats 缓存 key，屏蔽列表变化时强制重算 */
+export function blocklistKey(block: BaoBlocklist): string {
+  return `${block.users.join(",")}|${block.anchors.join(",")}`;
+}
+
+/** 记录是否命中屏蔽列表（用于统计/列表过滤，不影响落库） */
+export function makeBlockedMatcher(
+  block: BaoBlocklist,
+): (rec: { senderUid?: number; anchorUid?: number }) => boolean {
+  const users = new Set(block.users);
+  const anchors = new Set(block.anchors);
+  return (rec) =>
+    (rec.senderUid != null && users.has(rec.senderUid)) ||
+    (rec.anchorUid != null && anchors.has(rec.anchorUid));
+}
+
+/** 添加/移除屏蔽 UID */
+export async function setBaoBlockUid(
+  kind: "user" | "anchor",
+  rawUid: unknown,
+  blocked: boolean,
+): Promise<{ ok: boolean; message: string }> {
+  const uid = Math.floor(Number(rawUid));
+  if (!Number.isFinite(uid) || uid <= 0) return { ok: false, message: "UID 必须是正整数" };
+  const label = kind === "user" ? "用户" : "主播";
+  const current = await readConfig();
+  const field = kind === "user" ? "blockedUserUids" : "blockedAnchorUids";
+  const list = current[field];
+  const exists = list.includes(uid);
+  if (blocked && exists) return { ok: true, message: `UID ${uid} 已在屏蔽列表中` };
+  if (!blocked && !exists) return { ok: true, message: `UID ${uid} 不在屏蔽列表中` };
+  const next = blocked ? [...list, uid] : list.filter((x) => x !== uid);
+  await writeConfig({ ...current, [field]: next });
+  return { ok: true, message: blocked ? `已屏蔽${label} UID ${uid}` : `已取消屏蔽${label} UID ${uid}` };
 }

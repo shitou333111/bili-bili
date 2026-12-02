@@ -155,6 +155,40 @@ export type BaoListenerAdminSnapshot = {
   monitor: BaoMonitorSnapshot;
   /** 榜单起始日期（admin 可改） */
   startDate: string | null;
+  /** 可补录的合成礼物目标（admin 勾选的活动 → 最大产物礼物） */
+  synthTargets: BaoSynthTargetOption[];
+  /** 已屏蔽的送礼用户 UID（记录仍保存，但不展示/统计） */
+  blockedUsers: number[];
+  /** 已屏蔽的主播 UID（记录仍保存，但不展示/统计） */
+  blockedAnchors: number[];
+};
+
+/** 手动补录表单可选的合成礼物目标 */
+export type BaoSynthTargetOption = {
+  activityId: string;
+  activityName: string;
+  giftName: string;
+  giftId: number;
+};
+
+/**
+ * 手动补录一条漏掉的记录（监听异常时使用）。
+ * 只填两个 UID 即可：昵称 / 头像 / 房间号由服务端按 UID 查询，
+ * id / date / text / link 也由服务端推导，且 UID 合并不会因改名而分裂。
+ */
+export type BaoManualRecordInput = {
+  kind: "castle" | "synth";
+  /** YYYY-MM-DD（北京时间） */
+  date: string;
+  /** HH:mm 或 HH:mm:ss（北京时间） */
+  time: string;
+  /** 送礼用户 UID（昵称/头像由服务端解析） */
+  senderUid: number;
+  /** 收礼主播 UID（昵称/头像/房间号由服务端解析） */
+  anchorUid: number;
+  /** 合成礼物必填：对应 admin 配置里的活动 id */
+  activityId?: string;
+  count: number;
 };
 
 export type BaoStats = {

@@ -2,7 +2,15 @@ import { createHash } from "node:crypto";
 import { baoStore, shanghaiDate } from "./store";
 import { loadListenerAccountPool } from "./accounts";
 import { baoMonitor } from "./monitor";
-import { getBaoStartDateCached, inRange, loadBaoStartDate } from "./settings";
+import {
+  blocklistKey,
+  getBaoBlocklistCached,
+  getBaoStartDateCached,
+  inRange,
+  loadBaoBlocklist,
+  loadBaoStartDate,
+  makeBlockedMatcher,
+} from "./settings";
 import { matchSynthTarget, parseGiftCount } from "@/lib/synth/targets";
 import { synthStore } from "@/lib/synth/store";
 import type { SynthGiftRecord, SynthIdentityPatch, SynthTarget } from "@/lib/synth/types";
@@ -1246,6 +1254,17 @@ class BaoService {
     });
   }
 
+  /**
+   * 管理后台补录：走 service 内部同一份 store 写入，避免 Turbopack 分包后
+   * admin 路由直接 import 的 store 与榜单接口读取的 store 不是同一个实例。
+   * 返回 false 表示同一 id 的记录已存在（重复补录不会重复写入）。
+   */
+  async addRecord(record: BaoCastleRecord): Promise<boolean> {
+    const added = await baoStore.add(record);
+    if (added) this.refresh();
+    return added;
+  }
+
   /** 榜单口径变化（如起始日期）时通知等待中的页面立即刷新 */
   refresh(): void {
     this.generation++;
@@ -1254,29 +1273,34 @@ class BaoService {
 
   snapshot(): BaoSnapshot {
     const startDate = getBaoStartDateCached();
+    const block = getBaoBlocklistCached();
+    const blocked = makeBlockedMatcher(block);
     return {
       generation: this.generation,
       listener: { ...this.state, connectedRooms: [...this.state.connectedRooms] },
-      recent: baoStore.recent(30, startDate),
-      stats: baoStore.stats(startDate),
+      recent: baoStore.recent(30, startDate, blocked),
+      stats: baoStore.stats(startDate, blocked, blocklistKey(block)),
     };
   }
 
   /** 供统计/记录接口使用：必须走同一个全局 service 实例，避免 Turbopack 分包导致 store 两份 */
   async allRecords(): Promise<BaoCastleRecord[]> {
     await baoStore.ensureLoaded();
-    const startDate = await loadBaoStartDate();
-    return startDate ? baoStore.all().filter((r) => inRange(r.date, startDate)) : baoStore.all();
+    const [startDate, block] = await Promise.all([loadBaoStartDate(), loadBaoBlocklist()]);
+    const blocked = makeBlockedMatcher(block);
+    return baoStore.all().filter((r) => inRange(r.date, startDate) && !blocked(r));
   }
 
   async list(q: string, limit: number, offset: number) {
     await baoStore.ensureLoaded();
-    const startDate = await loadBaoStartDate();
-    return baoStore.list(q, limit, offset, startDate);
+    const [startDate, block] = await Promise.all([loadBaoStartDate(), loadBaoBlocklist()]);
+    return baoStore.list(q, limit, offset, startDate, makeBlockedMatcher(block));
   }
 
   health(): BaoListenerHealth {
     const startDate = getBaoStartDateCached();
+    const block = getBaoBlocklistCached();
+    const blocked = makeBlockedMatcher(block);
     return {
       enabled: this.state.enabled,
       connected: this.state.connected,
@@ -1292,8 +1316,8 @@ class BaoService {
       noticeCount: this.state.noticeCount,
       reconnects: this.state.reconnects,
       lastError: this.state.lastError,
-      total: baoStore.stats(startDate).total,
-      latestAt: baoStore.recent(1, startDate)[0]?.ts ?? null,
+      total: baoStore.stats(startDate, blocked, blocklistKey(block)).total,
+      latestAt: baoStore.recent(1, startDate, blocked)[0]?.ts ?? null,
       accountLabel: this.activeAccountLabel,
       accountSource: this.activeAccountSource,
       accountRole: this.activeAccountRole,
@@ -1313,7 +1337,8 @@ export function getBaoService(): BaoService {
   } else if (
     typeof G.__baoService.replaySynthNotices !== "function" ||
     typeof G.__baoService.enrichSynthIdentities !== "function" ||
-    typeof G.__baoService.refresh !== "function"
+    typeof G.__baoService.refresh !== "function" ||
+    typeof G.__baoService.addRecord !== "function"
   ) {
     // Turbopack 热更新后缓存的实例还是旧类创建的：把新原型挂上去。
     // 只换原型不换实例，已建立的飘屏连接与全部状态都保留。

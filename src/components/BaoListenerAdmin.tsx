@@ -85,6 +85,20 @@ const KIND_TEXT: Record<BaoAnomalyWindow["kind"], string> = {
   silent: "收不到飘屏",
 };
 
+/** 补录表单默认值：按北京时间取当前日期/时间 */
+const BJ_DAY_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const BJ_TIME_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
 type Candidate = {
   key: string;
   label: string;
@@ -110,6 +124,19 @@ export default function BaoListenerAdmin() {
     uname: string;
     face: string;
   } | null>(null);
+  /** 手动补录表单 */
+  const [manual, setManual] = useState(() => ({
+    kind: "castle" as "castle" | "synth",
+    date: BJ_DAY_FMT.format(new Date()),
+    time: BJ_TIME_FMT.format(new Date()),
+    senderUid: "",
+    anchorUid: "",
+    activityId: "",
+    count: "1",
+  }));
+  /** 屏蔽用户/主播 */
+  const [blockKind, setBlockKind] = useState<"user" | "anchor">("user");
+  const [blockUid, setBlockUid] = useState("");
 
   const load = useCallback(async (silent = false) => {
     try {
@@ -197,6 +224,58 @@ export default function BaoListenerAdmin() {
       }
     },
     [],
+  );
+
+  /** 提交补录：只发送两个 UID，昵称/头像/房间号与 id/文案/链接都由服务端生成 */
+  const submitManual = useCallback(async () => {
+    const record = {
+      kind: manual.kind,
+      date: manual.date,
+      time: manual.time,
+      senderUid: Number(manual.senderUid),
+      anchorUid: Number(manual.anchorUid),
+      activityId: manual.kind === "synth" ? manual.activityId : undefined,
+      count: Number(manual.count),
+    };
+    if (!Number.isInteger(record.senderUid) || record.senderUid <= 0) {
+      showToast("请填写用户 UID", "error");
+      return;
+    }
+    if (!Number.isInteger(record.anchorUid) || record.anchorUid <= 0) {
+      showToast("请填写主播 UID", "error");
+      return;
+    }
+    if (!Number.isFinite(record.count) || record.count < 1) {
+      showToast("数量必须是 ≥1 的整数", "error");
+      return;
+    }
+    if (record.kind === "synth" && !record.activityId) {
+      showToast("请选择合成活动", "error");
+      return;
+    }
+    const ok = await post({ action: "addRecord", record });
+    if (ok) {
+      setManual((m) => ({ ...m, count: "1" }));
+    }
+  }, [manual, post]);
+
+  /** 添加屏蔽 UID：记录仍保存，只是不再展示/统计 */
+  const submitBlock = useCallback(async () => {
+    const uid = Math.floor(Number(blockUid));
+    if (!Number.isFinite(uid) || uid <= 0) {
+      showToast("请输入有效的 UID", "error");
+      return;
+    }
+    const ok = await post({ action: "addBlock", blockKind, uid });
+    if (ok) setBlockUid("");
+  }, [blockKind, blockUid, post]);
+
+  /** 取消屏蔽 */
+  const removeBlock = useCallback(
+    async (kind: "user" | "anchor", uid: number) => {
+      await post({ action: "removeBlock", blockKind: kind, uid });
+    },
+    [post],
   );
 
   /** 会话账号先走凭证校验/刷新，确保保存的是当前有效的 Cookie */
@@ -389,6 +468,184 @@ export default function BaoListenerAdmin() {
                 {data?.startDate ? `当前：${data.startDate}（含当天）` : "当前：未设置（统计全部历史数据）"}
               </span>
             </div>
+          </div>
+
+          {/* 屏蔽用户/主播：监听与落库照常，只是不展示、不统计 */}
+          <div className="rounded-lg border border-black/10 p-2 space-y-1.5">
+            <span className="text-[11px] font-medium">屏蔽用户 / 主播</span>
+            <p className="text-[10px] text-black/40">
+              飘屏监听与落库照常进行；被屏蔽的 UID 不会出现在城堡榜/合成榜，也不计入任何统计。点击下方 UID 可取消屏蔽。
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                value={blockKind}
+                onChange={(e) => setBlockKind(e.target.value === "anchor" ? "anchor" : "user")}
+                className="rounded border border-black/10 bg-white px-2 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+              >
+                <option value="user">用户 UID</option>
+                <option value="anchor">主播 UID</option>
+              </select>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={blockUid}
+                placeholder="输入 UID"
+                onChange={(e) => setBlockUid(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void submitBlock();
+                }}
+                className="w-32 rounded border border-black/10 bg-white px-2 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+              />
+              <button
+                type="button"
+                onClick={() => void submitBlock()}
+                disabled={saving}
+                className="rounded border border-red-500/30 bg-red-500/[0.06] px-2.5 py-1 text-[11px] text-red-500 transition hover:bg-red-500/10 disabled:opacity-40"
+              >
+                屏蔽
+              </button>
+            </div>
+            {data?.blockedUsers.length || data?.blockedAnchors.length ? (
+              <div className="space-y-1">
+                {data.blockedUsers.length ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] text-black/40">用户：</span>
+                    {data.blockedUsers.map((uid) => (
+                      <button
+                        key={`u:${uid}`}
+                        type="button"
+                        onClick={() => void removeBlock("user", uid)}
+                        disabled={saving}
+                        title="点击取消屏蔽"
+                        className="rounded-full border border-black/10 bg-black/[0.03] px-2 py-0.5 text-[10px] text-black/60 transition hover:border-red-300 hover:text-red-500 disabled:opacity-40"
+                      >
+                        {uid} ✕
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {data.blockedAnchors.length ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] text-black/40">主播：</span>
+                    {data.blockedAnchors.map((uid) => (
+                      <button
+                        key={`a:${uid}`}
+                        type="button"
+                        onClick={() => void removeBlock("anchor", uid)}
+                        disabled={saving}
+                        title="点击取消屏蔽"
+                        className="rounded-full border border-black/10 bg-black/[0.03] px-2 py-0.5 text-[10px] text-black/60 transition hover:border-red-300 hover:text-red-500 disabled:opacity-40"
+                      >
+                        {uid} ✕
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <p className="text-[10px] text-black/35">当前没有被屏蔽的用户/主播。</p>
+            )}
+          </div>
+
+          {/* 手动补录：监听异常时补齐漏掉的城堡/合成记录 */}
+          <div className="rounded-lg border border-black/10 p-2 space-y-1.5">
+            <span className="text-[11px] font-medium">手动补录记录</span>
+            <p className="text-[10px] text-black/40">
+              监听断连/崩溃时补齐漏掉的数据。时间按北京时间；只需填用户 UID 和主播 UID，昵称/头像/房间号由服务端自动获取，且按 UID 合并，改名不会拆分榜单。
+            </p>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              <label className="flex items-center gap-1 text-[10px] text-black/50">
+                类型
+                <select
+                  value={manual.kind}
+                  onChange={(e) =>
+                    setManual((m) => ({
+                      ...m,
+                      kind: e.target.value === "synth" ? "synth" : "castle",
+                    }))
+                  }
+                  className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+                >
+                  <option value="castle">浪漫城堡</option>
+                  <option value="synth">合成礼物</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-1 text-[10px] text-black/50">
+                日期
+                <input
+                  type="date"
+                  value={manual.date}
+                  onChange={(e) => setManual((m) => ({ ...m, date: e.target.value }))}
+                  className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+                />
+              </label>
+              <label className="flex items-center gap-1 text-[10px] text-black/50">
+                时间
+                <input
+                  type="time"
+                  value={manual.time}
+                  onChange={(e) => setManual((m) => ({ ...m, time: e.target.value }))}
+                  className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+                />
+              </label>
+              <label className="flex items-center gap-1 text-[10px] text-black/50">
+                数量
+                <input
+                  type="number"
+                  min={1}
+                  value={manual.count}
+                  onChange={(e) => setManual((m) => ({ ...m, count: e.target.value }))}
+                  className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+                />
+              </label>
+              <label className="flex items-center gap-1 text-[10px] text-black/50">
+                用户 UID
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={manual.senderUid}
+                  placeholder="送礼用户 UID"
+                  onChange={(e) => setManual((m) => ({ ...m, senderUid: e.target.value }))}
+                  className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+                />
+              </label>
+              <label className="flex items-center gap-1 text-[10px] text-black/50">
+                主播 UID
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={manual.anchorUid}
+                  placeholder="收礼主播 UID"
+                  onChange={(e) => setManual((m) => ({ ...m, anchorUid: e.target.value }))}
+                  className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+                />
+              </label>
+              {manual.kind === "synth" && (
+                <label className="flex items-center gap-1 text-[10px] text-black/50 sm:col-span-2">
+                  合成活动
+                  <select
+                    value={manual.activityId}
+                    onChange={(e) => setManual((m) => ({ ...m, activityId: e.target.value }))}
+                    className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+                  >
+                    <option value="">请选择活动</option>
+                    {(data?.synthTargets ?? []).map((t) => (
+                      <option key={t.activityId} value={t.activityId}>
+                        {t.activityName} · {t.giftName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void submitManual()}
+              disabled={saving}
+              className="rounded border border-[#00a1d6]/40 bg-[#00a1d6]/5 px-3 py-1 text-[11px] text-[#00a1d6] transition hover:bg-[#00a1d6]/10 disabled:opacity-40"
+            >
+              {saving ? "补录中…" : "补录"}
+            </button>
           </div>
 
           {/* 监听主账号 */}
