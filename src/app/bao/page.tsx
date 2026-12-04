@@ -5,7 +5,7 @@ import { getSynthTargets } from "@/lib/synth/targets";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "B瓜 · 飘屏礼物统计",
+  title: "B瓜 · 城堡榜 合成榜",
   description: "24 小时监听 B站全站飘屏广播，统计浪漫城堡与合成活动最大礼物的送礼用户与收礼主播。",
 };
 

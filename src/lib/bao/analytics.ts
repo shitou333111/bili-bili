@@ -11,8 +11,10 @@ import type {
 } from "./types";
 
 const DAY_MS = 86_400_000;
-/** 折线图按 5 分钟分桶（一天 288 桶） */
-const BUCKET_MS = 5 * 60_000;
+/** 折线图按 10 分钟分桶（一天 144 桶） */
+const BUCKET_MINUTES = 10;
+const BUCKET_MS = BUCKET_MINUTES * 60_000;
+const BUCKETS_PER_DAY = (24 * 60) / BUCKET_MINUTES;
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -120,16 +122,17 @@ export function periodCounts(records: BaoCastleRecord[]): BaoPeriodCounts {
 }
 
 function lineChart(date: string, records: BaoCastleRecord[]): BaoChart {
-  const values = new Array<number>(288).fill(0);
+  const values = new Array<number>(BUCKETS_PER_DAY).fill(0);
   const startTs = Date.parse(`${date}T00:00:00+08:00`);
   for (const rec of records) {
     if (rec.date !== date) continue;
     const bucket = Math.floor((rec.ts - startTs) / BUCKET_MS);
-    if (bucket >= 0 && bucket < 288) values[bucket] += countOf(rec);
+    if (bucket >= 0 && bucket < BUCKETS_PER_DAY) values[bucket] += countOf(rec);
   }
   const points = values.map((value, bucket) => {
-    const h = Math.floor((bucket * 5) / 60);
-    const m = (bucket * 5) % 60;
+    const minutes = bucket * BUCKET_MINUTES;
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
     return { label: `${pad(h)}:${pad(m)}`, bucket, value };
   });
   return { kind: "line", points, firstDate: date, lastDate: date };
@@ -344,8 +347,12 @@ function groupRecords(
       };
     }
   }
+  // 礼物数量、对端数量都相同时，先出现记录的一方排前面（按首次记录时间升序）
   return [...map.values()].sort(
-    (a, b) => b.castleCount - a.castleCount || b.lastTs - a.lastTs,
+    (a, b) =>
+      b.castleCount - a.castleCount ||
+      b.counterpartCount - a.counterpartCount ||
+      a.firstTs - b.firstTs,
   );
 }
 

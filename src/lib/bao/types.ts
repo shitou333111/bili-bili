@@ -227,7 +227,7 @@ export type BaoChartPoint = {
   label: string;
   /** 完整日期 YYYY-MM-DD（柱状图用） */
   date?: string;
-  /** 折线图 5 分钟桶序号 0-287 */
+  /** 折线图 10 分钟桶序号 0-143 */
   bucket?: number;
   value: number;
 };

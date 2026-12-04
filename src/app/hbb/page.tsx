@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import SiteHomeButton from "@/components/SiteHomeButton";
 import BulbIcon from "@/components/BulbIcon";
+import { faceThumb } from "@/lib/face-thumb";
 import { biliSpaceWebUrl, openBiliSpace } from "@/lib/bili-space";
 import {
   ALL_BLIND_CARD,
@@ -125,7 +126,7 @@ function Segmented<T extends string>({
 
 function Avatar({ face, name }: { face?: string; name: string }) {
   const [broken, setBroken] = useState(false);
-  const url = normalizeFace(face);
+  const url = faceThumb(normalizeFace(face), 48);
   if (!url || broken) {
     return (
       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#ece7f7] text-[11px] font-semibold text-[#5b3fa8]">
@@ -277,6 +278,8 @@ export default function HeiBaiPage() {
   const [spinning, setSpinning] = useState(false);
   // 「全部盲盒」标题灯泡：展开参与统计的盲盒图标+名称，点击灯泡或页面其它区域关闭
   const [bulbCard, setBulbCard] = useState<string | null>(null);
+  // 标题「黑白榜」左侧灯泡：展开页面底部那条榜单说明
+  const [titleTip, setTitleTip] = useState(false);
   const inFlight = useRef<Set<string>>(new Set());
   const spinTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -292,11 +295,14 @@ export default function HeiBaiPage() {
 
   // 灯泡提示层：点击页面其它区域关闭
   useEffect(() => {
-    if (!bulbCard) return;
-    const close = () => setBulbCard(null);
+    if (!bulbCard && !titleTip) return;
+    const close = () => {
+      setBulbCard(null);
+      setTitleTip(false);
+    };
     document.addEventListener("click", close);
     return () => document.removeEventListener("click", close);
-  }, [bulbCard]);
+  }, [bulbCard, titleTip]);
   // 支持 /hbb?mode=...：APP 内从不同入口打开时，直接定位到对应榜单
   useEffect(() => {
     const m = new URLSearchParams(window.location.search).get("mode");
@@ -430,9 +436,25 @@ export default function HeiBaiPage() {
       <div className="mx-auto w-full max-w-[1440px] px-2 pb-16 pt-6 sm:px-4 sm:pt-8">
         {/* 顶部：窄屏均匀分布、宽屏居中；三个独立单选按钮 + 圆环刷新按钮 */}
         <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-2 px-1 sm:justify-center sm:gap-x-3 sm:px-0 lg:gap-x-5">
-          <span className="shrink-0 whitespace-nowrap text-[15px] font-semibold tracking-[0.06em] text-black/55 sm:text-[17px]">
-            黑白榜
-          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="榜单说明"
+              title="榜单说明"
+              onClick={(e) => {
+                e.stopPropagation();
+                setTitleTip((prev) => !prev);
+              }}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition ${
+                titleTip ? "bg-amber-300/60" : "hover:bg-amber-200/50"
+              }`}
+            >
+              <BulbIcon className="h-4 w-4" />
+            </button>
+            <span className="whitespace-nowrap text-[15px] font-semibold tracking-[0.06em] text-black/55 sm:text-[17px]">
+              黑白榜
+            </span>
+          </div>
           {MODES.map((m) => {
             const active = mode === m.key;
             return (
@@ -472,6 +494,25 @@ export default function HeiBaiPage() {
             </svg>
           </button>
         </div>
+
+        {/* 标题灯泡说明：内容与页面底部备注一致，「点击此处」直达网站首页 */}
+        {titleTip && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mx-auto mt-3 max-w-[760px] rounded-xl border border-[#f0b429]/45 bg-[#fff7e0] px-3 py-2 text-center text-[12px] leading-5 text-black/70"
+          >
+            榜单仅供娱乐，只统计了使用【B瓜】软件的用户。如果想上榜，
+            <a
+              href="https://bili-bili.icu"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-[#b26a00] underline decoration-[#b26a00]/40 underline-offset-2 hover:text-[#8f5400]"
+            >
+              点击此处
+            </a>
+            ，使用软件查看自己的数据。
+          </div>
+        )}
 
         {metaError && (
           <div className="mt-5 rounded-2xl border border-[#e0523f]/20 bg-[#e0523f]/[0.06] px-4 py-3 text-[13px] text-[#b23c2c]">

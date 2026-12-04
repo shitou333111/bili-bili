@@ -563,9 +563,9 @@ function CastleAnchorListModal({
 // B站 抓取速率档位（req/s）：只影响从 B站 拉取数据的节奏。
 // 实测阈值落在 (3, 4] req/s —— 2/3 各连发 3 分钟零 412，4 req/s 第 63 秒被拦。
 const FETCH_RATE_PRESETS: Array<{ label: string; rate: number; hint: string }> = [
-  { label: "稳但慢", rate: 2, hint: "最不容易被限流" },
-  { label: "平衡", rate: 3, hint: "默认，贴着安全线" },
-  { label: "快不稳", rate: 4, hint: "可能被 B站 拦截" },
+  { label: "稳但慢", rate: 1, hint: "最不容易被限流" },
+  { label: "平衡", rate: 2, hint: "默认，速度与风控平衡" },
+  { label: "快不稳", rate: 3, hint: "接近限流线，可能被拦截" },
 ];
 const FETCH_RATE_OPTIONS = FETCH_RATE_PRESETS.map((p) => p.rate);
 

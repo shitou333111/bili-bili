@@ -134,9 +134,9 @@ export type AnchorGiftsResult = {
 //    3 req/s 连发 30 分钟（5401 次）零 412、延迟平稳（76ms，无软降速）；
 //    4 req/s 第 63 秒（252 次）被拦；5 req/s 第 39 秒（196 次）被拦；10~12.6 req/s 几十秒被拦。
 //    → 触发点在"60 秒窗口内约 200 次请求"附近：3 req/s = 180 次/分，只剩约 10% 余量。
-//      因此 3 req/s 是"贴着线"的默认值（速度优先），2 req/s（120 次/分）才是宽裕档位。
+//      因此默认档位用 2 req/s（120 次/分），3 req/s 仅作为"快不稳"档供手动选择。
 //  - 超额后惩罚阶梯递增（0s → 61s → 851s → 15min 以上），恢复需静置 15~25 分钟。
-export const DEFAULT_FETCH_RATE = 3; // req/s（速度优先）
+export const DEFAULT_FETCH_RATE = 2; // req/s（默认「平衡」档）
 export const MIN_FETCH_RATE = 1;
 export const MAX_FETCH_RATE = 12;
 /** 速率档位持久化键（localStorage），保证冷启动自动刷新也能读到用户选择。 */

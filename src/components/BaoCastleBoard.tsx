@@ -18,6 +18,7 @@ import {
 } from "react";
 import SiteHomeButton from "@/components/SiteHomeButton";
 import AccuracyTipButton from "@/components/AccuracyTipButton";
+import { faceThumb } from "@/lib/face-thumb";
 import type {
   BaoCastleRecord,
   BaoChart,
@@ -31,6 +32,8 @@ import type {
 const TZ = "Asia/Shanghai";
 const GIFT_IMG = "https://s1.hdslb.com/bfs/live/4ee13c275e13b0a7404bd8af035775db3c721b86.png";
 export const PAGE_SIZE = 80;
+/** 折线图分桶粒度：10 分钟（与服务端 buildStats 一致） */
+const CHART_BUCKET_MS = 10 * 60_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const dayFmt = new Intl.DateTimeFormat("en-CA", {
@@ -135,7 +138,7 @@ function Avatar({
   name?: string;
   size?: number;
 }) {
-  const url = toHttps(src);
+  const url = faceThumb(toHttps(src), size * 2);
   if (url) {
     return (
       <img
@@ -143,6 +146,8 @@ function Avatar({
         alt={name || "头像"}
         referrerPolicy="no-referrer"
         draggable={false}
+        loading="lazy"
+        decoding="async"
         className="shrink-0 rounded-full object-cover ring-1 ring-black/5"
         style={{ width: size, height: size }}
       />
@@ -322,7 +327,16 @@ function Chevron({ open }: { open: boolean }) {
 
 /* ---------------- 图表 ---------------- */
 
-/** 折线图：5 分钟一个数据点，浅色面积填充，点击数据点筛选下方记录 */
+/**
+ * 对数刻度映射：数量级的差异用视觉高度表达，避免个别异常高峰把其余数据压到贴底。
+ * 0 仍映射为 0；max 为当前图表最大值。
+ */
+function logRatio(v: number, max: number): number {
+  if (v <= 0) return 0;
+  return Math.log1p(v) / Math.log1p(Math.max(1, max));
+}
+
+/** 折线图：5 分钟一个数据点，浅色面积填充，点击数据点筛选下方记录（纵轴为对数刻度） */
 function LineChart({
   chart,
   color,
@@ -346,7 +360,7 @@ function LineChart({
   const count = Math.max(1, values.length - 1);
   const perHour = values.length / 24;
   const x = (i: number) => (i / count) * W;
-  const y = (v: number) => TOP + innerH - (v / max) * innerH;
+  const y = (v: number) => TOP + innerH - logRatio(v, max) * innerH;
   const line = values
     .map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`)
     .join(" ");
@@ -369,7 +383,7 @@ function LineChart({
             d={line}
             fill="none"
             stroke={color}
-            strokeWidth={2}
+            strokeWidth={1.5}
             strokeLinejoin="round"
             strokeLinecap="round"
             vectorEffect="non-scaling-stroke"
@@ -563,7 +577,7 @@ export function BarChart({
       >
         <div className="flex items-end" style={{ height: BOX_H, gap }}>
           {points.map((p) => {
-            const hPx = p.value ? Math.max(2, (p.value / max) * AREA_H) : 2;
+            const hPx = p.value ? Math.max(2, logRatio(p.value, max) * AREA_H) : 2;
             const active = selected === p.date;
             /* 选中某根柱子后，其余柱子明显变淡，选中柱保持原色 */
             const dim = selected != null && !active && p.value > 0;
@@ -777,6 +791,8 @@ export function TimeRecordRow({
 }) {
   const showSender = !hideSender;
   const showAnchor = !hideAnchor;
+  /* 周五标记只属于城堡榜：合成活动页（含个人历史弹窗）一律不显示 */
+  const noFriday = hideFriday || variant === "synth";
   const senderBadge = (
     <PersonBadge kind="user" name={rec.sender} face={rec.senderFace} onClick={onUser} variant={variant} />
   );
@@ -796,7 +812,7 @@ export function TimeRecordRow({
             <span className="text-[10px] tabular-nums text-black/45">{dotDate(rec.ts)}</span>
             <span className="flex items-center gap-0.5">
               <span className="text-[10px] tabular-nums text-black/55">{timeOf(rec.ts)}</span>
-              {!hideFriday && <FridayInline ts={rec.ts} />}
+              {!noFriday && <FridayInline ts={rec.ts} />}
             </span>
           </span>
           {hideSender ? (
@@ -821,7 +837,7 @@ export function TimeRecordRow({
       {!compactNarrow && (
         <div className="flex items-center gap-1 py-2.5 sm:hidden">
           <span className="flex min-w-0 flex-1 items-center overflow-hidden">{left}</span>
-          <FeedArrow ts={rec.ts} hideFriday={hideFriday} />
+          <FeedArrow ts={rec.ts} hideFriday={noFriday} />
           <span className="flex min-w-0 flex-1 items-center overflow-hidden">{right}</span>
           <NarrowGiftIcons count={rec.count ?? 1} src={giftSrc} alt={giftName} />
         </div>
@@ -834,7 +850,7 @@ export function TimeRecordRow({
         >
           <span className="tabular-nums">{dotDate(rec.ts)}</span>
           <span className="tabular-nums text-black/55">{timeOf(rec.ts)}</span>
-          {!hideFriday && <FridaySlot ts={rec.ts} />}
+          {!noFriday && <FridaySlot ts={rec.ts} />}
         </div>
 
         {/* 宽屏：与日期同行，投喂位于日期块与城堡图标之间的中心 */}
@@ -881,6 +897,8 @@ export function GroupCard({
 }) {
   const otherKind = group.kind === "user" ? "anchor" : "user";
   const showMore = group.counterpartCount > 1;
+  /* 周五标记只属于城堡榜：合成活动页一律不显示 */
+  const noFriday = hideFriday || variant === "synth";
   /* 实测父 badge 宽度，写到根节点的 CSS 变量上，供展开记录里的“同上”箭头对准圆心。
      同一 badge 在窄屏/宽屏两套槽位里各渲染一次，隐藏那份宽度为 0，取最大值即可。 */
   const rootRef = useRef<HTMLDivElement>(null);
@@ -952,7 +970,7 @@ export function GroupCard({
               <span>{dotDate(group.firstTs)}</span>
               <span className="text-black/35">{dotDate(group.lastTs)}</span>
             </div>
-            {!hideFriday && <FridaySlot ts={group.firstTs} />}
+            {!noFriday && <FridaySlot ts={group.firstTs} />}
           </div>
           <BadgeSlots wide gapEm={1} left={leftNode} center="投喂" right={rightNode} />
           {/* 宽屏：城堡图标区与记录行同样的固定左边界 */}
@@ -1243,8 +1261,8 @@ export default function BaoCastleBoard() {
       rangeTo = rangeFrom + 86_400_000;
     }
   } else if (selSlot) {
-    rangeFrom = Date.parse(`${selSlot.date}T00:00:00+08:00`) + selSlot.bucket * 300_000;
-    rangeTo = rangeFrom + 300_000;
+    rangeFrom = Date.parse(`${selSlot.date}T00:00:00+08:00`) + selSlot.bucket * CHART_BUCKET_MS;
+    rangeTo = rangeFrom + CHART_BUCKET_MS;
   }
 
   /* 长轮询：新城堡立即刷新统计与列表 */
