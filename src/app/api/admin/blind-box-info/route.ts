@@ -72,6 +72,7 @@ export async function POST(request: Request) {
           gift_name: g.gift_name,
           price: g.price,
           gift_img: g.gift_img || getGiftImg(g.gift_id) || "",
+          chance: g.chance,
         })),
       },
     });

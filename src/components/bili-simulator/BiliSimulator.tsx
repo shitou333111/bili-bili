@@ -13,7 +13,7 @@ import { ensureGiftCatalogLoaded, getGiftList, getRoomGiftData } from "@/lib/gif
 import { getEffectsMap } from "@/lib/gift-effects-client";
 import { refreshGiftData, getGiftEffectsMap, loadGiftExtraIds } from "@/lib/gift-local-store";
 import { getPlatform } from "@/lib/platform";
-import { serverApiUrl } from "@/lib/server-api";
+import { serverApiUrl, serverFetch } from "@/lib/server-api";
 import LiveStreamBackground from "./LiveStreamBackground";
 import type { StreamerInfo } from "./liveStream";
 
@@ -77,7 +77,17 @@ type SimulatorStaticData = {
   gifts: Gift[];
   tabGifts: Record<string, Gift[]>;
   effectInfoMap: Map<number, GiftEffectInfo>;
-  blindboxConfig: Record<string, any>;
+  blindboxConfig: Record<string, BlindBoxConfigEntry>;
+  /** 静态盲盒配置（心动/幸运）：动态刷新时用于保留周五倍率等人工维护信息 */
+  staticBlindboxConfig: Record<string, BlindBoxConfigEntry>;
+};
+/** 盲盒配置条目（public/gift-blindbox.json 与 /api/blindbox-sim-config 共用结构） */
+type BlindBoxConfigEntry = {
+  name?: string;
+  mark?: string;
+  fridayMark?: string;
+  rewards?: Array<{ id: number; name: string; prob: number }>;
+  fridayRewards?: Array<{ id: number; name: string; prob: number }>;
 };
 let simulatorStaticData: SimulatorStaticData | null = null;
 
@@ -107,7 +117,7 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   const [effectInfoMap, setEffectInfoMap] = useState<Map<number, GiftEffectInfo>>(new Map());
   const [loading, setLoading] = useState(true);
   const [playingEffect, setPlayingEffect] = useState<{ src: string; config: EffectConfig | null } | null>(null);
-  const [blindboxConfig, setBlindboxConfig] = useState<Record<string, any>>({});
+  const [blindboxConfig, setBlindboxConfig] = useState<Record<string, BlindBoxConfigEntry>>({});
   // 多条送礼横幅队列（最多3条同时显示；新礼物到达时顶出最早的横幅）
   const [notices, setNotices] = useState<{ uid: number; gift: Gift; count: number; visible: boolean; evicting: boolean }[]>([]);
   const noticeUidRef = useRef(0);
@@ -136,6 +146,28 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
     }
   }, []);
 
+  // 每次进入模拟器都后台刷新动态盲盒配置：
+  // 活动盲盒可能在页面打开期间新增/修复账号，不能只依赖页面会话缓存。
+  const refreshDynamicBlindboxConfig = (
+    data: SimulatorStaticData,
+    staticConfig: Record<string, BlindBoxConfigEntry>,
+  ) => {
+    serverFetch<{ code: number; data?: { config?: Record<string, BlindBoxConfigEntry> } }>(
+      "/api/blindbox-sim-config",
+      {},
+      8000,
+    )
+      .then((json) => {
+        const dynamic = json?.data?.config;
+        if (!dynamic || typeof dynamic !== "object") return;
+        // 静态配置（心动/幸运）优先保留
+        const merged = { ...dynamic, ...staticConfig };
+        data.blindboxConfig = merged;
+        setBlindboxConfig(merged);
+      })
+      .catch((e) => console.warn("加载动态盲盒配置失败，使用静态配置:", e));
+  };
+
   // 加载礼物数据和特效配置
   useEffect(() => {
     async function loadData() {
@@ -148,6 +180,8 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
           setTabGifts(cached.tabGifts);
           setBlindboxConfig(cached.blindboxConfig);
           setEffectInfoMap(cached.effectInfoMap);
+          // 但动态盲盒配置每次进入都刷新一次
+          refreshDynamicBlindboxConfig(cached, cached.staticBlindboxConfig ?? {});
           setLoading(false);
           return;
         }
@@ -247,16 +281,20 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
           tabGifts: baseTabGifts,
           effectInfoMap: new Map(),
           blindboxConfig: {},
+          staticBlindboxConfig: {},
         };
 
-        // 额外礼物 ID（gift-extra-ids）异步合并到"礼物"选项卡：
-        // - Tauri：优先从服务器拉取并落盘缓存；服务器不可达时最多等 8s 后回退本地缓存/打包静态文件
-        // - Web：直接读取打包的静态文件（本地资源，无延迟）
-        const mergeExtraGiftIds = (extraGiftIds: number[]) => {
-          if (!Array.isArray(extraGiftIds) || !extraGiftIds.length) return;
+        // 额外礼物异步合并到"礼物"选项卡（静态配置 + 合成活动最大礼物）
+        const appendGiftsToPanel = (giftsToAdd: Gift[]) => {
+          if (!giftsToAdd.length) return;
           setTabGifts((prev) => {
             const existingIds = new Set((prev.gift as Gift[]).map((g) => g.id));
-            const extraGifts = pickByIds(extraGiftIds).filter((g) => !existingIds.has(g.id));
+            const seen = new Set<number>();
+            const extraGifts = giftsToAdd.filter((g) => {
+              if (!g || existingIds.has(g.id) || seen.has(g.id)) return false;
+              seen.add(g.id);
+              return true;
+            });
             if (!extraGifts.length) return prev;
             const extraIdSet = new Set(extraGifts.map((g) => g.id));
             const next = {
@@ -267,6 +305,21 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
             staticData.tabGifts = next;
             return next;
           });
+        };
+        const mergeExtraGiftIds = (extraGiftIds: number[]) => {
+          if (!Array.isArray(extraGiftIds) || !extraGiftIds.length) return;
+          appendGiftsToPanel(pickByIds(extraGiftIds));
+        };
+        // 合成活动最大礼物：id 优先，服务端目录缺失时按名称从本地目录兜底
+        const mergeActivityGifts = (items: Array<{ id?: number; name?: string }>) => {
+          if (!Array.isArray(items) || !items.length) return;
+          const resolved: Gift[] = [];
+          for (const item of items) {
+            const byId = item.id && item.id > 0 ? giftById.get(item.id) : undefined;
+            const gift = byId ?? (item.name ? parsedGifts.find((g) => g.name === item.name) : undefined);
+            if (gift) resolved.push(gift);
+          }
+          appendGiftsToPanel(resolved);
         };
         if (isTauriRuntime() && platform) {
           loadGiftExtraIds(platform)
@@ -281,17 +334,28 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
           }
         }
 
-        // 加载盲盒配置
+        // admin 勾选的每个合成活动各补一个最大产物礼物到"礼物"选项卡
+        serverFetch<{ code: number; data?: { gifts?: Array<{ id?: number; name?: string }> } }>(
+          "/api/simulator-activity-gifts",
+          {},
+          8000,
+        )
+          .then((json) => mergeActivityGifts(json?.data?.gifts ?? []))
+          .catch((e) => console.warn("加载合成活动礼物失败:", e));
+
+        // 加载盲盒配置：静态文件兜底 + 服务端动态配置（活动盲盒的礼物/概率自动同步）
+        let bbConfig: Record<string, BlindBoxConfigEntry> = {};
         try {
           const bbRes = await fetch("/gift-blindbox.json");
-          if (bbRes.ok) {
-            const bbConfig = await bbRes.json();
-            staticData.blindboxConfig = bbConfig;
-            setBlindboxConfig(bbConfig);
-          }
+          if (bbRes.ok) bbConfig = await bbRes.json();
         } catch (e) {
-          console.warn("加载盲盒配置失败:", e);
+          console.warn("加载静态盲盒配置失败:", e);
         }
+        // 静态配置立即可用；动态配置（活动盲盒）后台刷新，避免探测 B站 拖慢首屏
+        staticData.staticBlindboxConfig = bbConfig;
+        staticData.blindboxConfig = bbConfig;
+        setBlindboxConfig(bbConfig);
+        refreshDynamicBlindboxConfig(staticData, bbConfig);
 
         // 构建礼物ID到特效信息的映射（包含web_mp4_json）
         const eMap = new Map<number, GiftEffectInfo>();
@@ -358,7 +422,8 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   const cornerMarkOverride = useMemo(() => {
     const map: Record<number, string> = {};
     Object.entries(blindboxConfig).forEach(([id, cfg]) => {
-      map[Number(id)] = isFriday ? cfg.fridayMark : cfg.mark;
+      const mark = isFriday ? (cfg.fridayMark || cfg.mark) : cfg.mark;
+      if (mark) map[Number(id)] = mark;
     });
     return map;
   }, [blindboxConfig, isFriday]);
@@ -368,11 +433,16 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
     (giftId: number): Gift | null => {
       const cfg = blindboxConfig[giftId];
       if (!cfg) return null;
-      const rewards = isFriday ? cfg.fridayRewards : cfg.rewards;
+      // 周五倍率只对显式配置了 fridayRewards 的盲盒（心动/幸运）生效；
+      // 活动盲盒没有该配置，周五仍使用常规概率。
+      const rewards =
+        isFriday && Array.isArray(cfg.fridayRewards) && cfg.fridayRewards.length > 0
+          ? cfg.fridayRewards
+          : cfg.rewards;
       if (!rewards || rewards.length === 0) return null;
-      const total = rewards.reduce((s: number, r: any) => s + r.prob, 0);
+      const total = rewards.reduce((s, r) => s + r.prob, 0);
       let rand = Math.random() * total;
-      let picked: any = rewards[rewards.length - 1];
+      let picked = rewards[rewards.length - 1];
       for (const r of rewards) {
         rand -= r.prob;
         if (rand <= 0) {

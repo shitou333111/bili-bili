@@ -167,6 +167,8 @@ type BlindBoxGiftItemData = {
   /** 电池单价 */
   price: number;
   gift_img?: string;
+  /** B站 爆出概率（原始百分比字符串，如 "6.24%"） */
+  chance?: string;
   /** true = 额外奖励礼物：只计价值，成本 0 */
   is_reward?: boolean;
 };
@@ -685,6 +687,7 @@ export default function AdminPage() {
                   gift_name: String(g?.gift_name ?? ""),
                   price: Number(g?.price) || 0,
                   gift_img: g?.gift_img ? String(g.gift_img) : undefined,
+                  chance: g?.chance ? String(g.chance) : undefined,
                   is_reward: g?.is_reward === true,
                 });
                 const legacyGifts: BlindBoxGiftItemData[] = Array.isArray(b?.gifts) ? b.gifts.map(mapGift) : [];
@@ -2119,6 +2122,7 @@ export default function AdminPage() {
             gift_name: String(g.gift_name ?? ""),
             price: Number(g.price) || 0,
             gift_img: g.gift_img ? String(g.gift_img) : undefined,
+            chance: g.chance ? String(g.chance) : undefined,
           })),
           ...rewardGifts,
         ],

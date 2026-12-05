@@ -16,6 +16,8 @@ export type BlindBoxGiftItem = {
   price: number;
   /** 图标链接（可选） */
   gift_img?: string;
+  /** B站 爆出概率（原始百分比字符串，如 "6.24%"；仅用于模拟器爆出抽取） */
+  chance?: string;
   /** true = 额外奖励礼物：只计入爆出价值，不计抽数/成本 */
   is_reward?: boolean;
 };
@@ -51,6 +53,7 @@ export function normalizeBlindBoxGift(raw: unknown): BlindBoxGiftItem {
     gift_name: String(g.gift_name ?? "").trim(),
     price: Number(g.price) || 0,
     gift_img: g.gift_img ? String(g.gift_img) : undefined,
+    chance: g.chance ? String(g.chance) : undefined,
     is_reward: isReward || undefined,
   };
 }

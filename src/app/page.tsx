@@ -560,12 +560,11 @@ function CastleAnchorListModal({
   );
 }
 
-// B站 抓取速率档位（req/s）：只影响从 B站 拉取数据的节奏。
-// 实测阈值落在 (3, 4] req/s —— 2/3 各连发 3 分钟零 412，4 req/s 第 63 秒被拦。
+// B站 抓取速率档位（req/s）：只保留两档，默认「稳但慢」。
+// 节拍器按 1000 / rate 毫秒发包，支持 1.5 这类小数速率。
 const FETCH_RATE_PRESETS: Array<{ label: string; rate: number; hint: string }> = [
-  { label: "稳但慢", rate: 1, hint: "最不容易被限流" },
-  { label: "平衡", rate: 2, hint: "默认，速度与风控平衡" },
-  { label: "快不稳", rate: 3, hint: "接近限流线，可能被拦截" },
+  { label: "稳但慢", rate: 1, hint: "默认，最不容易被限流" },
+  { label: "快不稳", rate: 1.5, hint: "更快，可能触发限流" },
 ];
 const FETCH_RATE_OPTIONS = FETCH_RATE_PRESETS.map((p) => p.rate);
 
@@ -1369,6 +1368,7 @@ export default function HomePage() {
   useEffect(() => {
     const saved = getFetchRate();
     setFetchRateState(saved);
+    // 非预设档位（含小数自定义值）回显到"自定义"输入框
     if (!FETCH_RATE_OPTIONS.includes(saved)) {
       setRateCustom(true);
       setCustomRateText(String(saved));
@@ -3976,7 +3976,7 @@ export default function HomePage() {
                               );
                             })}
                             <button
-                              title={`自定义 ${MIN_FETCH_RATE}~${MAX_FETCH_RATE} 条/秒`}
+                              title={`自定义 ${MIN_FETCH_RATE}~${MAX_FETCH_RATE} 条/秒（支持小数）`}
                               onClick={() => {
                                 setRateCustom(true);
                                 setCustomRateText(String(fetchRate));
@@ -3989,18 +3989,25 @@ export default function HomePage() {
                               <>
                                 <input
                                   type="text"
-                                  inputMode="numeric"
+                                  inputMode="decimal"
                                   value={customRateText}
                                   onChange={(e) => {
-                                    const t = e.target.value.replace(/[^0-9]/g, "");
+                                    // 允许数字和一个小数点
+                                    const raw = e.target.value.replace(/[^0-9.]/g, "");
+                                    const dot = raw.indexOf(".");
+                                    const t = dot >= 0
+                                      ? raw.slice(0, dot + 1) + raw.slice(dot + 1).replace(/\./g, "")
+                                      : raw;
                                     setCustomRateText(t);
                                     const v = Number(t);
-                                    if (Number.isFinite(v) && t !== "" && v >= MIN_FETCH_RATE && v <= MAX_FETCH_RATE) applyFetchRate(v);
+                                    if (t !== "" && Number.isFinite(v) && v >= MIN_FETCH_RATE && v <= MAX_FETCH_RATE) {
+                                      applyFetchRate(v);
+                                    }
                                   }}
                                   onBlur={() => {
                                     const v = Number(customRateText);
                                     const clamped = customRateText !== "" && Number.isFinite(v)
-                                      ? Math.min(MAX_FETCH_RATE, Math.max(MIN_FETCH_RATE, Math.round(v)))
+                                      ? Math.min(MAX_FETCH_RATE, Math.max(MIN_FETCH_RATE, Math.round(v * 100) / 100))
                                       : fetchRate;
                                     setCustomRateText(String(clamped));
                                     applyFetchRate(clamped);

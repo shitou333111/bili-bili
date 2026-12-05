@@ -453,6 +453,7 @@ export function BarChart({
   selected,
   onSelect,
   sparse = false,
+  log = false,
 }: {
   chart: BaoChart;
   color: string;
@@ -460,6 +461,8 @@ export function BarChart({
   onSelect: (date: string | null) => void;
   /** 稀疏模式：活动只持续几天，柱子更宽、间隔更大（约 10 天量级的列宽） */
   sparse?: boolean;
+  /** 对数刻度：仅城堡榜使用，避免个别高峰压扁其余柱子；默认线性 */
+  log?: boolean;
 }) {
   const [todayKey] = useState(() => dayOf(Date.now()));
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -577,7 +580,9 @@ export function BarChart({
       >
         <div className="flex items-end" style={{ height: BOX_H, gap }}>
           {points.map((p) => {
-            const hPx = p.value ? Math.max(2, logRatio(p.value, max) * AREA_H) : 2;
+            const hPx = p.value
+              ? Math.max(2, (log ? logRatio(p.value, max) : p.value / max) * AREA_H)
+              : 2;
             const active = selected === p.date;
             /* 选中某根柱子后，其余柱子明显变淡，选中柱保持原色 */
             const dim = selected != null && !active && p.value > 0;
@@ -1633,6 +1638,7 @@ export default function BaoCastleBoard() {
                   setSelDate(date);
                   setExpanded(new Set());
                 }}
+                log
               />
             )}
           </div>

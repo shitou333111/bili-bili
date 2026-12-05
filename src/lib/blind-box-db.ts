@@ -89,7 +89,7 @@ export async function getAllBlindBoxInfo(_mid: number, _uname: string): Promise<
           gift_name: g.gift_name,
           gift_img: g.gift_img ?? "",
           is_win_gift: 0,
-          chance: "",
+          chance: g.chance ?? "",
         })),
         updated_at: getBeijingTime(),
       };
@@ -110,7 +110,7 @@ export async function getAllBlindBoxInfo(_mid: number, _uname: string): Promise<
             gift_name: g.gift_name,
             gift_img: g.gift_img ?? "",
             is_win_gift: 0,
-            chance: "",
+            chance: g.chance ?? "",
           });
         }
       }

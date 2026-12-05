@@ -114,7 +114,9 @@ export async function checkBlindBox(giftId: number, cookie: string): Promise<Bli
     const response = await fetchBilibiliJson<BlindFirstWinResponse>({
       url,
       cookie,
-      mobile: false,
+      // 该接口位于 api.live.bilibili.com，必须使用 live 请求头才能返回
+      // blind_gift_name / 单价 / 爆出礼物概率；用 WEB 请求头会拿不到完整信息。
+      live: true,
     });
 
     if (response.code === 0 && response.data?.gifts && response.data.gifts.length > 0) {

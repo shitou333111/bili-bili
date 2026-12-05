@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { baoStore, shanghaiDate } from "./store";
 import { loadListenerAccountPool } from "./accounts";
 import { baoMonitor } from "./monitor";
@@ -29,13 +31,17 @@ const PREFERRED_ROOMS = [1832481269, 23915535];
 const FALLBACK_ROOMS = [25900825, 11235702, 1856108295];
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
-/** 连上后长时间收不到任何飘屏广播，视为流已静默失效，主动重连 */
-const NOTICE_TIMEOUT_MS = 12 * 60_000;
+/**
+ * 连上后长期收不到任何飘屏才重建（30 分钟）。
+ * 真实弹幕机器人只依赖 WS 心跳与 close 事件，不做短周期主动重建；
+ * 这里保留一个较长的兜底，避免静默流卡死，同时不制造无谓的数据空窗。
+ */
+const NOTICE_TIMEOUT_MS = 30 * 60_000;
 /** 有连接但持续多久收不到飘屏，记一段「静默」异常时间段（只记录，不立即重连） */
 const SILENT_WINDOW_MS = 5 * 60_000;
-/** 匿名态恢复探测：首次等待、退避上限 */
+/** 匿名态恢复探测：首次等待、退避上限（账号失效后 5 分钟内一定重试一轮） */
 const PROBE_BASE_MS = 3 * 60_000;
-const PROBE_MAX_MS = 30 * 60_000;
+const PROBE_MAX_MS = 5 * 60_000;
 /** 风控(-352/-412)退避：15s 起指数递增，上限 10 分钟（与红包扫描一致） */
 const RISK_BASE_MS = 15_000;
 const RISK_MAX_MS = 10 * 60_000;
@@ -135,6 +141,108 @@ function classifyAuthCode(code: number): DanmuAuthErrorKind {
   return "unknown";
 }
 
+/** 弹幕 token 磁盘缓存：重启后也能免 getConf 直接连，避免每次重连都打登录接口 */
+const TOKEN_CACHE_FILE = path.join(process.cwd(), ".data", "bao", "danmu-tokens.json");
+/** token 兜底有效期（超时后主动刷新一次；正常情况下 WS 鉴权失败会立刻刷新） */
+const TOKEN_MAX_AGE_MS = 6 * 60 * 60_000;
+/** 同一账号连续多少次「凭证失效」才真正判定过期并切换账号 */
+const CREDENTIAL_STRIKES = 2;
+
+type DanmuTokenEntry = { token: string; uid: number; account: string; at: number };
+let tokenCache: Map<number, DanmuTokenEntry> | null = null;
+let tokenSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cookieFingerprint(cookie: string): string {
+  return cookie ? createHash("sha1").update(cookie).digest("hex").slice(0, 16) : "anon";
+}
+
+async function loadTokenCache(): Promise<Map<number, DanmuTokenEntry>> {
+  if (tokenCache) return tokenCache;
+  const map = new Map<number, DanmuTokenEntry>();
+  try {
+    const raw = JSON.parse(await fs.readFile(TOKEN_CACHE_FILE, "utf8")) as Record<
+      string,
+      DanmuTokenEntry
+    >;
+    for (const [room, entry] of Object.entries(raw)) {
+      const roomId = Number(room);
+      if (roomId > 0 && entry?.token) map.set(roomId, entry);
+    }
+  } catch {
+    /* 首次运行/文件损坏时视为空缓存 */
+  }
+  tokenCache = map;
+  return map;
+}
+
+function scheduleTokenSave() {
+  if (tokenSaveTimer) clearTimeout(tokenSaveTimer);
+  tokenSaveTimer = setTimeout(() => {
+    tokenSaveTimer = null;
+    const map = tokenCache;
+    if (!map) return;
+    const payload: Record<number, DanmuTokenEntry> = {};
+    for (const [room, entry] of map) payload[room] = entry;
+    fs.mkdir(path.dirname(TOKEN_CACHE_FILE), { recursive: true })
+      .then(() => fs.writeFile(TOKEN_CACHE_FILE, JSON.stringify(payload, null, 2), "utf8"))
+      .catch(() => {
+        /* 缓存写失败不影响监听 */
+      });
+  }, 500);
+}
+
+function invalidateDanmuToken(roomId: number) {
+  if (tokenCache?.delete(roomId)) scheduleTokenSave();
+}
+
+type NavUidResult = { uid: number; state: "ok" | "not_login" | "unavailable" };
+
+/**
+ * 登录校验（nav）结果缓存：每个账号每 30 分钟最多检查一次。
+ * 重连风暴期间完全走缓存，既不反复打接口，又能及时发现 Cookie 真的过期。
+ */
+const navUidCache = new Map<string, { result: NavUidResult; at: number }>();
+const NAV_CHECK_TTL_MS = 30 * 60_000;
+
+function uidFromCookie(cookie: string): number {
+  const m = cookie.match(/DedeUserID=(\d+)/i);
+  return m ? Number(m[1]) || 0 : 0;
+}
+
+async function fetchNavUid(cookie: string): Promise<NavUidResult> {
+  const key = cookieFingerprint(cookie);
+  const hit = navUidCache.get(key);
+  if (hit && Date.now() - hit.at < NAV_CHECK_TTL_MS) return hit.result;
+  let result: NavUidResult = { uid: 0, state: "unavailable" };
+  try {
+    const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+      headers: {
+        "user-agent": UA,
+        referer: "https://www.bilibili.com/",
+        cookie,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    const nav = (await res.json()) as {
+      code?: number;
+      data?: { isLogin?: boolean; mid?: number };
+    };
+    if (nav?.code === 0 && nav.data?.isLogin) {
+      result = { uid: Number(nav.data.mid) || 0, state: "ok" };
+    } else if (
+      nav?.code === -101 ||
+      nav?.code === -111 ||
+      (nav?.code === 0 && nav.data?.isLogin === false)
+    ) {
+      result = { uid: 0, state: "not_login" };
+    }
+  } catch {
+    /* 网络异常保持 unavailable，不据此判定失效 */
+  }
+  if (result.state !== "unavailable") navUidCache.set(key, { result, at: Date.now() });
+  return result;
+}
+
 async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth> {
   const useCookie = !!cookie;
   const headers: Record<string, string> = {
@@ -162,33 +270,46 @@ async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth
     throw new DanmuAuthError(classifyAuthCode(code), `getConf failed: code=${json?.code}`, code);
   }
 
-  let uid = 0;
+  // 登录态校验：每账号最多 30 分钟一次 nav（缓存命中时零开销）。
+  // 明确未登录才判定凭证失效；风控/网络错误不阻断连接。
+  // uid 优先从 Cookie 直接解析（Web/TV Cookie 都带 DedeUserID）。
+  let uid = useCookie ? uidFromCookie(cookie) : 0;
   if (useCookie) {
-    try {
-      const navRes = await fetch("https://api.bilibili.com/x/web-interface/nav", {
-        headers: { ...headers, referer: "https://www.bilibili.com/" },
-        signal: AbortSignal.timeout(5000),
-      });
-      const nav = (await navRes.json()) as {
-        code?: number;
-        data?: { isLogin?: boolean; mid?: number };
-      };
-      // nav 明确判定未登录才算凭证失效；-352/-412 等风控码不能作为失效依据
-      if (nav?.code === 0 && nav.data?.isLogin) {
-        uid = Number(nav.data.mid) || 0;
-      } else if (
-        nav?.code === -101 ||
-        nav?.code === -111 ||
-        (nav?.code === 0 && nav.data?.isLogin === false)
-      ) {
-        throw new DanmuAuthError("credential", `nav 未登录: code=${nav.code}`, nav.code);
-      }
-    } catch (err) {
-      if (err instanceof DanmuAuthError) throw err;
-      /* 网络抖动时沿用 token，uid=0（匿名 uid），不阻断连接 */
+    const nav = await fetchNavUid(cookie);
+    if (nav.state === "not_login") {
+      throw new DanmuAuthError("credential", "nav 未登录: 账号已失效", -101);
     }
+    if (!uid) uid = nav.uid;
   }
   return { token, uid };
+}
+
+/**
+ * 取弹幕 token：优先用磁盘缓存。
+ * 真实弹幕机器人的做法是「token 一次获取、长期复用」，只有 WS 鉴权失败才重新 getConf；
+ * 这样重连风暴不会反复触发登录接口的风控，也不会因一次 -101 就误判账号失效。
+ */
+async function ensureDanmuAuth(
+  roomId: number,
+  cookie: string,
+  forceRefresh = false,
+): Promise<{ auth: DanmuAuth; cached: boolean }> {
+  const account = cookieFingerprint(cookie);
+  const map = await loadTokenCache();
+  const hit = map.get(roomId);
+  // 登录账号的缓存必须带 uid；uid=0 说明当时 nav 没查到，重新取一次
+  const reusable =
+    !!hit &&
+    hit.account === account &&
+    Date.now() - hit.at < TOKEN_MAX_AGE_MS &&
+    (!cookie || hit.uid > 0);
+  if (!forceRefresh && reusable) {
+    return { auth: { token: hit!.token, uid: hit!.uid }, cached: true };
+  }
+  const auth = await fetchDanmuAuth(roomId, cookie);
+  map.set(roomId, { ...auth, account, at: Date.now() });
+  scheduleTokenSave();
+  return { auth, cached: false };
 }
 
 /** 监听账号池（主账号 + 备用账号；未单独配置时沿用红包扫描账号） */
@@ -235,6 +356,12 @@ class RoomConnection {
   private useCookie = true;
   /** 当前尝试的账号在账号池中的下标（主账号 → 备用账号） */
   private accountIndex = 0;
+  /** 同一账号连续「凭证失效」次数：单次 -101/-111 可能只是接口波动，不立刻切号 */
+  private credentialStreak = 0;
+  private credentialCookie = "";
+  /** 本次连接用的 token 是否来自缓存；若鉴权前就断开，下次强制刷新 token */
+  private usedCachedToken = false;
+  private forceTokenRefresh = false;
   /** 当前连接是否匿名（未使用登录账号） */
   private anonymous = true;
   /** 当前连接是否已通过鉴权（区分「连接中」与「已连上」） */
@@ -245,6 +372,8 @@ class RoomConnection {
   /** 匿名态恢复探测 */
   private nextProbeAt = 0;
   private probeDelay = PROBE_BASE_MS;
+  /** 匿名态探测从哪个账号开始（依次轮询主账号与全部备用账号） */
+  private probeIndex = 0;
 
   constructor(
     private readonly service: BaoService,
@@ -278,6 +407,11 @@ class RoomConnection {
     if (this.stopped) return;
     this.useCookie = true;
     this.accountIndex = 0;
+    this.probeIndex = 0;
+    this.credentialStreak = 0;
+    this.credentialCookie = "";
+    this.usedCachedToken = false;
+    this.forceTokenRefresh = false;
     this.riskStreak = 0;
     this.riskCooldownUntil = 0;
     this.probeDelay = PROBE_BASE_MS;
@@ -302,6 +436,23 @@ class RoomConnection {
     return this.riskCooldownUntil > Date.now() ? this.riskCooldownUntil : 0;
   }
 
+  /** 从当前下标开始，选第一个未被标记失效的账号；全部都失效时返回当前下标 */
+  private pickAccountIndex(pool: { cookie: string }[]): number {
+    if (!pool.length) return 0;
+    for (let i = 0; i < pool.length; i++) {
+      const idx = (this.accountIndex + i) % pool.length;
+      if (!this.service.isAccountFailed(pool[idx].cookie)) return idx;
+    }
+    return this.accountIndex % pool.length;
+  }
+
+  /** 凭证失效后切到下一个账号 */
+  private nextAccountIndex(pool: { cookie: string }[], failedCookie: string): number {
+    if (!pool.length) return 0;
+    const cur = pool.findIndex((e) => e.cookie === failedCookie);
+    return cur < 0 ? 0 : (cur + 1) % pool.length;
+  }
+
   private async connect() {
     if (this.stopped) return;
     const now = Date.now();
@@ -312,13 +463,22 @@ class RoomConnection {
     }
 
     const pool = await loadAccounts();
-    let entry = pool.length ? pool[Math.min(this.accountIndex, pool.length - 1)] : null;
-    if (!this.useCookie) entry = null;
+    let entry: (typeof pool)[number] | null = null;
+    if (this.useCookie && pool.length) {
+      this.accountIndex = this.pickAccountIndex(pool);
+      entry = pool[this.accountIndex];
+    }
     const cookie = entry?.cookie ?? "";
     this.anonymous = !cookie;
 
     try {
-      const auth = await fetchDanmuAuth(this.roomId, cookie);
+      const { auth, cached } = await ensureDanmuAuth(
+        this.roomId,
+        cookie,
+        this.forceTokenRefresh,
+      );
+      this.forceTokenRefresh = false;
+      this.usedCachedToken = cached;
       if (this.stopped) return;
       const KeepLiveWS = await loadKeepLive();
       const live = new KeepLiveWS(this.roomId, {
@@ -340,6 +500,10 @@ class RoomConnection {
         this.retry = 0;
         this.riskStreak = 0;
         this.riskCooldownUntil = 0;
+        this.credentialStreak = 0;
+        this.credentialCookie = "";
+        this.usedCachedToken = false;
+        this.forceTokenRefresh = false;
         this.authed = true;
         this.lastHeartbeat = Date.now();
         this.lastNotice = Date.now();
@@ -388,6 +552,11 @@ class RoomConnection {
       });
       live.on("close", () => {
         if (inst !== this.instance) return;
+        // 连上鉴权前就断开：若是复用的缓存 token，很可能已过期，下次强制重新 getConf
+        if (!this.authed && this.usedCachedToken) {
+          invalidateDanmuToken(this.roomId);
+          this.forceTokenRefresh = true;
+        }
         this.authed = false;
         // setRoomConnected(false) 内部会立即开启/延续断连时间段
         this.service.setRoomConnected(this.roomId, false);
@@ -407,8 +576,8 @@ class RoomConnection {
         }
         // 心跳正常但长时间收不到飘屏：连接还在、广播流已静默，主动重连刷新订阅
         if (tick - this.lastNotice > NOTICE_TIMEOUT_MS) {
-          console.warn("[bao] 超过 12 分钟未收到飘屏广播，重建连接", this.roomId);
-          baoMonitor.log("disconnected", "超过 12 分钟未收到飘屏，重建连接", {
+          console.warn("[bao] 超过 30 分钟未收到飘屏广播，重建连接", this.roomId);
+          baoMonitor.log("disconnected", "超过 30 分钟未收到飘屏，重建连接", {
             roomId: this.roomId,
           });
           this.dropAndRetry();
@@ -435,11 +604,30 @@ class RoomConnection {
 
       if (this.useCookie && entry) {
         if (kind === "credential") {
-          // 凭证失效：标记该账号并切换备用账号
-          this.service.markAccountFailed(entry.cookie, text);
-          this.accountIndex += 1;
-          const remaining = pool.filter((e) => !this.service.isAccountFailed(e.cookie));
-          if (!remaining.length) this.enterAnonymous("所有监听账号均不可用");
+          // 单次 -101/-111 很可能只是接口波动/风控伪装的未登录；
+          // 同一账号连续两次才判定失效，避免一次误判就把唯一账号踢掉。
+          if (this.credentialCookie === entry.cookie) {
+            this.credentialStreak += 1;
+          } else {
+            this.credentialCookie = entry.cookie;
+            this.credentialStreak = 1;
+          }
+          if (this.credentialStreak >= CREDENTIAL_STRIKES) {
+            this.service.markAccountFailed(entry.cookie, text);
+            baoMonitor.log("auth_failed", "账号凭证失效，切换到备用账号", {
+              roomId: this.roomId,
+              code,
+            });
+            this.credentialStreak = 0;
+            this.credentialCookie = "";
+            this.accountIndex = this.nextAccountIndex(pool, entry.cookie);
+            const remaining = pool.filter((e) => !this.service.isAccountFailed(e.cookie));
+            if (!remaining.length) this.enterAnonymous("所有监听账号均不可用");
+          }
+          // 账号问题不该消耗「房间」的重试次数，否则会被误判为房间不可用
+          this.retry = 0;
+          this.scheduleRetry(5_000);
+          return;
         } else if (kind === "risk") {
           // 风控：退避等待，不判定账号失效；连续风控时切换下一个账号
           this.riskStreak += 1;
@@ -464,6 +652,7 @@ class RoomConnection {
   private enterAnonymous(reason: string) {
     this.useCookie = false;
     this.accountIndex = 0;
+    this.probeIndex = 0;
     this.anonymous = true;
     this.nextProbeAt = Date.now() + Math.max(this.probeDelay, this.riskCooldownUntil - Date.now());
     this.service.setAnonymous(true);
@@ -471,46 +660,64 @@ class RoomConnection {
   }
 
   /**
-   * 匿名态恢复探测：先用账号池里的账号单独验证一次（不打断当前匿名连接），
-   * 验证通过后再重建为登录连接。避免「探测失败就把仍在工作的匿名连接踢掉」。
+   * 匿名态恢复探测：依次尝试账号池里的所有账号（主账号失效时自动试备用账号），
+   * 先单独验证、成功后再重建登录连接，避免探测失败把仍在工作的匿名连接踢掉。
    */
   private async probeLogin() {
     if (this.stopped || !this.live || !this.authed || !this.anonymous) return;
     const pool = await loadAccounts();
     if (this.stopped || !pool.length) return;
-    const entry = pool[0];
-    try {
-      await fetchDanmuAuth(this.roomId, entry.cookie);
-      console.log("[bao] 匿名态探测成功，切回登录态监听", this.roomId);
-      this.useCookie = true;
-      this.accountIndex = 0;
-      this.riskStreak = 0;
-      this.riskCooldownUntil = 0;
-      this.probeDelay = PROBE_BASE_MS;
-      this.nextProbeAt = 0;
-      this.service.clearAccountFailures();
-      baoMonitor.log("login_restored", "匿名态探测成功，重建登录态连接", {
-        roomId: this.roomId,
-      });
-      this.dropAndRetry(0);
-    } catch (err) {
-      const kind = err instanceof DanmuAuthError ? err.kind : "network";
-      const code = err instanceof DanmuAuthError ? err.code : undefined;
-      const text = err instanceof Error ? err.message : String(err);
-      baoMonitor.log("probe_failed", `匿名态探测登录失败：${text}`, {
-        roomId: this.roomId,
-        code,
-      });
-      if (kind === "credential") this.service.markAccountFailed(entry.cookie, text);
-      if (kind === "risk") {
-        this.riskStreak += 1;
-        this.riskCooldownUntil =
-          Date.now() + Math.min(RISK_MAX_MS, RISK_BASE_MS * 2 ** (this.riskStreak - 1));
+
+    let lastKind: DanmuAuthErrorKind = "network";
+    let lastCode: number | undefined;
+    let lastText = "";
+    for (let i = 0; i < pool.length; i++) {
+      const idx = (this.probeIndex + i) % pool.length;
+      const entry = pool[idx];
+      if (this.service.isAccountFailed(entry.cookie)) continue;
+      try {
+        // 强制刷新 token：同时验证接口可用性，并把新 token 写回缓存给下一次连接用
+        await ensureDanmuAuth(this.roomId, entry.cookie, true);
+        console.log("[bao] 匿名态探测成功，切回登录态监听", this.roomId);
+        this.useCookie = true;
+        this.accountIndex = idx;
+        this.probeIndex = idx;
+        this.riskStreak = 0;
+        this.riskCooldownUntil = 0;
+        this.probeDelay = PROBE_BASE_MS;
+        this.nextProbeAt = 0;
+        this.service.clearAccountFailures();
+        baoMonitor.log("login_restored", `匿名态探测成功，使用账号 ${entry.label} 重建连接`, {
+          roomId: this.roomId,
+        });
+        this.dropAndRetry(0);
+        return;
+      } catch (err) {
+        lastKind = err instanceof DanmuAuthError ? err.kind : "network";
+        lastCode = err instanceof DanmuAuthError ? err.code : undefined;
+        lastText = err instanceof Error ? err.message : String(err);
+        baoMonitor.log("probe_failed", `匿名态探测登录失败（${entry.label}）：${lastText}`, {
+          roomId: this.roomId,
+          code: lastCode,
+        });
+        if (lastKind === "credential") {
+          // 这个账号失效：标记后继续试下一个账号
+          this.service.markAccountFailed(entry.cookie, lastText);
+          this.probeIndex = (idx + 1) % pool.length;
+          continue;
+        }
+        if (lastKind === "risk") {
+          this.riskStreak += 1;
+          this.riskCooldownUntil =
+            Date.now() + Math.min(RISK_MAX_MS, RISK_BASE_MS * 2 ** (this.riskStreak - 1));
+        }
+        break;
       }
-      this.probeDelay = Math.min(PROBE_MAX_MS, this.probeDelay * 2);
-      this.nextProbeAt =
-        Date.now() + Math.max(this.probeDelay, this.riskCooldownUntil - Date.now());
     }
+
+    this.probeDelay = Math.min(PROBE_MAX_MS, this.probeDelay * 2);
+    this.nextProbeAt =
+      Date.now() + Math.max(this.probeDelay, this.riskCooldownUntil - Date.now());
   }
 
   private dropAndRetry(delayMs?: number) {

@@ -433,7 +433,7 @@ const CONSECUTIVE_MATCH_THRESHOLD = 5;
 /** 服务器端固定抓取速率（req/s）与由它派生的月份并发度。
  *  WEB 端并不把主播收益抓取暴露给用户：普通用户走本地直出，无 B站 Cookie 的账号直接跳过，
  *  真正跑这条路径的只有服务器自身，不存在"多用户共享出口 IP 叠加放大速率"的场景，
- *  因此直接采用客户端默认档 3 req/s（实测可持续阈值边界，30 分钟长测零 412），
+ *  因此服务器端固定采用 3 req/s（实测可持续阈值边界，30 分钟长测零 412），不跟随客户端档位，
  *  不再刻意压到 0.67 req/s。
  *  并发只保证"能喂满节拍"（与客户端 concurrencyForRate 一致），速率为 1 时并发 1 = 完全串行。 */
 const TARGET_RATE = 3;
@@ -601,6 +601,17 @@ function getDateRangeFilter(type: string): { start: Date; end: Date } | null {
     default:
       return null;
   }
+}
+
+/**
+ * 待补月份数：从最早失败月份一直算到本轮扫描的最新月份。
+ * 412 收尾时后续月份根本没被扫描，不能只统计 partial/unknown 的条数。
+ */
+function countPendingMonths(chunks: Array<{ start: string }>, failedStarts: string[]): number {
+  if (failedStarts.length === 0) return 0;
+  const earliest = failedStarts.reduce((min, s) => (s < min ? s : min), failedStarts[0]);
+  const index = chunks.findIndex((chunk) => chunk.start === earliest);
+  return index >= 0 ? chunks.length - index : failedStarts.length;
 }
 
 /**
@@ -1331,7 +1342,8 @@ export async function GET(request: Request) {
         // 412 退避用完仍被拦截：判定出口 IP 被持续限流，本轮收尾。
         // end_date 保持本轮起点，未知/待补拉月份已计入 empty_counts，用户下次刷新可续拉。
         if (_quotaHitThisRun) {
-          console.warn(`[AnchorGifts] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${partialStarts.length + unknownStarts.length} 个月份，请稍后手动刷新续拉（速率由服务器端固定档位决定，只能等待恢复）`);
+          const pending = countPendingMonths(chunks, [...partialStarts, ...unknownStarts]);
+          console.warn(`[AnchorGifts] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${pending} 个月份，请稍后手动刷新续拉（速率由服务器端固定档位决定，只能等待恢复）`);
           aborted = true;
           break;
         }
@@ -1441,7 +1453,7 @@ export async function GET(request: Request) {
 
       // 带回本轮收尾状态：412 退避耗尽时前端提示用户稍后刷新续拉（配合月份内断点续拉逐轮补齐）
       quotaExhausted = _quotaHitThisRun;
-      pendingMonths = partialStarts.length + unknownStarts.length;
+      pendingMonths = countPendingMonths(chunks, [...partialStarts, ...unknownStarts]);
     }
 
     // 昨日可用性：优先采用 B站 API 的 ready 标识（ready=1 即官方已更新昨日数据，

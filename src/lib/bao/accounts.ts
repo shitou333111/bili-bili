@@ -226,7 +226,18 @@ type VerifyResult =
   | { ok: true; uid: number; uname: string; face?: string; warning?: string }
   | { ok: false; message: string };
 
-/** 校验 Cookie 是否登录有效；风控码(-352/-412)不算失败，只提示稍后验证 */
+type NavJson = {
+  code?: number;
+  message?: string;
+  data?: { isLogin?: boolean; mid?: number; uname?: string; face?: string };
+};
+
+/**
+ * 校验 Cookie 是否登录有效。
+ * 只有 B站 明确返回「未登录」（-101/-111 或 isLogin=false）才判定失效；
+ * 风控(-352/-412)、网络错误、未知返回码都视为「暂时无法验证」，仍允许保存，
+ * 避免一次接口波动就把原本可用的账号误判成过期。
+ */
 async function verifyAccountCookie(cookie: string): Promise<VerifyResult> {
   if (!/SESSDATA=/i.test(cookie)) {
     return { ok: false, message: "Cookie 中缺少 SESSDATA，无法用于登录监听" };
@@ -234,36 +245,35 @@ async function verifyAccountCookie(cookie: string): Promise<VerifyResult> {
   const buvid = await getBuvidCookie().catch(() => "");
   const full = buvid && !/buvid3=/i.test(cookie) ? `${buvid}; ${cookie}` : cookie;
   const fallbackUid = Number(cookie.match(/DedeUserID=(\d+)/i)?.[1] ?? 0);
-  let json: {
-    code?: number;
-    message?: string;
-    data?: { isLogin?: boolean; mid?: number; uname?: string; face?: string };
-  };
-  try {
-    const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
-      headers: {
-        "user-agent": UA,
-        referer: "https://www.bilibili.com/",
-        cookie: full,
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-    json = (await res.json()) as typeof json;
-  } catch (err) {
-    return {
-      ok: false,
-      message: `无法校验账号（网络错误）：${err instanceof Error ? err.message : String(err)}`,
-    };
+  let json: NavJson | null = null;
+  let networkError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+        headers: {
+          "user-agent": UA,
+          referer: "https://www.bilibili.com/",
+          cookie: full,
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      json = (await res.json()) as NavJson;
+      networkError = null;
+      break;
+    } catch (err) {
+      networkError = err;
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
+    }
   }
-  if (json?.code === -352 || json?.code === -412) {
+  if (networkError || !json) {
     return {
       ok: true,
       uid: fallbackUid,
-      uname: `UID${fallbackUid || "?"}`,
-      warning: `B站风控中（${json.code}），账号已保存但暂未完成验证`,
+      uname: fallbackUid ? `UID${fallbackUid}` : "未知账号",
+      warning: "网络异常，账号已保存但暂未完成验证",
     };
   }
-  if (json?.code === 0 && json.data?.isLogin) {
+  if (json.code === 0 && json.data?.isLogin) {
     return {
       ok: true,
       uid: Number(json.data.mid) || fallbackUid,
@@ -271,9 +281,22 @@ async function verifyAccountCookie(cookie: string): Promise<VerifyResult> {
       face: json.data.face || undefined,
     };
   }
+  if (
+    json.code === -101 ||
+    json.code === -111 ||
+    (json.code === 0 && json.data?.isLogin === false)
+  ) {
+    return {
+      ok: false,
+      message: `Cookie 无效或登录已失效（code=${json.code}）`,
+    };
+  }
+  // 风控或其他未知返回码：不能据此判定账号过期
   return {
-    ok: false,
-    message: `Cookie 无效或登录已失效（code=${json?.code ?? "unknown"}）`,
+    ok: true,
+    uid: fallbackUid,
+    uname: fallbackUid ? `UID${fallbackUid}` : "未知账号",
+    warning: `B站接口暂时不可用（code=${json.code ?? "unknown"}），账号已保存但暂未完成验证`,
   };
 }
 
