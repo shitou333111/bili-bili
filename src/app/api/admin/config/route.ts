@@ -3,6 +3,7 @@ import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
 import { readAdminConfig, writeAdminConfig, normalizeBlindBoxItem, normalizeOfficialEntryStyle, normalizeSpecialGiftItem, normalizeFirstScreenNotice, type AdminConfig, type SpecialGiftItem } from "@/lib/admin-config";
 import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
 import { invalidateSynthTargets } from "@/lib/synth/targets";
+import { finalizeSynthActivities } from "@/lib/synth/hall";
 import { ensureBaoService } from "@/lib/bao/service";
 
 export const dynamic = "force-dynamic";
@@ -69,6 +70,8 @@ export async function POST(request: Request) {
   }
 
   const body = await request.json();
+  // 保存前的配置：用于识别本次被取消勾选/删除的合成活动
+  const previous = await readAdminConfig();
 
   if (!body.synthesis_activities || !Array.isArray(body.synthesis_activities)) {
     return NextResponse.json({ code: 400, message: "synthesis_activities must be an array" }, { status: 400 });
@@ -165,6 +168,20 @@ export async function POST(request: Request) {
     if (hits > 0) console.log(`[synth] 配置保存后回放命中 ${hits} 条`);
   } catch (err) {
     console.warn("[synth] 回放飘屏缓冲失败", err instanceof Error ? err.message : String(err));
+  }
+
+  // 活动结束：取消勾选或删除的活动，一次性收录到活动名人堂
+  try {
+    const previousActive = (previous?.synthesis_activities ?? []).filter(
+      (a) => a.active !== false && !!a.name,
+    );
+    const nextActive = config.synthesis_activities.filter((a) => a.active !== false);
+    const ended = previousActive.filter(
+      (p) => !nextActive.some((n) => n.id === p.id || (!!p.name && n.name === p.name)),
+    );
+    if (ended.length) await finalizeSynthActivities(ended);
+  } catch (err) {
+    console.warn("[synth] 活动名人堂收录失败", err instanceof Error ? err.message : String(err));
   }
 
   return NextResponse.json({ code: 0, message: "配置已保存" });

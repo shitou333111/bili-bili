@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { readAdminConfig } from "@/lib/admin-config";
 import { ensureGiftCatalogLoaded, getGiftImgByName, getGiftList } from "@/lib/gift-catalog";
+import type { SynthesisActivityConfig } from "@/lib/config";
 import type { SynthTarget } from "./types";
 
 const CONFIG_FILE = path.join(process.cwd(), ".data", "admin-config.json");
@@ -33,29 +34,10 @@ async function loadTargets(): Promise<SynthTarget[]> {
 
   const targets: SynthTarget[] = [];
   activities.forEach((act, index) => {
-    const products = (act.products ?? []).map((p) => p.trim()).filter(Boolean);
-    // 最大礼物：优先按礼物目录里的价格取最高（product 顺序可能被 admin 的“添加到最前面”打乱），
-    // 拿不到价格时退回原有的“最后一项”约定。
-    let giftName = products[products.length - 1] ?? "";
-    let bestPrice = 0;
-    for (const name of products) {
-      const gift = gifts.find((g) => g.name === name);
-      const price = gift && gift.coin_type === "gold" ? Number(gift.price) || 0 : 0;
-      if (price > bestPrice) {
-        bestPrice = price;
-        giftName = name;
-      }
-    }
-    if (!giftName) return;
-    const gift = gifts.find((g) => g.name === giftName);
-    if (!gift) missing = true;
-    targets.push({
-      activityId: act.id || act.name || `activity-${index}`,
-      activityName: act.name || `活动${index + 1}`,
-      giftName,
-      giftId: Number(gift?.id) || 0,
-      giftImg: gift?.img_basic || getGiftImgByName(giftName),
-    });
+    const target = resolveActivityTarget(act, index, gifts);
+    if (!target) return;
+    if (!target.giftId) missing = true;
+    targets.push(target);
   });
 
   if (missing) {
@@ -63,6 +45,36 @@ async function loadTargets(): Promise<SynthTarget[]> {
     void ensureGiftCatalogLoaded().catch(() => undefined);
   }
   return targets;
+}
+
+/** 解析单个活动配置 → 最大产物礼物目标（不依赖活动是否勾选） */
+export function resolveActivityTarget(
+  act: SynthesisActivityConfig,
+  index: number,
+  gifts: ReturnType<typeof getGiftList>,
+): SynthTarget | null {
+  const products = (act.products ?? []).map((p) => p.trim()).filter(Boolean);
+  // 最大礼物：优先按礼物目录里的价格取最高（product 顺序可能被 admin 的“添加到最前面”打乱），
+  // 拿不到价格时退回原有的“最后一项”约定。
+  let giftName = products[products.length - 1] ?? "";
+  let bestPrice = 0;
+  for (const name of products) {
+    const gift = gifts.find((g) => g.name === name);
+    const price = gift && gift.coin_type === "gold" ? Number(gift.price) || 0 : 0;
+    if (price > bestPrice) {
+      bestPrice = price;
+      giftName = name;
+    }
+  }
+  if (!giftName) return null;
+  const gift = gifts.find((g) => g.name === giftName);
+  return {
+    activityId: act.id || act.name || `activity-${index}`,
+    activityName: act.name || `活动${index + 1}`,
+    giftName,
+    giftId: Number(gift?.id) || 0,
+    giftImg: gift?.img_basic || getGiftImgByName(giftName),
+  };
 }
 
 /** 当前需要监听的礼物目标（admin 勾选的活动 → 每个活动的最大产物礼物） */

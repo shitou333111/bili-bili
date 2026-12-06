@@ -23,6 +23,8 @@ import type {
   BaoCastleRecord,
   BaoChart,
   BaoGroup,
+  BaoHallWeek,
+  BaoHallWinner,
   BaoHistoryResult,
   BaoPeriod,
   BaoPeriodCounts,
@@ -31,6 +33,9 @@ import type {
 
 const TZ = "Asia/Shanghai";
 const GIFT_IMG = "https://s1.hdslb.com/bfs/live/4ee13c275e13b0a7404bd8af035775db3c721b86.png";
+/** 全站统一的用户 / 主播 badge 配色（名人堂、记录行、分组卡共用） */
+export const USER_BADGE_TONE = "border-[#d3e2ff] bg-[#eef4ff] text-[#335f9e]";
+export const ANCHOR_BADGE_TONE = "border-[#ffdcc4] bg-[#fff3ea] text-[#9f5525]";
 export const PAGE_SIZE = 80;
 /** 折线图分桶粒度：10 分钟（与服务端 buildStats 一致） */
 const CHART_BUCKET_MS = 10 * 60_000;
@@ -58,6 +63,34 @@ function dotDate(ts: number): string {
 }
 function timeOf(ts: number): string {
   return timeFmt.format(new Date(ts));
+}
+
+/** 某日期所在自然周的周一（Asia/Shanghai） */
+function mondayOfWeek(date: string): string {
+  const ts = Date.parse(`${date}T12:00:00+08:00`);
+  const dow = new Date(ts).getUTCDay(); // 0=周日 … 6=周六
+  const back = dow === 0 ? 6 : dow - 1;
+  return new Date(ts - back * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/** 名人堂周标签：2026年第3周（2026.01.12 - 01.18） */
+function weekLabel(weekStart: string, weekEnd: string): string {
+  const year = Number(weekStart.slice(0, 4));
+  const firstMonday = mondayOfWeek(`${year}-01-01`);
+  const weekNo =
+    Math.floor(
+      (Date.parse(`${weekStart}T12:00:00+08:00`) -
+        Date.parse(`${firstMonday}T12:00:00+08:00`)) /
+        (7 * 86_400_000),
+    ) + 1;
+  const sameYear = weekEnd.slice(0, 4) === weekStart.slice(0, 4);
+  const start = sameYear
+    ? weekStart.slice(5).replace(/-/g, ".")
+    : weekStart.replace(/-/g, ".");
+  const end = sameYear
+    ? weekEnd.slice(5).replace(/-/g, ".")
+    : weekEnd.replace(/-/g, ".");
+  return `${year}年第${weekNo}周（${start} - ${end}）`;
 }
 function isFriday(ts: number): boolean {
   return new Date(`${dayOf(ts)}T12:00:00+08:00`).getUTCDay() === 5;
@@ -137,8 +170,7 @@ function Avatar({
   src?: string;
   name?: string;
   size?: number;
-}) {
-  const url = faceThumb(toHttps(src), size * 2);
+}) {  const url = faceThumb(toHttps(src), size * 2);
   if (url) {
     return (
       <img
@@ -162,6 +194,64 @@ function Avatar({
     >
       {ch}
     </span>
+  );
+}
+
+/** 名人堂冠军卡（城堡周榜 / 合成活动榜共用） */
+export function HallWinnerRow({
+  kind,
+  label,
+  action,
+  winner,
+}: {
+  kind: "user" | "anchor";
+  label: string;
+  action: "爆出" | "送出" | "收到";
+  winner: BaoHallWinner | null;
+}) {
+  const tone = kind === "user" ? USER_BADGE_TONE : ANCHOR_BADGE_TONE;
+  const href = winner
+    ? kind === "user"
+      ? winner.uid
+        ? `https://space.bilibili.com/${winner.uid}`
+        : null
+      : winner.roomId
+        ? `https://live.bilibili.com/${winner.roomId}`
+        : null
+    : null;
+  const identity = winner ? (
+    <>
+      <Avatar src={winner.face} name={winner.name} size={34} />
+      <span className="min-w-0 truncate text-[16px] font-semibold">{winner.name}</span>
+    </>
+  ) : null;
+  return (
+    <div className={`flex min-w-0 items-center gap-3 rounded-xl border px-2.5 py-2 ${tone}`}>
+      <div className="shrink-0 text-left">
+        <div className="text-[12px] font-medium opacity-70">{label}</div>
+        <div className="mt-0.5 text-[12px] font-medium opacity-70">
+          {action}
+          {winner ? winner.count : 0}个
+        </div>
+      </div>
+      {winner ? (
+        href ? (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={kind === "user" ? "打开个人空间" : "打开直播间"}
+            className="flex min-w-0 flex-1 items-center gap-2 transition hover:underline"
+          >
+            {identity}
+          </a>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-2">{identity}</div>
+        )
+      ) : (
+        <span className="text-[12px] opacity-60">暂无记录</span>
+      )}
+    </div>
   );
 }
 
@@ -237,10 +327,7 @@ function PersonBadge({
   /** castle=城堡页；synth=合成活动页（两页共用 badge，但 tooltip 文案不同） */
   variant?: "castle" | "synth";
 }) {
-  const tone =
-    kind === "user"
-      ? "border-[#e8bf3f] bg-[#ffeda3] text-[#6f5200]"
-      : "border-[#eab071] bg-[#ffe6cf] text-[#9a4f16]";
+  const tone = kind === "user" ? USER_BADGE_TONE : ANCHOR_BADGE_TONE;
   const inner = (
     <>
       <Avatar src={face} name={name} size={20} />
@@ -742,8 +829,7 @@ function NarrowGiftIcons({ count, src, alt }: { count: number; src?: string; alt
 
 /** 折叠在父级里的那一侧 badge 位：显示向上箭头表示“同上”，圆心与父折叠卡对应 badge 的中心对齐 */
 function SameAsParent({ kind }: { kind: "user" | "anchor" }) {
-  const tone =
-    kind === "user" ? "border-[#e8bf3f] bg-[#ffeda3]" : "border-[#eab071] bg-[#ffe6cf]";
+  const tone = kind === "user" ? USER_BADGE_TONE : ANCHOR_BADGE_TONE;
   return (
     <span
       title="与上方折叠卡片是同一位"
@@ -751,7 +837,7 @@ function SameAsParent({ kind }: { kind: "user" | "anchor" }) {
       style={{ width: "var(--parent-badge-w, 22px)" }}
     >
       <span
-        className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border text-[11px] leading-none text-black ${tone}`}
+        className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border text-[11px] leading-none ${tone}`}
       >
         ↑
       </span>
@@ -996,7 +1082,7 @@ export function GroupCard({
               </span>
               <span className="shrink-0 text-[12px] text-black/50">投喂</span>
               {/* “n主播”本身就用主播 badge 的样式，而不是额外再加一个主播 badge */}
-              <span className="shrink-0 rounded-full border border-[#eab071] bg-[#ffe6cf] px-2 py-0.5 text-[12px] font-medium text-[#9a4f16]">
+              <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[12px] font-medium ${ANCHOR_BADGE_TONE}`}>
                 {group.counterpartCount}主播
               </span>
             </>
@@ -1007,7 +1093,7 @@ export function GroupCard({
                 style={leftColW ? { width: leftColW, maxWidth: "46%" } : undefined}
               >
                 {/* “n粉丝”本身就用用户/粉丝 badge 的样式 */}
-                <span className="shrink-0 rounded-full border border-[#e8bf3f] bg-[#ffeda3] px-2 py-0.5 text-[12px] font-medium text-[#6f5200]">
+                <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[12px] font-medium ${USER_BADGE_TONE}`}>
                   {group.counterpartCount}粉丝
                 </span>
               </span>
@@ -1228,8 +1314,30 @@ export default function BaoCastleBoard() {
   const [details, setDetails] = useState<Record<string, BaoCastleRecord[]>>({});
 
   const [modal, setModal] = useState<ModalTarget | null>(null);
-  /* 名人堂说明面板（榜单暂未开放） */
+  /* 名人堂：自然周冠军 */
   const [hall, setHall] = useState(false);
+  const [hallWeeks, setHallWeeks] = useState<BaoHallWeek[]>([]);
+  const [hallLoading, setHallLoading] = useState(true);
+
+  const loadHall = useCallback(async () => {
+    try {
+      const res = await fetch("/api/bao/hall", { cache: "no-store" });
+      const json = (await res.json()) as {
+        code: number;
+        data?: { weeks?: BaoHallWeek[] };
+      };
+      if (json.code === 0) setHallWeeks(json.data?.weeks ?? []);
+    } catch {
+      // 名人堂读取失败不影响主榜单
+    } finally {
+      setHallLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void loadHall(), 0);
+    return () => clearTimeout(timer);
+  }, [loadHall]);
 
   const activeSort = SORTS.find((s) => s.key === sortKey) ?? SORTS[0];
   const sort = activeSort.sort;
@@ -1562,14 +1670,19 @@ export default function BaoCastleBoard() {
                 </button>
               );
             })}
-            {/* 名人堂：未来展示每周/每月的用户/主播冠军，数据不足，暂只提供说明 */}
+            {/* 名人堂：每周一 00:01 结算上一自然周的用户/主播冠军 */}
             <button
               type="button"
               onClick={() => {
-                setHall((h) => !h);
+                const next = !hall;
+                setHall(next);
                 setSelSlot(null);
                 setSelDate(null);
                 setExpanded(new Set());
+                if (next) {
+                  setHallLoading(true);
+                  void loadHall();
+                }
               }}
               className="flex h-12 w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-full border-2 px-1 transition sm:h-[60px] sm:w-[60px]"
               style={{
@@ -1590,22 +1703,62 @@ export default function BaoCastleBoard() {
                   hall ? "" : "text-[#2a231b]"
                 }`}
               >
-                敬请期待
+                {hallWeeks.length ? `${hallWeeks.length} 期` : "待结算"}
               </span>
             </button>
           </div>
 
           {hall ? (
             /* 名人堂：整块内容替换为提示，不与当前数据叠加 */
-            <div className="flex min-h-[320px] flex-col items-center justify-center px-6 py-14 text-center">
-              <div className="rounded-2xl border border-dashed border-[#cbb8f2] bg-white/70 px-6 py-7">
-                <div className="text-[15px] font-semibold text-[#6d3fd0]">名人堂 · 敬请期待</div>
-                <p className="mt-2 max-w-sm text-[12px] leading-6 text-black/50">
-                  这里将展示每周 / 每月的城堡用户冠军与城堡主播冠军。目前收集到的历史数据还不足以评选，榜单暂未开放。
-                  <br />
-                  你可以选择具体的时间段，然后点击[用户]排序或者[主播]排序，就能看到周榜或者月榜。
-                </p>
-              </div>
+            <div className="px-3 pb-4 pt-1">
+              {hallLoading && hallWeeks.length === 0 ? (
+                <div className="py-16 text-center text-[12px] text-black/35">名人堂加载中…</div>
+              ) : hallWeeks.length === 0 ? (
+                <div className="flex min-h-[320px] flex-col items-center justify-center px-6 py-14 text-center">
+                  <div className="rounded-2xl border border-dashed border-[#cbb8f2] bg-white/70 px-6 py-7">
+                    <div className="text-[15px] font-semibold text-[#6d3fd0]">
+                      名人堂 · 等待首期结算
+                    </div>
+                    <p className="mt-2 max-w-sm text-[12px] leading-6 text-black/50">
+                      每周一 00:01 自动结算上一自然周，记录城堡最多的用户与主播。
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1 px-1">
+                    <div className="text-[13px] font-semibold text-[#6d3fd0]">每周名人堂</div>
+                    <div className="text-[11px] text-black/40">每周一 00:01 结算上一自然周</div>
+                  </div>
+                  <div className="divide-y-1 divide-[#b3bcc8]">
+                    {hallWeeks.map((week) => (
+                      <div key={week.weekStart} className="py-5">
+                        <div className="whitespace-nowrap text-center text-[12px] font-semibold text-[#6d3fd0] sm:text-[13px]">
+                          {weekLabel(week.weekStart, week.weekEnd)}
+                          <span className="font-normal text-black/35">
+                            {" "}
+                            · {week.castleTotal}个城堡
+                          </span>
+                        </div>
+                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <HallWinnerRow
+                            kind="user"
+                            label="用户冠军"
+                            action="爆出"
+                            winner={week.user}
+                          />
+                          <HallWinnerRow
+                            kind="anchor"
+                            label="主播冠军"
+                            action="收到"
+                            winner={week.anchor}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <>

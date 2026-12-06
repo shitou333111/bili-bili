@@ -3,7 +3,7 @@
 import React from "react";
 import { BarChart, Bar, XAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { BLIND_BOX_CONFIG } from "@/lib/config";
-import { getBlindBoxCardBg, HISTORICAL_PNL_BG } from "@/lib/layout";
+import { HISTORICAL_PNL_BG } from "@/lib/layout";
 import SynthesisActivityCard from "@/components/SynthesisActivityCard";
 import ChartFullscreenModal from "@/components/ChartFullscreenModal";
 import PieTooltip from "@/components/PieTooltip";
@@ -15,6 +15,35 @@ import { uploadUserLeaderboardNow } from "@/lib/leaderboard-report";
 import { sendDanmaku } from "@/lib/barrage";
 import { fetchMedicalRoomId } from "@/lib/medical-client";
 import { type ToastKind } from "@/lib/toast";
+
+/** 粉丝盲盒卡片主题：标题行与选中态使用同一浅色 */
+const FAN_BLIND_BOX_THEMES = [
+  { header: "bg-rose-300 text-rose-950 border-rose-400", accent: "bg-rose-300 text-rose-950" },
+  { header: "bg-lime-300 text-lime-950 border-lime-400", accent: "bg-lime-300 text-lime-950" },
+  { header: "bg-amber-300 text-amber-950 border-amber-400", accent: "bg-amber-300 text-amber-950" },
+  { header: "bg-violet-300 text-violet-950 border-violet-400", accent: "bg-violet-300 text-violet-950" },
+  { header: "bg-emerald-300 text-emerald-950 border-emerald-400", accent: "bg-emerald-300 text-emerald-950" },
+  { header: "bg-pink-300 text-pink-950 border-pink-400", accent: "bg-pink-300 text-pink-950" },
+  { header: "bg-yellow-300 text-yellow-950 border-yellow-400", accent: "bg-yellow-300 text-yellow-950" },
+  { header: "bg-green-300 text-green-950 border-green-400", accent: "bg-green-300 text-green-950" },
+] as const;
+
+/** 心动盲盒固定使用第一个卡片的红色主题 */
+const XINDONG_THEME = FAN_BLIND_BOX_THEMES[0];
+/** 幸运盲盒固定使用 #92D050 */
+const LUCKY_THEME = {
+  header: "bg-[#92D050] text-gray-900 border-[#7DB843]",
+  accent: "bg-[#92D050] text-gray-900",
+} as const;
+/** 第一张卡片改用紫色主题，原本使用紫色的卡片改为黄色 */
+const PURPLE_THEME = FAN_BLIND_BOX_THEMES[3];
+const YELLOW_THEME = FAN_BLIND_BOX_THEMES[2];
+const FIRST_BOX_THEME = PURPLE_THEME;
+const themeForIndex = (index: number) => {
+  if (index === 0) return FIRST_BOX_THEME;
+  const theme = FAN_BLIND_BOX_THEMES[index % FAN_BLIND_BOX_THEMES.length];
+  return theme === PURPLE_THEME ? YELLOW_THEME : theme;
+};
 
 // ===== Type definitions =====
 type Snapshot = {
@@ -639,17 +668,21 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
   }, [giftSearchText, giftSearchCandidates]);
   // 月度统计柱状图全屏模态框
   const [monthlyChartFullscreen, setMonthlyChartFullscreen] = React.useState(false);
-  // 切换盲盒时间段/主播后重算时，在卡片标题旁显示转圈提示
-  const [blindBoxRefreshing, setBlindBoxRefreshing] = React.useState(false);
+  // 切换盲盒时间段/主播后重算时，只在该卡片标题旁显示转圈提示
+  const [refreshingBoxIds, setRefreshingBoxIds] = React.useState<Set<number>>(() => new Set());
 
-  /** 先让浏览器画出转圈图标，再执行可能较重的本地重算 */
-  const refreshBlindBox = (fn: () => void) => {
-    setBlindBoxRefreshing(true);
-    window.setTimeout(() => {
+  /** 只刷新当前卡片：先画出转圈，再执行该卡片的本地重算/请求 */
+  const refreshBlindBox = (boxId: number, fn: () => void | Promise<void>) => {
+    setRefreshingBoxIds((prev) => new Set(prev).add(boxId));
+    window.setTimeout(async () => {
       try {
-        fn();
+        await fn();
       } finally {
-        setBlindBoxRefreshing(false);
+        setRefreshingBoxIds((prev) => {
+          const next = new Set(prev);
+          next.delete(boxId);
+          return next;
+        });
       }
     }, 0);
   };
@@ -745,7 +778,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
         {/* L3 Tab bar - segmented control, sticky at top, 整体居中
             顶部不再额外留白（pb-2 而非 py-2）：与「帮助」页统一，所有页面的首个内容
             都距离安全区 12px（父容器 py-3）。 */}
-          <div className="flex items-center justify-center gap-2.5 px-4 pb-2 mb-2 sticky top-0 nav-sticky bg-[#f5f5f5]/95 backdrop-blur z-10">
+          <div className="flex items-center justify-center gap-2.5 px-4 pb-2 mb-2 sticky top-0 nav-sticky bg-[#f5f5f5]/95 backdrop-blur z-[60]">
             {/* 分段按钮组（宽度覆盖页面 80%，更扁；按钮均分） */}
             <div className="flex items-center rounded-full border border-black/10 bg-white/85 p-1 shadow-sm shrink-0 w-[80%] max-w-[800px]">
               {(["overview", "blindbox", "synthesis", "other"] as const).map((tab) => (
@@ -803,7 +836,8 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                 const sorted = [...snapshot.records].sort((a, b) => a.timestamp - b.timestamp);
                 return (
                   <div className="text-xs text-black/40 mb-3 flex items-center gap-1">
-                    统计范围<InfoHint text="最长只有最近1年记录" />: {formatDateShort(formatTimestamp(sorted[0].timestamp))} - {formatDateShort(formatTimestamp(sorted[sorted.length - 1].timestamp))}
+                    统计范围: {formatDateShort(formatTimestamp(sorted[0].timestamp))} - {formatDateShort(formatTimestamp(sorted[sorted.length - 1].timestamp))}
+                    <InfoHint text="最长只有最近1年记录" />
                   </div>
                 );
               })()}
@@ -813,7 +847,8 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                 <div className="rounded-lg border border-black/10 bg-[#eef3fb] p-3 relative">
                   <div className="text-xs text-black/45 flex items-center gap-1">
                     消费电池
-                    <div className="relative" ref={statsRulesRef}>
+                    {/* 暂时隐藏消费电池计算规则入口；恢复时移除 hidden */}
+                    <div className="relative hidden" ref={statsRulesRef}>
                       <button
                         onClick={() => setShowStatsRules(!showStatsRules)}
                         className="flex h-5 w-5 items-center justify-center rounded-full transition hover:bg-amber-200/50"
@@ -1373,22 +1408,28 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                   {blindBoxStats.map((stat, boxIndex) => {
                     const currentFilter = blindBoxFilters[stat.blindBoxId] ?? { ruid: "", dateRange: "all" };
                     const isXindong = stat.blindBoxId === 32251;
-                    const cardBg = getBlindBoxCardBg(boxIndex);
+                    const theme = isXindong
+                      ? XINDONG_THEME
+                      : stat.blindBoxId === 35206
+                        ? LUCKY_THEME
+                        : themeForIndex(boxIndex);
                     return (
-                      <div key={stat.blindBoxId} className={`rounded-lg border border-black/15 p-2 shadow-[0_2px_8px_rgba(31,28,23,0.06)] ${cardBg}`}>
-                        {/* Row 1: 盲盒图标+名称 + 统计时间 */}
-                        <div className="flex items-center gap-2 mb-2">
+                      <div key={stat.blindBoxId} className="rounded-xl border border-gray-200 bg-white shadow-sm">
+                        {/* 标题行：使用该卡片主题色，图标/名称/时间保持单行 */}
+                        <div className={`flex items-center gap-2 rounded-t-xl border-b px-2 py-2 ${theme.header}`}>
                           {(stat.blindBoxImg || BLIND_BOX_CONFIG.icons[stat.blindBoxId]) && (
-                            <img src={stat.blindBoxImg || BLIND_BOX_CONFIG.icons[stat.blindBoxId]} alt="" className="w-6 h-6 rounded" />
+                            <img src={stat.blindBoxImg || BLIND_BOX_CONFIG.icons[stat.blindBoxId]} alt="" className="h-6 w-6 shrink-0 rounded" />
                           )}
-                          <span className="font-semibold text-sm truncate max-w-[80px]">{stat.blindBoxName.slice(0, 6)}{stat.blindBoxName.length > 6 ? "..." : ""}</span>
-                          {blindBoxRefreshing && (
+                          <span className="max-w-[80px] truncate text-sm font-semibold">
+                            {stat.blindBoxName.slice(0, 6)}{stat.blindBoxName.length > 6 ? "..." : ""}
+                          </span>
+                          {refreshingBoxIds.has(stat.blindBoxId) && (
                             <span
                               aria-label="刷新中"
-                              className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-[#00a1d6]"
+                              className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-black/60"
                             />
                           )}
-                          <span className="ml-auto flex items-center gap-1 text-xs text-black/65">
+                          <span className="ml-auto flex items-center gap-1 whitespace-nowrap text-xs opacity-70">
                             {stat.dateRange
                               ? `${stat.dateRange.start.split(" ")[0].replace(/-/g, ".")} - ${stat.dateRange.end.split(" ")[0].replace(/-/g, ".")}`
                               : "无数据"}
@@ -1398,131 +1439,134 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                           </span>
                         </div>
 
-                        {/* Row 2: 时间筛选 + 主播筛选 */}
-                        <div className="grid grid-cols-2 gap-2 mb-2">
-                          <div className="flex border border-black/10 rounded-lg overflow-hidden">
-                            {(["all", "thisMonth", "thisWeek", "today"] as const).map((key) => (
-                              <button
-                                key={key}
-                                onClick={() => refreshBlindBox(() => handleDateFilter(stat.blindBoxId, key))}
-                                className={`flex-1 px-1 py-1 text-[10px] whitespace-nowrap transition ${
-                                  currentFilter.dateRange === key
-                                    ? "bg-[#1f1c17] text-white"
-                                    : "bg-white text-black/65 hover:bg-black/5"
-                                }`}
-                              >
-                                {key === "all" ? "全部" : key === "thisMonth" ? "本月" : key === "thisWeek" ? "本周" : "本日"}
-                              </button>
-                            ))}
+                        <div className="p-2">
+                          {/* 时间筛选 + 主播筛选：保持原来的两列布局 */}
+                          <div className="mb-2 grid grid-cols-2 gap-2">
+                            <div className="flex overflow-hidden rounded-lg border border-gray-200">
+                              {(["all", "thisMonth", "thisWeek", "today"] as const).map((key) => (
+                                <button
+                                  key={key}
+                                  onClick={() => refreshBlindBox(stat.blindBoxId, () => handleDateFilter(stat.blindBoxId, key))}
+                                  className={`flex-1 px-1 py-1 text-[10px] whitespace-nowrap transition ${
+                                    currentFilter.dateRange === key
+                                      ? theme.accent
+                                      : "bg-white text-gray-600 hover:bg-gray-50"
+                                  }`}
+                                >
+                                  {key === "all" ? "全部" : key === "thisMonth" ? "本月" : key === "thisWeek" ? "本周" : "本日"}
+                                </button>
+                              ))}
+                            </div>
+                            <Dropdown
+                              value={currentFilter.ruid}
+                              onChange={(v) => refreshBlindBox(stat.blindBoxId, () => handleAnchorFilter(stat.blindBoxId, v))}
+                              className="rounded-full border border-gray-300 bg-gray-100 px-2.5 py-1 text-[11px] text-gray-700 outline-none"
+                              selectedClassName={theme.accent}
+                              options={[
+                                { value: "", label: "全部主播" },
+                                ...stat.anchors.map((a) => ({
+                                  value: String(a.ruid),
+                                  label: `${a.rname} (${a.count})`,
+                                })),
+                              ]}
+                            />
                           </div>
-                          <Dropdown
-                            value={currentFilter.ruid}
-                            onChange={(v) => refreshBlindBox(() => handleAnchorFilter(stat.blindBoxId, v))}
-                            className="rounded-lg border border-black/10 bg-white px-2 py-1 text-[11px] text-black/65 outline-none"
-                            options={[
-                              { value: "", label: "全部主播" },
-                              ...stat.anchors.map((a) => ({
-                                value: String(a.ruid),
-                                label: `${a.rname} (${a.count})`,
-                              })),
-                            ]}
-                          />
-                        </div>
 
-                        {/* Row 3: 统计数据 */}
-                        <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
-                          <span className="text-black/50">单价 <b className="text-black/80">{stat.blindPrice}</b></span>
-                          <span className="text-black/50">共 <b className="text-black/80">{stat.drawCount}</b> 次</span>
-                          <span className="text-black/50">花费 <b className="text-black/80">{stat.totalSpent}</b></span>
-                          <span className="text-black/50">爆出 <b className="text-black/80">{stat.totalEarned}</b></span>
-                          <span className={`font-bold text-sm ${stat.profit >= 0 ? "text-green-600" : "text-red-500"}`}>
-                            {stat.profit >= 0 ? "+" : ""}{stat.profit}
-                          </span>
-                        </div>
-
-                        {/* 礼品明细 */}
-                        {stat.gifts.length > 0 && (
-                          <div className="mt-2 overflow-hidden rounded-lg border border-black/10">
-                            <table className="w-full border-collapse text-left text-sm">
-                              <thead className="bg-black/5 text-black/60">
-                                <tr>
-                                  <th className="pl-3 pr-2 py-2 font-medium w-[45%]">爆出礼物</th>
-                                  <th className="px-2 py-2 font-medium text-right w-[15%]">单价</th>
-                                  <th className="px-2 py-2 font-medium text-right w-[15%]">数量</th>
-                                  <th className="px-2 py-2 font-medium text-right w-[25%]">小计</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {stat.gifts
-                                  .sort((a, b) => b.unitPrice - a.unitPrice)
-                                  .map((gift) => {
-                                    // 参照主播页：心动盲盒的城堡礼物行加"主播清单"徽标，点击打开主播城堡清单弹窗
-                                    const castleClickable =
-                                      isXindong &&
-                                      stat.castleStats.length > 0 &&
-                                      !!stat.castleGift &&
-                                      gift.gift_id === stat.castleGift.gift_id &&
-                                      gift.gift_name === stat.castleGift.gift_name;
-                                    return (
-                                      <tr
-                                        key={`${gift.gift_id}_${gift.gift_name}`}
-                                        className={`border-t border-black/10 bg-white ${castleClickable ? "cursor-pointer hover:bg-[#f5f1ea]" : ""}`}
-                                        onClick={
-                                          castleClickable
-                                            ? () => {
-                                                setCastleAnchorStats(stat.castleStats);
-                                                setSelectedCastleGift(stat.castleGift);
-                                                setShowCastleModal(true);
-                                              }
-                                            : undefined
-                                        }
-                                      >
-                                        <td className="pl-3 pr-2 py-2">
-                                          <div className="flex items-center gap-2">
-                                            {gift.gift_img && <img src={fixImageUrl(gift.gift_img)} alt="" className="w-5 h-5 rounded flex-shrink-0" />}
-                                            <span className="font-medium">{gift.gift_name}</span>
-                                            {castleClickable && (
-                                              <span className="text-[10px] text-blue-600/80 border border-blue-600/30 rounded px-1 py-px flex-shrink-0">主播清单</span>
-                                            )}
-                                          </div>
-                                        </td>
-                                        <td className="px-2 py-2 text-right">{gift.unitPrice}</td>
-                                        <td className="px-2 py-2 text-right">{gift.count}</td>
-                                        <td className="px-2 py-2 text-right">{gift.totalValue}</td>
-                                      </tr>
-                                    );
-                                  })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-
-                        {/* 盈亏弹幕：选择具体主播时显示 */}
-                        {currentFilter.ruid !== "" && (
-                          <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-black/15 bg-gray-200 px-3 py-1.5 text-xs">
-                            <span className="flex-1 min-w-0 text-black/80 font-medium">
-                              [吃瓜]{blindBoxPeriodText(currentFilter.dateRange)}{stat.blindBoxName}：<b>{stat.drawCount}</b>个 <b>{stat.totalEarned}</b>-<b>{stat.totalSpent}</b> = <b className={stat.profit >= 0 ? "text-green-600" : "text-red-500"}>{stat.profit}</b>电池
+                          {/* 统计：保持单行，不换行 */}
+                          <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
+                            <span className="whitespace-nowrap text-gray-500">单价 <b className="font-medium text-gray-800">{stat.blindPrice}</b></span>
+                            <span className="whitespace-nowrap text-gray-500">共 <b className="font-medium text-gray-800">{stat.drawCount}</b> 次</span>
+                            <span className="whitespace-nowrap text-gray-500">花费 <b className="font-medium text-gray-800">{stat.totalSpent}</b></span>
+                            <span className="whitespace-nowrap text-gray-500">爆出 <b className="font-medium text-gray-800">{stat.totalEarned}</b></span>
+                            <span className={`whitespace-nowrap text-sm font-semibold ${stat.profit >= 0 ? "text-emerald-600" : "text-red-500"}`}>
+                              {stat.profit >= 0 ? "+" : ""}{stat.profit}
                             </span>
-                            <button
-                              onClick={() => handleSendBlindBoxDanmaku(stat, currentFilter.ruid)}
-                              className="flex-shrink-0 rounded-full bg-blue-500 px-3 py-1 text-xs text-white hover:bg-blue-600 transition"
-                            >
-                              发送弹幕
-                            </button>
                           </div>
-                        )}
+
+                          {/* 礼品明细 */}
+                          {stat.gifts.length > 0 && (
+                            <div className="mt-2 overflow-hidden rounded-md border border-gray-200">
+                              <table className="w-full border-collapse text-left text-sm">
+                                <thead className="bg-gray-50 text-gray-500">
+                                  <tr>
+                                    <th className="w-[45%] py-2 pl-3 pr-2 font-medium">爆出礼物</th>
+                                    <th className="w-[15%] px-2 py-2 text-right font-medium">单价</th>
+                                    <th className="w-[15%] px-2 py-2 text-right font-medium">数量</th>
+                                    <th className="w-[25%] px-2 py-2 text-right font-medium">小计</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100">
+                                  {stat.gifts
+                                    .sort((a, b) => b.unitPrice - a.unitPrice)
+                                    .map((gift) => {
+                                      // 参照主播页：心动盲盒的城堡礼物行加"主播清单"徽标，点击打开主播城堡清单弹窗
+                                      const castleClickable =
+                                        isXindong &&
+                                        stat.castleStats.length > 0 &&
+                                        !!stat.castleGift &&
+                                        gift.gift_id === stat.castleGift.gift_id &&
+                                        gift.gift_name === stat.castleGift.gift_name;
+                                      return (
+                                        <tr
+                                          key={`${gift.gift_id}_${gift.gift_name}`}
+                                          className={castleClickable ? "cursor-pointer transition-colors hover:bg-gray-50" : ""}
+                                          onClick={
+                                            castleClickable
+                                              ? () => {
+                                                  setCastleAnchorStats(stat.castleStats);
+                                                  setSelectedCastleGift(stat.castleGift);
+                                                  setShowCastleModal(true);
+                                                }
+                                              : undefined
+                                          }
+                                        >
+                                          <td className="py-2 pl-3 pr-2">
+                                            <div className="flex items-center gap-2">
+                                              {gift.gift_img && <img src={fixImageUrl(gift.gift_img)} alt="" className="h-5 w-5 shrink-0 rounded" />}
+                                              <span className="font-medium text-gray-800">{gift.gift_name}</span>
+                                              {castleClickable && (
+                                                <span className="shrink-0 rounded bg-gray-100 px-1 py-px text-[10px] text-gray-700">主播清单</span>
+                                              )}
+                                            </div>
+                                          </td>
+                                          <td className="px-2 py-2 text-right text-gray-600">{gift.unitPrice}</td>
+                                          <td className="px-2 py-2 text-right text-gray-600">{gift.count}</td>
+                                          <td className="px-2 py-2 text-right font-medium text-gray-800">{gift.totalValue}</td>
+                                        </tr>
+                                      );
+                                    })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+
+                          {/* 盈亏弹幕：选择具体主播时显示 */}
+                          {currentFilter.ruid !== "" && (
+                            <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs">
+                              <span className="min-w-0 flex-1 font-medium text-gray-700">
+                                [吃瓜]{blindBoxPeriodText(currentFilter.dateRange)}{stat.blindBoxName}：<b>{stat.drawCount}</b>个 <b>{stat.totalEarned}</b>-<b>{stat.totalSpent}</b> = <b className={stat.profit >= 0 ? "text-emerald-600" : "text-red-500"}>{stat.profit}</b>电池
+                              </span>
+                              <button
+                                onClick={() => handleSendBlindBoxDanmaku(stat, currentFilter.ruid)}
+                                className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition hover:opacity-90 ${theme.accent}`}
+                              >
+                                发送弹幕
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
                   {blindBoxStats.length === 0 && (
-                    <div className="rounded-lg border border-black/10 bg-[#f9f4ea] p-4">
-                      <div className="text-sm text-black/35">暂无盲盒记录</div>
+                    <div className="rounded-2xl border border-black/[0.06] bg-white p-8 text-center">
+                      <div className="text-[13px] text-black/35">暂无盲盒记录</div>
                     </div>
                   )}
                 </div>
               ) : (
-                <div className="rounded-xl border border-black/10 bg-white/80 p-6 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-center">
-                  <div className="text-sm text-black/45">
+                <div className="rounded-2xl border border-black/[0.06] bg-white p-8 text-center">
+                  <div className="text-[13px] text-black/45">
                     正在加载盲盒统计...
                   </div>
                 </div>
@@ -1551,9 +1595,9 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                 </div>
               )}
 
-              <div className={`mt-4 rounded-xl border border-black/10 ${HISTORICAL_PNL_BG} p-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)]`}>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1 textsm font-bold uppercase tracking-[0.15em] text-black/70">历史总盈亏<InfoHint text="最长只有最近1年记录" /></div>
+              <div className={`mt-4 overflow-hidden rounded-xl border border-black/10 ${HISTORICAL_PNL_BG} shadow-[0_20px_80px_rgba(31,28,23,0.08)]`}>
+                <div className="flex items-center justify-between bg-black px-2 py-2 text-white">
+                  <div className="flex items-center gap-1 textsm font-bold uppercase tracking-[0.15em] text-white">历史总盈亏<InfoHint text="最长只有最近1年记录" /></div>
                   {/* 调试按钮已隐藏，保留调试代码 */}
                   {/* <button
                     onClick={() => setShowHistoricalDebug(!showHistoricalDebug)}
@@ -1562,6 +1606,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                     {showHistoricalDebug ? "收起调试" : "调试"}
                   </button> */}
                 </div>
+                <div className="p-2">
                 <div className="mt-3">
                   <div className="text-lg font-semibold whitespace-nowrap overflow-x-auto scrollbar-none">
                     {synthesisStats.historical.totalEarned}-{synthesisStats.historical.totalSpent}=<span className={synthesisStats.historical.profit >= 0 ? "text-green-600 font-bold" : "text-red-500 font-bold"}>{formatProfit(synthesisStats.historical.profit)}</span>电池
@@ -1674,6 +1719,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                     )}
                   </div>
                 )}
+                </div>
               </div>
                 </>
               ) : (
@@ -1689,7 +1735,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
           {/* 其他数据 tab */}
           {activeTab === "other" && otherStats && (
             <div className="space-y-4">
-              {/* Card 0: 防氪记录（不加 z-index：否则与 sticky tab bar 同为 z-10 时，卡片 DOM 靠后会反盖 tab 按钮组；
+              {/* Card 0: 防氪记录（不加 z-index：卡片本身不创建层叠上下文；sticky tab bar 已提升到 z-[60]，保证按钮组在弹层之上；
                   这里也不能用 backdrop-blur：backdrop-filter 会创建层叠上下文，导致下方 z-50 弹层被后续卡片遮挡） */}
               <article className="relative rounded-xl border border-black/10 bg-white p-4 shadow-[0_20px_80px_rgba(31,28,23,0.08)]">
                 <div className="relative flex items-center gap-2 mb-3">

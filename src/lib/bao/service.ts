@@ -4,6 +4,7 @@ import path from "node:path";
 import { baoStore, shanghaiDate } from "./store";
 import { loadListenerAccountPool } from "./accounts";
 import { baoMonitor } from "./monitor";
+import { startBaoHallScheduler } from "./hall";
 import {
   blocklistKey,
   getBaoBlocklistCached,
@@ -1557,5 +1558,7 @@ export function getBaoService(): BaoService {
 export async function ensureBaoService(): Promise<BaoService> {
   const service = getBaoService();
   await service.ensureStarted();
+  // 城堡名人堂：启动时补算 + 每周一 00:01 结算上一自然周
+  startBaoHallScheduler(service);
   return service;
 }

@@ -284,6 +284,30 @@ export type BaoProfile = {
   roomId?: number;
 };
 
+/** 名人堂冠军（用户 / 主播） */
+export type BaoHallWinner = {
+  name: string;
+  uid?: number;
+  face?: string;
+  /** 主播冠军才有 */
+  roomId?: number;
+  /** 城堡数量（含一次多个） */
+  count: number;
+};
+
+/** 城堡榜自然周名人堂记录（周一 00:01 结算上一周） */
+export type BaoHallWeek = {
+  /** 周一 YYYY-MM-DD（Asia/Shanghai） */
+  weekStart: string;
+  /** 周日 YYYY-MM-DD */
+  weekEnd: string;
+  user: BaoHallWinner | null;
+  anchor: BaoHallWinner | null;
+  /** 该周城堡总数 */
+  castleTotal: number;
+  finalizedAt: number;
+};
+
 export type BaoHistoryResult = {
   profile: BaoProfile;
   items: BaoCastleRecord[];

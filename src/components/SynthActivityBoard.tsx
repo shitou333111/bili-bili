@@ -14,6 +14,7 @@ import {
   BarChart,
   CastleIcons,
   GroupCard,
+  HallWinnerRow,
   HistoryModal,
   PAGE_SIZE,
   SORTS,
@@ -26,7 +27,7 @@ import {
   type ModalTarget,
 } from "@/components/BaoCastleBoard";
 import type { BaoCastleRecord, BaoGroup } from "@/lib/bao/types";
-import type { SynthStatsPayload } from "@/lib/synth/types";
+import type { SynthHallEntry, SynthStatsPayload } from "@/lib/synth/types";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -50,6 +51,11 @@ function agoText(ts: number | null | undefined): string {
   return `${Math.floor(diff / (24 * 60 * minute))} 天前`;
 }
 
+/** 名人堂收录日期（北京时间） */
+function hallDate(ts: number): string {
+  return new Date(ts + 8 * 3600_000).toISOString().slice(0, 10).replace(/-/g, ".");
+}
+
 export default function SynthActivityBoard() {
   const [stats, setStats] = useState<SynthStatsPayload | null>(null);
   const [activityId, setActivityId] = useState("");
@@ -71,8 +77,30 @@ export default function SynthActivityBoard() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [details, setDetails] = useState<Record<string, BaoCastleRecord[]>>({});
   const [modal, setModal] = useState<ModalTarget | null>(null);
-  /** 名人堂说明面板（榜单暂未开放，与城堡页一致） */
+  /** 名人堂：活动结束后一次性收录 */
   const [hall, setHall] = useState(false);
+  const [hallEntries, setHallEntries] = useState<SynthHallEntry[]>([]);
+  const [hallLoading, setHallLoading] = useState(true);
+
+  const loadHall = useCallback(async () => {
+    try {
+      const res = await fetch("/api/synth/hall", { cache: "no-store" });
+      const json = (await res.json()) as {
+        code: number;
+        data?: { activities?: SynthHallEntry[] };
+      };
+      if (json.code === 0) setHallEntries(json.data?.activities ?? []);
+    } catch {
+      // 名人堂读取失败不影响主榜单
+    } finally {
+      setHallLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void loadHall(), 0);
+    return () => clearTimeout(timer);
+  }, [loadHall]);
 
   const activeSort = SORTS.find((s) => s.key === sortKey) ?? SORTS[0];
   const sort = activeSort.sort;
@@ -431,14 +459,19 @@ export default function SynthActivityBoard() {
                   </button>
                 );
               })}
-              {/* 名人堂：榜单暂未开放，与城堡页一致的说明入口 */}
+              {/* 名人堂：活动取消勾选后一次性收录 */}
               <button
                 type="button"
-                title="名人堂 · 敬请期待"
+                title={hallEntries.length ? `名人堂 · 已收录 ${hallEntries.length} 期` : "名人堂"}
                 onClick={() => {
-                  setHall((h) => !h);
+                  const next = !hall;
+                  setHall(next);
                   setSelDate(null);
                   setExpanded(new Set());
+                  if (next) {
+                    setHallLoading(true);
+                    void loadHall();
+                  }
                 }}
                 className="group flex shrink-0 flex-col items-center gap-1"
               >
@@ -462,21 +495,69 @@ export default function SynthActivityBoard() {
                 >
                   名人堂
                 </span>
+                {hallEntries.length > 0 && (
+                  <span className="text-[9px] leading-none text-black/35">
+                    {hallEntries.length} 期
+                  </span>
+                )}
               </button>
             </div>
           )}
 
           {hall ? (
             /* 名人堂：整块内容替换为提示，不与当前数据叠加 */
-            <div className="flex min-h-[320px] flex-col items-center justify-center px-6 py-14 text-center">
-              <div className="rounded-2xl border border-dashed border-[#cbb8f2] bg-white/70 px-6 py-7">
-                <div className="text-[15px] font-semibold text-[#6d3fd0]">名人堂 · 敬请期待</div>
-                <p className="mt-2 max-w-sm text-[12px] leading-6 text-black/50">
-                  这里将展示每期的合成用户冠军与合成主播冠军。目前收集到的历史数据还不足以评选，榜单暂未开放。
-                  <br />
-                  你可以单独选择每期的合成活动，然后点击[用户]排序或者[主播]排序，就能看到当前活动的用户排名和主播排名。
-                </p>
-              </div>
+            <div className="px-3 pb-4 pt-1">
+              {hallLoading && hallEntries.length === 0 ? (
+                <div className="py-16 text-center text-[12px] text-black/35">名人堂加载中…</div>
+              ) : hallEntries.length === 0 ? (
+                <div className="flex min-h-[320px] flex-col items-center justify-center px-6 py-14 text-center">
+                  <div className="rounded-2xl border border-dashed border-[#cbb8f2] bg-white/70 px-6 py-7">
+                    <div className="text-[15px] font-semibold text-[#6d3fd0]">
+                      名人堂 · 暂无已结束活动
+                    </div>
+                    <p className="mt-2 max-w-sm text-[12px] leading-6 text-black/50">
+                      在 admin 取消勾选活动即视为活动结束，系统会一次性收录该活动的用户冠军与主播冠军。
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1 px-1">
+                    <div className="text-[13px] font-semibold text-[#6d3fd0]">活动名人堂</div>
+                    <div className="text-[11px] text-black/40">
+                      活动结束后一次性收录，不再变更
+                    </div>
+                  </div>
+                  <div className="divide-y-1 divide-[#b3bcc8]">
+                    {hallEntries.map((entry) => (
+                      <div key={entry.activityId} className="py-5">
+                        <div className="whitespace-nowrap text-center text-[12px] text-black/35 sm:text-[13px]">
+                          <span className="font-semibold text-[#6d3fd0]">
+                            {entry.activityName}
+                          </span>
+                          <span className="ml-1.5">{entry.giftName}</span>
+                          <span> · 共{entry.total}个</span>
+                          <span> · 收录于 {hallDate(entry.finalizedAt)}</span>
+                        </div>
+                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <HallWinnerRow
+                            kind="user"
+                            label="用户冠军"
+                            action="送出"
+                            winner={entry.user}
+                          />
+                          <HallWinnerRow
+                            kind="anchor"
+                            label="主播冠军"
+                            action="收到"
+                            winner={entry.anchor}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           ) : activeActivity ? (
             <>

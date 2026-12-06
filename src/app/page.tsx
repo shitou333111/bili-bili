@@ -560,10 +560,10 @@ function CastleAnchorListModal({
   );
 }
 
-// B站 抓取速率档位（req/s）：只保留两档，默认「稳但慢」。
+// B站 下载速率档位（req/s）：只保留两档，默认「快不稳」。
 // 节拍器按 1000 / rate 毫秒发包，支持 1.5 这类小数速率。
 const FETCH_RATE_PRESETS: Array<{ label: string; rate: number; hint: string }> = [
-  { label: "稳但慢", rate: 1, hint: "默认，最不容易被限流" },
+  { label: "稳但慢", rate: 1, hint: "更稳，最不容易被限流" },
   { label: "快不稳", rate: 1.5, hint: "更快，可能触发限流" },
 ];
 const FETCH_RATE_OPTIONS = FETCH_RATE_PRESETS.map((p) => p.rate);
@@ -1357,14 +1357,12 @@ export default function HomePage() {
   const [rebuildDbLoading, setRebuildDbLoading] = useState(false);
   // 帮助页「分享本软件」：复制成功后的短暂反馈（图标动画 + 文案切换）
   const [shareCopied, setShareCopied] = useState(false);
-  // B站 抓取速率（req/s）：初值用常量避免 SSR/首帧与持久化值不一致（挂载后再同步真实值）
+  // B站 下载速率（req/s）：初值用常量避免 SSR/首帧与持久化值不一致（挂载后再同步真实值）
   const [fetchRate, setFetchRateState] = useState(DEFAULT_FETCH_RATE);
   // 自定义档位输入框的文本（仅"自定义"被选中时显示）
   const [customRateText, setCustomRateText] = useState("");
   const [rateCustom, setRateCustom] = useState(false);
-  // 抓取速度块默认折叠：点击"重建数据"卡片上半部分展开/收起（重建按钮点击不触发）
-  const [rateExpanded, setRateExpanded] = useState(false);
-  // 同步持久化的 B站 抓取速率（冷启动自动刷新也按该值走，见 anchor-gifts-client 的模块级速率）
+  // 同步持久化的 B站 下载速率（冷启动自动刷新也按该值走，见 anchor-gifts-client 的模块级速率）
   useEffect(() => {
     const saved = getFetchRate();
     setFetchRateState(saved);
@@ -1374,7 +1372,7 @@ export default function HomePage() {
       setCustomRateText(String(saved));
     }
   }, []);
-  // 应用抓取速率：写入节拍器（后续所有 B站 请求即刻生效）并持久化
+  // 应用下载速率：写入节拍器（后续所有 B站 请求即刻生效）并持久化
   function applyFetchRate(rate: number) {
     setFetchRate(rate);
     setFetchRateState(getFetchRate());
@@ -2208,7 +2206,29 @@ export default function HomePage() {
     return next;
   }
 
-  async function fetchStats(filters?: Record<number, { ruid: string; dateRange: string }>) {
+  /** 只重算一个盲盒：切换某张卡片的筛选时，避免整页所有盲盒一起重算 */
+  function computeBlindBoxLocally(
+    base: BlindBoxStats,
+    blindBoxId: number,
+    filter?: { ruid: string; dateRange: string },
+  ): BlindBoxStats[number] | null {
+    if (!Array.isArray(base)) return null;
+    const item = base.find((i) => i.blindBoxId === blindBoxId);
+    if (!item?.records || !item.giftMeta) return null;
+    return computeBlindBoxFromRecords({
+      blindBoxId: item.blindBoxId,
+      records: item.records,
+      anchorNames: item.anchorNames,
+      giftMeta: item.giftMeta,
+      blindPrice: item.blindPrice,
+      blindBoxName: item.blindBoxName,
+      blindBoxImg: item.blindBoxImg,
+      filter: { ruid: filter?.ruid ? Number(filter.ruid) : null, dateRange: filter?.dateRange ?? "all" },
+      rewardGifts: item.rewardGifts,
+    });
+  }
+
+  async function fetchStats(filters?: Record<number, { ruid: string; dateRange: string }>, changedBoxId?: number) {
     try {
       // 构建盲盒统计请求URL（按盲盒ID分别传递筛选参数：ruid_32251=xxx, dateRange_32251=thisMonth）
       let blindBoxUrl = "/api/stats/blind-box";
@@ -2225,10 +2245,22 @@ export default function HomePage() {
       // 筛选（主播/时间段）变化：仅本地重算，不请求服务器、不触发 B站 拉取
       if (filters) {
         const base = blindBoxRawRef.current;
-        const local = base ? computeBlindBoxesLocally(base, filters) : null;
-        if (local) {
-          setBlindBoxStats(local);
-          return;
+        if (changedBoxId != null) {
+          const local = base ? computeBlindBoxLocally(base, changedBoxId, filters[changedBoxId]) : null;
+          if (local) {
+            setBlindBoxStats((prev) =>
+              Array.isArray(prev)
+                ? prev.map((item) => (item.blindBoxId === changedBoxId ? local : item))
+                : prev,
+            );
+            return;
+          }
+        } else {
+          const local = base ? computeBlindBoxesLocally(base, filters) : null;
+          if (local) {
+            setBlindBoxStats(local);
+            return;
+          }
         }
         // 兜底：本地尚无原始记录（数据未就绪）时才回退到服务器
         const blindBoxRes = await dataFetch(blindBoxUrl, { cache: "no-store" });
@@ -2237,7 +2269,20 @@ export default function HomePage() {
           await handleAuthExpired();
           return;
         }
-        if (blindBoxData.code === 0) setBlindBoxStats(blindBoxData.data);
+        if (blindBoxData.code === 0) {
+          if (changedBoxId != null && Array.isArray(blindBoxData.data)) {
+            const updated = blindBoxData.data.find((item: BlindBoxStats[number]) => item.blindBoxId === changedBoxId);
+            if (updated) {
+              setBlindBoxStats((prev) =>
+                Array.isArray(prev)
+                  ? prev.map((item) => (item.blindBoxId === changedBoxId ? updated : item))
+                  : blindBoxData.data,
+              );
+              return;
+            }
+          }
+          setBlindBoxStats(blindBoxData.data);
+        }
         return;
       }
 
@@ -2298,7 +2343,7 @@ export default function HomePage() {
       [blindBoxId]: { ruid, dateRange: blindBoxFilters[blindBoxId]?.dateRange ?? "all" },
     };
     setBlindBoxFilters(newFilters);
-    fetchStats(newFilters);
+    return fetchStats(newFilters, blindBoxId);
   }, [blindBoxFilters]);
 
   const handleDateFilter = useCallback((blindBoxId: number, dateRange: string) => {
@@ -2307,7 +2352,7 @@ export default function HomePage() {
       [blindBoxId]: { ruid: blindBoxFilters[blindBoxId]?.ruid ?? "", dateRange },
     };
     setBlindBoxFilters(newFilters);
-    fetchStats(newFilters);
+    return fetchStats(newFilters, blindBoxId);
   }, [blindBoxFilters]);
 
   async function fetchOtherStats() {
@@ -3916,14 +3961,9 @@ export default function HomePage() {
                 {/* 重建数据库卡片：只在有登录账号时显示；服务器账号无登录凭证不可用 */}
                 {isLoggedIn && (
                   <div className={`rounded-xl border px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur ${serverAccount ? "border-black/5 bg-gray-100/60 opacity-60" : "border-indigo-200 bg-indigo-50/70"}`}>
-                    {/* 上半部分点击展开/收起抓取速度块；重建按钮已 stopPropagation 不触发 */}
-                    <div
-                      className={`flex items-center gap-4 ${serverAccount ? "" : "cursor-pointer"}`}
-                      onClick={() => { if (!serverAccount) setRateExpanded((v) => !v); }}
-                    >
+                    <div className="flex items-center gap-4">
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
+                      onClick={() => {
                         if (serverAccount) {
                           showOfflineToast("该功能需要登录凭证，服务器账号无法使用");
                           return;
@@ -3952,18 +3992,18 @@ export default function HomePage() {
                       <svg className="w-4 h-4 text-black/30 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18 10a6 6 0 00-12 0" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 10v6a2 2 0 002 2h8a2 2 0 002-2v-6" /></svg>
                     )}
                     </div>
-                    {/* 抓取速度：控制从 B站 拉取数据的请求速率（所有更新路径统一生效）；默认折叠 */}
-                    {!serverAccount && rateExpanded && (
+                    {/* 下载速度：控制从 B站 拉取数据的请求速率（所有更新路径统一生效） */}
+                    {!serverAccount && (
                       <div className="mt-3 border-t border-indigo-200/70 pt-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="shrink-0 text-xs font-semibold text-indigo-900">抓取速度</span>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <span className="shrink-0 text-xs font-semibold text-indigo-900">下载速度</span>
                           <div className="flex items-center gap-1 rounded-lg bg-white/80 p-1">
                             {FETCH_RATE_PRESETS.map((p) => {
                               const active = !rateCustom && fetchRate === p.rate;
                               return (
                                 <button
                                   key={p.rate}
-                                  title={`${p.rate} 条/秒 · ${p.hint}`}
+                                  title={p.hint}
                                   onClick={() => {
                                     setRateCustom(false);
                                     setCustomRateText("");
@@ -3976,7 +4016,7 @@ export default function HomePage() {
                               );
                             })}
                             <button
-                              title={`自定义 ${MIN_FETCH_RATE}~${MAX_FETCH_RATE} 条/秒（支持小数）`}
+                              title={`自定义 ${MIN_FETCH_RATE}~${MAX_FETCH_RATE}（支持小数）`}
                               onClick={() => {
                                 setRateCustom(true);
                                 setCustomRateText(String(fetchRate));
@@ -4014,13 +4054,9 @@ export default function HomePage() {
                                   }}
                                   className="w-12 rounded-md border border-indigo-200 bg-white px-2 py-1 text-center text-xs text-indigo-900 outline-none focus:border-[#6366f1]"
                                 />
-                                <span className="pr-1 text-[11px] text-indigo-800/70">条/秒</span>
                               </>
                             )}
                           </div>
-                          <span className="text-[11px] text-indigo-800/70">
-                            当前 {fetchRate} 条/秒
-                          </span>
                         </div>
                       </div>
                     )}

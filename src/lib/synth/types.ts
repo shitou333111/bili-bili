@@ -55,3 +55,20 @@ export type SynthStatsPayload = {
   firstTs: number | null;
   lastTs: number | null;
 };
+
+/** 合成活动结束后一次性收录的名人堂记录 */
+export type SynthHallEntry = {
+  activityId: string;
+  activityName: string;
+  giftName: string;
+  giftId: number;
+  giftImg?: string;
+  /** 该活动最大礼物总数 */
+  total: number;
+  firstTs: number | null;
+  lastTs: number | null;
+  user: import("@/lib/bao/types").BaoHallWinner | null;
+  anchor: import("@/lib/bao/types").BaoHallWinner | null;
+  finalizedAt: number;
+};
+

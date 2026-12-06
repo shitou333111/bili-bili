@@ -29,6 +29,7 @@ interface DropdownProps {
   options: DropdownOption[];
   className?: string;
   placeholder?: string;
+  selectedClassName?: string;
 }
 
 /**
@@ -55,7 +56,7 @@ function measureOptionsWidth(options: DropdownOption[]): number {
   }
 }
 
-export default function Dropdown({ value, onChange, options, className = "", placeholder = "请选择" }: DropdownProps) {
+export default function Dropdown({ value, onChange, options, className = "", placeholder = "请选择", selectedClassName = "bg-[#1f1c17] text-white" }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -127,7 +128,7 @@ export default function Dropdown({ value, onChange, options, className = "", pla
         className={`relative flex items-center justify-between gap-1 text-left ${className}`}
       >
         <span className="truncate">{current ? current.label : placeholder}</span>
-        <svg className="w-3 h-3 flex-shrink-0 text-black/40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-3 h-3 flex-shrink-0 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
         </svg>
       </button>
@@ -147,7 +148,7 @@ export default function Dropdown({ value, onChange, options, className = "", pla
                 setOpen(false);
               }}
               className={`block w-full whitespace-nowrap px-4 py-2.5 text-left text-[13px] transition ${
-                o.value === value ? "bg-[#1f1c17] text-white" : "text-black/70 hover:bg-black/5"
+                o.value === value ? selectedClassName : "text-black/70 hover:bg-black/5"
               }`}
             >
               {o.label}

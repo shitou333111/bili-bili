@@ -134,9 +134,9 @@ export type AnchorGiftsResult = {
 //    3 req/s 连发 30 分钟（5401 次）零 412、延迟平稳（76ms，无软降速）；
 //    4 req/s 第 63 秒（252 次）被拦；5 req/s 第 39 秒（196 次）被拦；10~12.6 req/s 几十秒被拦。
 //    → 触发点在"60 秒窗口内约 200 次请求"附近：3 req/s = 180 次/分，只剩约 10% 余量。
-//      因此默认档位用 1 req/s（60 次/分），1.5 req/s 仅作为"快不稳"档供手动选择。
+//      因此默认档位用 1.5 req/s（「快不稳」），1 req/s 作为更稳的手动档。
 //  - 超额后惩罚阶梯递增（0s → 61s → 851s → 15min 以上），恢复需静置 15~25 分钟。
-export const DEFAULT_FETCH_RATE = 1; // req/s（默认「稳但慢」档）
+export const DEFAULT_FETCH_RATE = 1.5; // req/s（默认「快不稳」档）
 export const MIN_FETCH_RATE = 0.5;
 export const MAX_FETCH_RATE = 12;
 /** 速率档位持久化键（localStorage），保证冷启动自动刷新也能读到用户选择。 */
@@ -184,7 +184,7 @@ const PAGE_RETRY_COUNT = 3;
 const PAGE0_RETRY_COUNT = 5;
 /**
  * 撞到 HTTP 412 后就地退避的梯度：先短等、再长等，仍被拦则本轮收尾
- * （进度已落盘，界面提示稍后刷新续拉）。刻意不设更长的等待——严格期靠调低抓取速度解决。
+ * （进度已落盘，界面提示稍后刷新续拉）。刻意不设更长的等待——严格期靠调低下载速度解决。
  */
 const QUOTA_BACKOFF_MS = [60 * 1000, 300 * 1000];
 /**
@@ -1590,7 +1590,7 @@ export async function fetchAnchorGifts(
         if (_quotaHitThisRun) {
           const pending = countPendingMonths(chunks, [...partialStarts, ...unknownStarts]);
           console.warn(
-            `[AnchorGifts-Tauri] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${pending} 个月份，请稍后手动刷新续拉（或在「重建数据」卡片里把抓取速度调低）`,
+            `[AnchorGifts-Tauri] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${pending} 个月份，请稍后手动刷新续拉（或在「重建数据」卡片里把下载速度调低）`,
           );
           aborted = true;
           break;

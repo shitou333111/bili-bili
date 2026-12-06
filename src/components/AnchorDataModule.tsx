@@ -8,7 +8,6 @@ import { isMobileDevice } from "@/lib/device";
 import { serverApiUrl } from "@/lib/server-api";
 import { dataFetch, type FetchProgress } from "@/lib/client-fetch";
 import { BLIND_BOX_CONFIG } from "@/lib/config";
-import { getBlindBoxCardBg } from "@/lib/layout";
 import { ensureGiftCatalogLoaded, getGiftImgByName } from "@/lib/gift-catalog-client";
 import { buildGiftSummary } from "@/lib/gift-summary";
 import { getPlatform, isWindowsDisplaySupported } from "@/lib/platform";
@@ -29,6 +28,39 @@ import FolderIconButton from "@/components/FolderIconButton";
 import Dropdown from "@/components/Dropdown";
 import InfoHint from "@/components/InfoHint";
 import ChartFullscreenModal from "@/components/ChartFullscreenModal";
+
+/** 主播盲盒卡片主题（与粉丝盲盒卡片保持一致的视觉风格） */
+const ANCHOR_BLIND_BOX_THEMES = [
+  { header: "bg-rose-300 text-rose-950 border-rose-400", accent: "bg-rose-300 text-rose-950" },
+  { header: "bg-lime-300 text-lime-950 border-lime-400", accent: "bg-lime-300 text-lime-950" },
+  { header: "bg-amber-300 text-amber-950 border-amber-400", accent: "bg-amber-300 text-amber-950" },
+  { header: "bg-violet-300 text-violet-950 border-violet-400", accent: "bg-violet-300 text-violet-950" },
+  { header: "bg-emerald-300 text-emerald-950 border-emerald-400", accent: "bg-emerald-300 text-emerald-950" },
+  { header: "bg-pink-300 text-pink-950 border-pink-400", accent: "bg-pink-300 text-pink-950" },
+  { header: "bg-yellow-300 text-yellow-950 border-yellow-400", accent: "bg-yellow-300 text-yellow-950" },
+  { header: "bg-green-300 text-green-950 border-green-400", accent: "bg-green-300 text-green-950" },
+] as const;
+const XINDONG_THEME = ANCHOR_BLIND_BOX_THEMES[0];
+const LUCKY_THEME = { header: "bg-[#92D050] text-gray-900 border-[#7DB843]", accent: "bg-[#92D050] text-gray-900" } as const;
+const PURPLE_THEME = ANCHOR_BLIND_BOX_THEMES[3];
+const YELLOW_THEME = ANCHOR_BLIND_BOX_THEMES[2];
+/** “全部盲盒”卡片整体使用黑色主题 */
+const ALL_BOXES_THEME = {
+  header: "bg-black text-white border-black",
+  accent: "bg-black text-white",
+} as const;
+function themeForAnchorBox(id: number, idx: number) {
+  if (id === 32251) return XINDONG_THEME;
+  if (id === 35206) return LUCKY_THEME;
+  if (idx === 0) return PURPLE_THEME;
+  const t = ANCHOR_BLIND_BOX_THEMES[idx % ANCHOR_BLIND_BOX_THEMES.length];
+  return t === PURPLE_THEME ? YELLOW_THEME : t;
+}
+
+/** 每张盲盒卡片独立的时间段/粉丝筛选 */
+type BlindBoxCardFilter = { dateRange: string; fan: string };
+/** “全部盲盒”卡片的特殊 key */
+const ALL_BOXES_KEY = 0;
 
 type AnchorGiftRecord = {
   uid: number;
@@ -440,10 +472,12 @@ const AnchorDataModule = memo(function AnchorDataModule({
   const abortedRef = useRef(false);
   // 撞到 B站 412 限流时的提示：说明已抓多少、还剩多少个月份待补
   const [quotaHint, setQuotaHint] = useState<string | null>(null);
-  const [blindBoxDateFilter, setBlindBoxDateFilter] = useState<string>("all");
-  const [blindBoxFanFilter, setBlindBoxFanFilter] = useState<string>("");
-  // 切换时间段/粉丝/主播后重新拉取盲盒数据时，在卡片标题旁显示转圈提示
-  const [blindBoxRefreshing, setBlindBoxRefreshing] = useState(false);
+  // 每张盲盒卡片独立的时间段/粉丝筛选（key 为盲盒 gift_id，"全部盲盒"卡片用 ALL_BOXES_KEY）
+  const [blindBoxFilters, setBlindBoxFilters] = useState<Record<number, BlindBoxCardFilter>>({});
+  // 当前正在刷新数据的卡片 id（仅该卡片标题旁显示转圈）
+  const [refreshingBoxId, setRefreshingBoxId] = useState<number | null>(null);
+  const getBlindBoxFilter = (boxId: number): BlindBoxCardFilter =>
+    blindBoxFilters[boxId] ?? { dateRange: "all", fan: "" };
   // 保存完整粉丝列表（不受筛选影响），用于下拉框始终显示全部粉丝
   const [fullBlindBoxAnchors, setFullBlindBoxAnchors] = useState<Record<number, Array<{ ruid: number; rname: string; count: number }>>>({});
   // 盲盒盈亏独立数据（与收入统计解耦，互不影响）
@@ -560,18 +594,30 @@ const AnchorDataModule = memo(function AnchorDataModule({
 
   const todayDisabledHint = "今日数据只在电脑端有，本机所有时间段数据都不包含今日的";
 
-  /** 切换时间段/粉丝后重新拉取盲盒数据；请求期间卡片标题旁显示转圈图标 */
-  async function refreshBlindBox(url: string) {
-    setBlindBoxRefreshing(true);
+  /** 切换时间段/粉丝后重新拉取盲盒数据；仅更新当前卡片对应的数据 */
+  async function refreshBlindBox(boxId: number, url: string) {
+    setRefreshingBoxId(boxId);
     try {
       const res = await dataFetch(url, { cache: "no-store" });
       const data = await res.json();
       if (data.code === 0 && data.data) {
-        setBlindBoxProfits(data.data.blindBoxProfits);
-        setBlindBoxProfitStats(data.data.blindBoxProfitStats);
+        if (boxId === ALL_BOXES_KEY) {
+          // “全部盲盒”卡片只更新自身统计，不动上方单独卡片
+          setBlindBoxProfitStats(data.data.blindBoxProfitStats);
+        } else {
+          // 单卡片只替换 blindBoxProfits 中对应的一项，不动“全部盲盒”统计
+          const next = (data.data.blindBoxProfits as AnchorStats["blindBoxProfits"])?.find(
+            (item) => item.gift_id === boxId,
+          );
+          if (next) {
+            setBlindBoxProfits((prev) =>
+              prev ? prev.map((item) => (item.gift_id === boxId ? next : item)) : prev,
+            );
+          }
+        }
       }
     } finally {
-      setBlindBoxRefreshing(false);
+      setRefreshingBoxId(null);
     }
   }
 
@@ -607,8 +653,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
     const startHint = { text: "正在获取主播收益...", ratio: undefined, anchorGift: true } as const;
     onFetchProgress?.(startHint);
     // 重置盲盒筛选条件
-    setBlindBoxDateFilter("all");
-    setBlindBoxFanFilter("");
+    setBlindBoxFilters({});
     // 登录触发的全量探测标记：扫码登录跳转主页时由 /login 页写入，仅消费一次。
     // 置位时向收益接口传 probe=true，仅在该账号 roomStatus=1 时做一次有容错的全量探测；
     // 冷启动/绿色刷新（无此标记）不做全量探测，避免对无收益账号反复试探。
@@ -663,7 +708,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
         // 只有"退避用完仍被拦截"才会走到这里，此时不再起跨轮定时器，只提示用户稍后手动刷新续拉。
         if (data.data.quotaExhausted) {
           const tail = data.data.pendingMonths ? `，还剩 ${data.data.pendingMonths} 个月份待补` : "";
-          setQuotaHint(`B站 持续限制本机请求频率：已抓 ${data.data.records?.length ?? 0} 条${tail}，退避重试后仍被拦截。稍后点刷新继续补齐，或在「帮助」页的「重建数据」卡片里把抓取速度调低。`);
+          setQuotaHint(`B站 持续限制本机请求频率：已抓 ${data.data.records?.length ?? 0} 条${tail}，退避重试后仍被拦截。稍后点刷新继续补齐，或在「帮助」页的「重建数据」卡片里把下载速度调低。`);
         } else {
           setQuotaHint(null);
         }
@@ -1133,7 +1178,8 @@ const AnchorDataModule = memo(function AnchorDataModule({
                 <article className="rounded-xl border border-black/10 bg-white/80 p-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] overflow-visible">
                   {stats.dateRange && (
                     <div className="text-xs text-black/40 mb-3 flex items-center gap-1">
-                      统计范围<InfoHint text="最长只有最近3年记录" />: {stats.dateRange.start.replace(/-/g, ".")} - {stats.dateRange.end.replace(/-/g, ".")}
+                      统计范围: {stats.dateRange.start.replace(/-/g, ".")} - {stats.dateRange.end.replace(/-/g, ".")}
+                      <InfoHint text="最长只有最近3年记录" />
                     </div>
                   )}
 
@@ -1676,27 +1722,28 @@ const AnchorDataModule = memo(function AnchorDataModule({
                   {blindBoxProfits && blindBoxProfits.length > 0 ? (
                     <div className="space-y-5">
                       {blindBoxProfits.map((bb, idx) => {
-                        const isXindong = bb.gift_id === 32251;
+                        const theme = themeForAnchorBox(bb.gift_id, idx);
+                        const filter = getBlindBoxFilter(bb.gift_id);
                         const blindPrice = bb.blindPrice; // 单位：电池（完整爆出价值，不折半）
                         // 盲盒口径统一为「爆出礼物价值」电池：金仓鼠 / 50（×2/100），不再按收益折半
                         const totalSpent = bb.cost / 50;
                         const totalEarned = bb.totalHamster / 50;
                         const profit = bb.profit / 50;
                         return (
-                          <div key={bb.gift_id} className={`rounded-lg border border-black/15 p-2 shadow-[0_2px_8px_rgba(31,28,23,0.06)] ${getBlindBoxCardBg(idx)}`}>
+                          <div key={bb.gift_id} className="rounded-xl border border-gray-200 bg-white shadow-sm">
                             {/* Row 1: 盲盒图标+名称 + 统计时间 */}
-                            <div className="flex items-center gap-2 mb-2">
+                            <div className={`flex items-center gap-2 rounded-t-xl border-b px-2 py-2 ${theme.header}`}>
                               {(bb.img || BLIND_BOX_CONFIG.icons[bb.gift_id]) && (
                                 <img src={bb.img || BLIND_BOX_CONFIG.icons[bb.gift_id]} alt="" className="w-6 h-6 rounded" />
                               )}
-                              <span className="font-semibold text-sm truncate max-w-[80px]">{bb.name.slice(0, 6)}{bb.name.length > 6 ? "..." : ""}</span>
-                              {(blindBoxRefreshing || loading) && (
+                              <span className="min-w-0 truncate font-semibold text-sm">{bb.name}</span>
+                              {(refreshingBoxId === bb.gift_id || loading) && (
                                 <span
                                   aria-label="刷新中"
-                                  className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-[#00a1d6]"
+                                  className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-black/60"
                                 />
                               )}
-                              <span className="ml-auto text-xs text-black/65 inline-flex items-center gap-1">
+                              <span className="ml-auto shrink-0 text-xs opacity-70 inline-flex items-center gap-1">
                                 {bb.dateRange
                                   ? `${bb.dateRange.start.replace(/-/g, ".")} - ${bb.dateRange.end.replace(/-/g, ".")}`
                                   : "无数据"}
@@ -1704,9 +1751,10 @@ const AnchorDataModule = memo(function AnchorDataModule({
                               </span>
                             </div>
 
+                            <div className="p-2">
                             {/* Row 2: 时间筛选 + 粉丝筛选 */}
                             <div className="grid grid-cols-2 gap-2 mb-2">
-                              <div className="flex border border-black/10 rounded-lg overflow-hidden">
+                              <div className="flex overflow-hidden rounded-lg border border-gray-200">
                                 {(["all", "thisMonth", "thisWeek", "today"] as const).map((key) => {
                                     const disabled = key === "today" && !displaySupported;
                                     return (
@@ -1719,17 +1767,19 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                           showGlobalToast(todayDisabledHint);
                                           return;
                                         }
-                                        setBlindBoxDateFilter(key);
-                                        const fanParam = blindBoxFanFilter ? `&fan=${blindBoxFanFilter}` : "";
-                                        const url = `/api/anchor/gifts${key !== "all" ? `?dateRange=${key}${fanParam}` : (fanParam ? `?${fanParam.slice(1)}` : "")}`;
-                                        void refreshBlindBox(url);
+                                        const next = { ...filter, dateRange: key };
+                                        setBlindBoxFilters((prev) => ({ ...prev, [bb.gift_id]: next }));
+                                        const dateParam = key !== "all" ? `dateRange=${key}` : "";
+                                        const fanParam = next.fan ? `fan=${next.fan}` : "";
+                                        const params = [dateParam, fanParam].filter(Boolean).join("&");
+                                        void refreshBlindBox(bb.gift_id, `/api/anchor/gifts${params ? `?${params}` : ""}`);
                                       }}
                                       className={`flex-1 px-1 py-1 text-[10px] whitespace-nowrap transition ${
-                                        blindBoxDateFilter === key
-                                          ? "bg-[#1f1c17] text-white"
+                                        filter.dateRange === key
+                                          ? theme.accent
                                           : disabled
                                             ? "bg-gray-100 text-gray-400 cursor-not-allowed"
-                                            : "bg-white text-black/65 hover:bg-black/5"
+                                            : "bg-white text-gray-600 hover:bg-gray-50"
                                       }`}
                                     >
                                       {key === "all" ? "全部" : key === "today" ? "今日" : key === "thisMonth" ? "本月" : "本周"}
@@ -1738,21 +1788,22 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                   })}
                               </div>
                               <Dropdown
-                                value={blindBoxFanFilter}
+                                value={filter.fan}
                                 onChange={(fanUid) => {
-                                  setBlindBoxFanFilter(fanUid);
-                                  const dateParam = blindBoxDateFilter !== "all" ? `dateRange=${blindBoxDateFilter}` : "";
-                                  const fanParam = fanUid ? `fan=${fanUid}` : "";
+                                  const next = { ...filter, fan: fanUid };
+                                  setBlindBoxFilters((prev) => ({ ...prev, [bb.gift_id]: next }));
+                                  const dateParam = next.dateRange !== "all" ? `dateRange=${next.dateRange}` : "";
+                                  const fanParam = next.fan ? `fan=${next.fan}` : "";
                                   const params = [dateParam, fanParam].filter(Boolean).join("&");
-                                  const url = `/api/anchor/gifts${params ? `?${params}` : ""}`;
-                                  void refreshBlindBox(url);
+                                  void refreshBlindBox(bb.gift_id, `/api/anchor/gifts${params ? `?${params}` : ""}`);
                                 }}
-                                className="rounded-lg border border-black/10 bg-white px-2 py-1 text-[11px] text-black/65 outline-none"
+                                className="rounded-full border border-gray-300 bg-gray-100 px-2.5 py-1 text-[11px] text-gray-700 outline-none"
+                                selectedClassName={theme.accent}
                                 options={[
                                   { value: "", label: "全部粉丝" },
                                   // 选择了具体时间段时用 bb.anchors（服务器已按该时间段过滤列表与数量），
                                   // 选择"全部"时用完整粉丝列表（保留切换粉丝的能力）
-                                  ...(blindBoxDateFilter !== "all" ? bb.anchors : (fullBlindBoxAnchors[bb.gift_id] ?? bb.anchors)).map((a) => ({
+                                  ...(filter.dateRange !== "all" ? bb.anchors : (fullBlindBoxAnchors[bb.gift_id] ?? bb.anchors)).map((a) => ({
                                     value: String(a.ruid),
                                     label: `${a.rname} (${a.count})`,
                                   })),
@@ -1762,10 +1813,10 @@ const AnchorDataModule = memo(function AnchorDataModule({
 
                             {/* Row 3: 统计数据 */}
                             <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
-                              <span className="text-black/50">单价 <b className="text-black/80">{blindPrice}</b></span>
-                              <span className="text-black/50">共 <b className="text-black/80">{bb.drawCount}</b> 次</span>
-                              <span className="text-black/50">花费 <b className="text-black/80">{totalSpent}</b></span>
-                              <span className="text-black/50">爆出 <b className="text-black/80">{totalEarned}</b></span>
+                              <span className="text-gray-500">单价 <b className="text-gray-800">{blindPrice}</b></span>
+                              <span className="text-gray-500">共 <b className="text-gray-800">{bb.drawCount}</b> 次</span>
+                              <span className="text-gray-500">花费 <b className="text-gray-800">{totalSpent}</b></span>
+                              <span className="text-gray-500">爆出 <b className="text-gray-800">{totalEarned}</b></span>
                               <span className={`font-bold text-sm ${profit >= 0 ? "text-green-600" : "text-red-500"}`}>
                                 {profit >= 0 ? "+" : ""}{profit}
                               </span>
@@ -1773,9 +1824,9 @@ const AnchorDataModule = memo(function AnchorDataModule({
 
                             {/* 礼品明细 */}
                             {bb.gifts.length > 0 && (
-                              <div className="mt-2 overflow-hidden rounded-lg border border-black/10">
+                              <div className="mt-2 overflow-hidden rounded-lg border border-gray-200">
                                 <table className="w-full border-collapse text-left text-sm">
-                                  <thead className="bg-black/5 text-black/60">
+                                  <thead className="bg-gray-50 text-gray-500">
                                     <tr>
                                       <th className="pl-3 pr-2 py-2 font-medium w-[45%]">爆出礼物</th>
                                       <th className="px-2 py-2 font-medium text-right w-[15%]">单价</th>
@@ -1789,11 +1840,11 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                       .sort((a, b) => b.hamster - a.hamster)
                                       .map((gift) => {
                                         // "浪漫城堡"仅在选中"所有粉丝"时支持打开粉丝城堡清单
-                                        const castleClickable = gift.name === "浪漫城堡" && blindBoxFanFilter === "";
+                                        const castleClickable = gift.name === "浪漫城堡" && filter.fan === "";
                                         return (
                                         <tr
                                           key={`${gift.gift_id}_${gift.name}`}
-                                          className={`border-t border-black/10 bg-white ${castleClickable ? "cursor-pointer hover:bg-[#f5f1ea]" : ""}`}
+                                          className={`border-t border-gray-100 bg-white ${castleClickable ? "cursor-pointer hover:bg-gray-50" : ""}`}
                                           onClick={castleClickable ? () => openCastleModal(bb.name, bb.castleFans ?? []) : undefined}
                                         >
                                           <td className="pl-3 pr-2 py-2">
@@ -1815,6 +1866,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                 </table>
                               </div>
                             )}
+                            </div>
                           </div>
                         );
                       })}
@@ -1863,6 +1915,8 @@ const AnchorDataModule = memo(function AnchorDataModule({
                         }
                         return [...byUid.values()];
                       })();
+                      const theme = ALL_BOXES_THEME;
+                      const filter = getBlindBoxFilter(ALL_BOXES_KEY);
                       const toggleGroup = (gid: number) => {
                         setOpenBoxGroups((prev) => {
                           const next = new Set(prev);
@@ -1872,13 +1926,14 @@ const AnchorDataModule = memo(function AnchorDataModule({
                         });
                       };
                       return (
-                        <div className="rounded-lg border border-black/15 p-2 shadow-[0_2px_8px_rgba(31,28,23,0.06)] bg-[#ffe6cf]">
+                        <div className="rounded-xl border border-gray-200 bg-white shadow-sm">
                           {/* 盲盒名称位置：下拉框（全部盲盒 + 每个查询盲盒） */}
-                          <div className="flex items-center gap-2 mb-2">
+                          <div className={`flex items-center gap-2 rounded-t-xl border-b px-2 py-2 ${theme.header}`}>
                             <Dropdown
                               value={allBoxFilter}
                               onChange={setAllBoxFilter}
-                              className="rounded-lg border border-black/10 bg-white px-2 py-1 text-sm font-semibold outline-none"
+                              className="rounded-lg border border-white/30 bg-black/40 px-2 py-1 text-sm font-semibold text-white outline-none"
+                              selectedClassName="bg-black text-white"
                               options={[
                                 { value: "", label: "全部盲盒" },
                                 ...blindBoxProfitStats.map((b2) => ({
@@ -1892,13 +1947,13 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                 })),
                               ]}
                             />
-                            {(blindBoxRefreshing || loading) && (
+                            {(refreshingBoxId === ALL_BOXES_KEY || loading) && (
                               <span
                                 aria-label="刷新中"
-                                className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-black/15 border-t-[#00a1d6]"
+                                className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-white/30 border-t-white"
                               />
                             )}
-                            <span className="ml-auto text-xs text-black/65 inline-flex items-center gap-1">
+                            <span className="ml-auto shrink-0 text-xs opacity-70 inline-flex items-center gap-1">
                               {(() => {
                                 const dd = boxes
                                   .flatMap((b2) => (b2.dateRange ? [b2.dateRange.start, b2.dateRange.end] : []))
@@ -1907,9 +1962,10 @@ const AnchorDataModule = memo(function AnchorDataModule({
                               })()}
                             </span>
                           </div>
+                          <div className="p-2">
                           {/* 时间筛选 + 粉丝分析：与上方单个盲盒卡片一致的控件 */}
                           <div className="grid grid-cols-2 gap-2 mb-2">
-                            <div className="flex border border-black/10 rounded-lg overflow-hidden">
+                            <div className="flex overflow-hidden rounded-lg border border-gray-200">
                               {(["all", "thisMonth", "thisWeek", "today"] as const).map((key) => {
                                 const disabled = key === "today" && !displaySupported;
                                 return (
@@ -1922,17 +1978,19 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                         showGlobalToast(todayDisabledHint);
                                         return;
                                       }
-                                      setBlindBoxDateFilter(key);
-                                      const fanParam = blindBoxFanFilter ? `&fan=${blindBoxFanFilter}` : "";
-                                      const url = `/api/anchor/gifts${key !== "all" ? `?dateRange=${key}${fanParam}` : (fanParam ? `?${fanParam.slice(1)}` : "")}`;
-                                      void refreshBlindBox(url);
+                                      const next = { ...filter, dateRange: key };
+                                      setBlindBoxFilters((prev) => ({ ...prev, [ALL_BOXES_KEY]: next }));
+                                      const dateParam = key !== "all" ? `dateRange=${key}` : "";
+                                      const fanParam = next.fan ? `fan=${next.fan}` : "";
+                                      const params = [dateParam, fanParam].filter(Boolean).join("&");
+                                      void refreshBlindBox(ALL_BOXES_KEY, `/api/anchor/gifts${params ? `?${params}` : ""}`);
                                     }}
                                     className={`flex-1 px-1 py-1 text-[10px] whitespace-nowrap transition ${
-                                      blindBoxDateFilter === key
-                                        ? "bg-[#1f1c17] text-white"
+                                      filter.dateRange === key
+                                        ? theme.accent
                                         : disabled
                                           ? "bg-gray-100 text-gray-400 cursor-not-allowed"
-                                          : "bg-white text-black/65 hover:bg-black/5"
+                                          : "bg-white text-gray-600 hover:bg-gray-50"
                                     }`}
                                   >
                                     {key === "all" ? "全部" : key === "today" ? "今日" : key === "thisMonth" ? "本月" : "本周"}
@@ -1941,16 +1999,17 @@ const AnchorDataModule = memo(function AnchorDataModule({
                               })}
                             </div>
                             <Dropdown
-                              value={blindBoxFanFilter}
+                              value={filter.fan}
                               onChange={(fanUid) => {
-                                setBlindBoxFanFilter(fanUid);
-                                const dateParam = blindBoxDateFilter !== "all" ? `dateRange=${blindBoxDateFilter}` : "";
-                                const fanParam = fanUid ? `fan=${fanUid}` : "";
+                                const next = { ...filter, fan: fanUid };
+                                setBlindBoxFilters((prev) => ({ ...prev, [ALL_BOXES_KEY]: next }));
+                                const dateParam = next.dateRange !== "all" ? `dateRange=${next.dateRange}` : "";
+                                const fanParam = next.fan ? `fan=${next.fan}` : "";
                                 const params = [dateParam, fanParam].filter(Boolean).join("&");
-                                const url = `/api/anchor/gifts${params ? `?${params}` : ""}`;
-                                void refreshBlindBox(url);
+                                void refreshBlindBox(ALL_BOXES_KEY, `/api/anchor/gifts${params ? `?${params}` : ""}`);
                               }}
-                              className="rounded-lg border border-black/10 bg-white px-2 py-1 text-[11px] text-black/65 outline-none"
+                              className="rounded-full border border-gray-300 bg-gray-100 px-2.5 py-1 text-[11px] text-gray-700 outline-none"
+                              selectedClassName={theme.accent}
                               options={[
                                 { value: "", label: "全部主播" },
                                 ...fanOptions.map((a) => ({
@@ -1962,18 +2021,18 @@ const AnchorDataModule = memo(function AnchorDataModule({
                           </div>
                           {/* 统计 */}
                           <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
-                            <span className="text-black/50">共 <b className="text-black/80">{agg.drawCount}</b> 次</span>
-                            <span className="text-black/50">花费 <b className="text-black/80">{Math.round(aggSpent)}</b></span>
-                            <span className="text-black/50">爆出 <b className="text-black/80">{Math.round(aggEarned)}</b></span>
+                            <span className="text-gray-500">共 <b className="text-gray-800">{agg.drawCount}</b> 次</span>
+                            <span className="text-gray-500">花费 <b className="text-gray-800">{Math.round(aggSpent)}</b></span>
+                            <span className="text-gray-500">爆出 <b className="text-gray-800">{Math.round(aggEarned)}</b></span>
                             <span className={`font-bold text-sm ${aggProfit >= 0 ? "text-green-600" : "text-red-500"}`}>
                               {aggProfit >= 0 ? "+" : ""}{Math.round(aggProfit)}
                             </span>
                           </div>
                           {/* 礼物明细 */}
                           {mergedGifts.length > 0 && (
-                            <div className="mt-2 overflow-hidden rounded-lg border border-black/10">
+                            <div className="mt-2 overflow-hidden rounded-lg border border-gray-200">
                               <table className="w-full border-collapse text-left text-sm">
-                                <thead className="bg-black/5 text-black/60">
+                                <thead className="bg-gray-50 text-gray-500">
                                   <tr>
                                     <th className="pl-3 pr-2 py-2 font-medium w-[45%]">爆出礼物</th>
                                     <th className="px-2 py-2 font-medium text-right w-[15%]">单价</th>
@@ -1988,19 +2047,19 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                     <Fragment key={grp.gift_id}>
                                       {/* 盲盒分组头：选"全部盲盒"时可点击展开/折叠（默认折叠），选单个盲盒不折叠 */}
                                       <tr
-                                        className={gi === 0 ? "bg-black/[0.07]" : "border-t border-black/15 bg-black/[0.07]"}
+                                        className={gi === 0 ? "bg-gray-50" : "border-t border-gray-100 bg-gray-50"}
                                         onClick={isAllBoxes ? () => toggleGroup(grp.gift_id) : undefined}
                                         style={isAllBoxes ? { cursor: "pointer" } : undefined}
                                       >
                                         <td colSpan={4} className="px-3 py-1.5">
                                           <div className="flex items-center gap-1.5">
                                             {isAllBoxes && (
-                                              <span className={`text-[10px] text-black/45 transition-transform ${groupOpen ? "rotate-90" : ""}`}>▶</span>
+                                              <span className={`text-[10px] text-gray-500 transition-transform ${groupOpen ? "rotate-90" : ""}`}>▶</span>
                                             )}
                                             {grp.boxImg && <img src={fixImageUrl(grp.boxImg)} alt="" className="w-4 h-4 rounded flex-shrink-0" />}
                                             <span className="font-medium text-xs">{grp.boxName}</span>
                                             {isAllBoxes && (
-                                              <span className="ml-auto text-[10px] text-black/45">{groupOpen ? "收起" : "展开"}</span>
+                                              <span className="ml-auto text-[10px] text-gray-500">{groupOpen ? "收起" : "展开"}</span>
                                             )}
                                           </div>
                                         </td>
@@ -2008,7 +2067,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                                       {groupOpen && (
                                         <Fragment key={`${grp.gift_id}_rows`}>
                                           {grp.gifts.map((gift) => (
-                                            <tr key={`${grp.gift_id}_${gift.name}`} className="border-t border-black/10 bg-white">
+                                            <tr key={`${grp.gift_id}_${gift.name}`} className="border-t border-gray-100 bg-white">
                                               <td className="pl-3 pr-2 py-2">
                                                 <div className="flex items-center gap-2">
                                                   {gift.img && <img src={fixImageUrl(gift.img)} alt="" className="w-5 h-5 rounded flex-shrink-0" />}
@@ -2029,6 +2088,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                               </table>
                             </div>
                           )}
+                          </div>
                         </div>
                       );
                     })()}

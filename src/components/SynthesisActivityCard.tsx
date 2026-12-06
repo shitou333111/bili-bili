@@ -30,17 +30,25 @@ interface SynthesisActivityCardProps {
   index?: number;
 }
 
-// 合成活动卡片背景色板：每个活动使用不同颜色作区分（新增活动自动取新的颜色）
-const ACTIVITY_CARD_BG = [
-  "bg-[#ffe6cf]", // 淡橙色
-  "bg-[#ddf1d8]", // 淡绿色
-  "bg-[#dce9fb]", // 淡蓝色
-  "bg-[#e6def8]", // 淡紫色
-  "bg-[#fadbe6]", // 淡粉色
-  "bg-[#d5efe7]", // 淡青色
-  "bg-[#ebdfcc]", // 淡驼色
-  "bg-[#e4f1cf]", // 淡黄绿
-];
+/** 合成活动卡片主题：标题行与选中态使用同一浅色（与粉丝盲盒卡片一致） */
+const SYNTHESIS_THEMES = [
+  { header: "bg-rose-300 text-rose-950 border-rose-400", accent: "bg-rose-300 text-rose-950" },
+  { header: "bg-lime-300 text-lime-950 border-lime-400", accent: "bg-lime-300 text-lime-950" },
+  { header: "bg-amber-300 text-amber-950 border-amber-400", accent: "bg-amber-300 text-amber-950" },
+  { header: "bg-violet-300 text-violet-950 border-violet-400", accent: "bg-violet-300 text-violet-950" },
+  { header: "bg-emerald-300 text-emerald-950 border-emerald-400", accent: "bg-emerald-300 text-emerald-950" },
+  { header: "bg-pink-300 text-pink-950 border-pink-400", accent: "bg-pink-300 text-pink-950" },
+  { header: "bg-yellow-300 text-yellow-950 border-yellow-400", accent: "bg-yellow-300 text-yellow-950" },
+  { header: "bg-green-300 text-green-950 border-green-400", accent: "bg-green-300 text-green-950" },
+] as const;
+/** 第一张卡片改用紫色主题，原本使用紫色的卡片改为黄色 */
+const SYNTHESIS_PURPLE_THEME = SYNTHESIS_THEMES[3];
+const SYNTHESIS_YELLOW_THEME = SYNTHESIS_THEMES[2];
+function themeForSynthesisIndex(index: number) {
+  if (index === 0) return SYNTHESIS_PURPLE_THEME;
+  const theme = SYNTHESIS_THEMES[index % SYNTHESIS_THEMES.length];
+  return theme === SYNTHESIS_PURPLE_THEME ? SYNTHESIS_YELLOW_THEME : theme;
+}
 
 export default function SynthesisActivityCard({ activity, index = 0 }: SynthesisActivityCardProps) {
   const [selectedAnchor, setSelectedAnchor] = useState<string>("");
@@ -132,28 +140,24 @@ export default function SynthesisActivityCard({ activity, index = 0 }: Synthesis
     return () => ro.disconnect();
   }, [filteredStats.giftList]);
 
-  const cardBgColor = ACTIVITY_CARD_BG[index % ACTIVITY_CARD_BG.length];
+  const theme = themeForSynthesisIndex(index);
   const activityRange = formatActivityRange(activity.start_time, activity.end_time);
 
   return (
-    <div key={activity.id} ref={cardRef} className={`w-full min-w-0 rounded-xl border border-black/15 ${cardBgColor} p-2 shadow-[0_6px_20px_rgba(31,28,23,0.10)]`}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 min-w-0">
-          {activity.icon && <img src={fixImageUrl(activity.icon)} alt="" className="w-7 h-7 rounded flex-shrink-0" />}
-          <div className="text-base font-bold uppercase tracking-[0.15em] text-black/70 truncate max-w-[100px]">
-            {activity.name.slice(0, 6)}{activity.name.length > 6 ? "..." : ""}
-          </div>
-          {activityRange && (
-            <span className="text-sm font-medium tracking-normal normal-case text-black/60 whitespace-nowrap">
-              {activityRange}
-            </span>
-          )}
+    <div key={activity.id} ref={cardRef} className="w-full min-w-0 rounded-xl border border-gray-200 bg-white shadow-sm">
+      {/* 标题行：使用该卡片主题色，图标/名称/时间保持单行 */}
+      <div className={`flex items-center gap-2 rounded-t-xl border-b px-2 py-2 ${theme.header}`}>
+        {activity.icon && <img src={fixImageUrl(activity.icon)} alt="" className="h-6 w-6 shrink-0 rounded" />}
+        <div className="min-w-0 truncate text-sm font-semibold uppercase tracking-[0.15em]">
+          {activity.name.slice(0, 6)}{activity.name.length > 6 ? "..." : ""}
         </div>
-        <div className="flex items-center gap-2">
+        {activityRange && <span className="whitespace-nowrap text-xs opacity-70">{activityRange}</span>}
+        <div className="ml-auto flex items-center gap-2">
           <Dropdown
             value={selectedAnchor}
             onChange={setSelectedAnchor}
-            className="rounded-lg border border-black/10 bg-white px-3 py-1.5 text-xs text-black/65 outline-none flex-shrink-0"
+            className="rounded-full border border-gray-300 bg-gray-100 px-2.5 py-1 text-[11px] text-gray-700 outline-none flex-shrink-0"
+            selectedClassName={theme.accent}
             options={[
               { value: "", label: "全部主播" },
               ...activity.profit.anchors.map((anchor) => ({
@@ -165,24 +169,20 @@ export default function SynthesisActivityCard({ activity, index = 0 }: Synthesis
         </div>
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-4">
-        <div className="text-s text-black/70 font-medium whitespace-nowrap overflow-x-auto scrollbar-none flex-1 min-w-0">
-          合成 {totalGiftCount} 个礼物 | {filteredStats.totalEarned}-{filteredStats.totalSpent}=<span className={filteredStats.profit >= 0 ? "text-green-600 font-bold" : "text-red-500 font-bold"}>{filteredStats.profit >= 0 ? "+" : ""}{filteredStats.profit}</span>电池
+      <div className="p-2">
+        <div className="flex items-center justify-between gap-3 px-1 py-1 text-xs">
+          <span className="whitespace-nowrap text-gray-500">合成 <b className="font-medium text-gray-800">{totalGiftCount}</b> 个</span>
+          <span className="whitespace-nowrap text-gray-500">花费 <b className="font-medium text-gray-800">{filteredStats.totalSpent}</b></span>
+          <span className="whitespace-nowrap text-gray-500">爆出 <b className="font-medium text-gray-800">{filteredStats.totalEarned}</b></span>
+          <span className={`whitespace-nowrap text-sm font-bold ${filteredStats.profit >= 0 ? "text-green-600" : "text-red-500"}`}>
+            {filteredStats.profit >= 0 ? "+" : ""}{filteredStats.profit}
+          </span>
         </div>
-        {/* 调试按钮已隐藏，保留调试代码 */}
-        {/* <button
-          onClick={() => setShowDebug(!showDebug)}
-          className="text-xs text-black/40 hover:text-black/70 transition underline flex-shrink-0"
-        >
-          {showDebug ? "收起调试" : "调试"}
-        </button> */}
-      </div>
 
-      {filteredStats.giftList.length > 0 && (
-        <div className="mt-4">
-            <div className="rounded-lg border border-black/10 overflow-hidden">
+        {filteredStats.giftList.length > 0 && (
+          <div className="mt-2 overflow-hidden rounded-lg border border-gray-200">
             <table className="w-full border-collapse text-left text-sm">
-              <thead className="bg-black/5 text-black/60">
+              <thead className="bg-gray-50 text-gray-500">
                 <tr>
                   <th className="pl-3 pr-2 py-2 font-medium whitespace-nowrap">合成礼物</th>
                   <th className="px-2 py-2 font-medium text-right whitespace-nowrap w-[16%]">单价</th>
@@ -196,7 +196,7 @@ export default function SynthesisActivityCard({ activity, index = 0 }: Synthesis
                   .map((gift) => (
                     <tr
                       key={`${gift.gift_id}_${gift.gift_name}`}
-                      className="border-t border-black/10 bg-white"
+                      className="border-t border-gray-100 bg-white"
                     >
                       <td className="pl-3 pr-2 py-2">
                         <div className="flex items-center gap-2">
@@ -212,12 +212,11 @@ export default function SynthesisActivityCard({ activity, index = 0 }: Synthesis
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Debug section */}
       {showDebug && (
-        <div className="mt-4 border-t border-black/10 pt-3">
+        <div className="mt-4 border-t border-gray-200 pt-3">
           <div className="text-xs text-black/50 mb-2">
             合成次数: {filteredRecords.filter(r => r.synthetic_result === 1).length} | 
             礼物总数: {totalGiftCount} | 
@@ -225,7 +224,7 @@ export default function SynthesisActivityCard({ activity, index = 0 }: Synthesis
             总花费: {filteredStats.totalSpent} | 
             总收益: {filteredStats.totalEarned}
           </div>
-          <div className="overflow-x-auto rounded-lg border border-black/10 max-h-[50vh] overflow-y-auto">
+          <div className="overflow-x-auto rounded-lg border border-gray-200 max-h-[50vh] overflow-y-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead className="bg-black/5 text-black/50 sticky top-0">
                 <tr>
@@ -264,18 +263,19 @@ export default function SynthesisActivityCard({ activity, index = 0 }: Synthesis
 
       {/* 盈亏弹幕：选择具体主播时显示 */}
       {selectedAnchor !== "" && (
-        <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-black/15 bg-gray-200 px-3 py-1.5 text-xs">
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs">
           <span className="flex-1 min-w-0 text-black/80 font-medium">
             [吃瓜]{activity.name}活动：合成<b>{totalGiftCount}</b>个 <b>{filteredStats.totalEarned}</b>-<b>{filteredStats.totalSpent}</b> = <b className={filteredStats.profit >= 0 ? "text-green-600" : "text-red-500"}>{filteredStats.profit}</b>电池
           </span>
           <button
             onClick={handleSendDanmaku}
-            className="flex-shrink-0 rounded-full bg-blue-500 px-3 py-1 text-xs text-white hover:bg-blue-600 transition"
+            className={`flex-shrink-0 rounded-full px-3 py-1 text-xs font-medium transition hover:opacity-90 ${theme.accent}`}
           >
             发送弹幕
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }
