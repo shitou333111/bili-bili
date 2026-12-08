@@ -6,7 +6,6 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readAdminConfig } from "@/lib/admin-config";
 import { ensureGiftCatalogLoaded, getGiftList } from "@/lib/gift-catalog";
 import type { SynthesisActivityConfig } from "@/lib/config";
 import { aggregateWinners } from "@/lib/bao/hall";
@@ -16,8 +15,8 @@ import type { SynthHallEntry } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), ".data", "synth");
 const FILE = path.join(DATA_DIR, "hall-of-fame.json");
-/** 文件格式版本：旧版曾回填历史 inactive 活动，升级后丢弃这些条目 */
-const HALL_VERSION = 2;
+/** 文件格式版本：旧版曾回填历史 inactive 活动，升级后丢弃这些条目（v3 同时丢弃调试期的回填数据） */
+const HALL_VERSION = 3;
 
 type HallState = {
   version: number;
@@ -159,23 +158,8 @@ export async function finalizeSynthActivities(
   await saveIfChanged(collect(activities, context, Date.now()));
 }
 
-/**
- * 临时回填：为了调试名人堂样式保留。
- * 正式结束时仍然由 admin 保存配置的 active 变化触发。
- */
-export async function ensureSynthHall(): Promise<void> {
-  await ensureLoaded();
-  const config = await readAdminConfig();
-  const ended = (config?.synthesis_activities ?? []).filter(
-    (a) => a.active === false && !!a.name,
-  );
-  if (!ended.length) return;
-  const context = await loadContext();
-  await saveIfChanged(collect(ended, context, Date.now()));
-}
-
-/** 读取已收录的活动名人堂（新→旧） */
+/** 读取已收录的活动名人堂（新→旧）；只读，不回填历史活动 */
 export async function getSynthHall(): Promise<SynthHallEntry[]> {
-  await ensureSynthHall();
+  await ensureLoaded();
   return [...state.entries].sort((a, b) => b.finalizedAt - a.finalizedAt);
 }

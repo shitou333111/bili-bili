@@ -45,10 +45,17 @@ export type GiftCatalogData = {
 };
 
 // 进程内内存缓存
-let memCache: { data: GiftCatalogData; timestamp: number } | null = null;
+/**
+ * `stale` 表示数据来自本地落盘兜底（可能不是最新）。兜底数据不参与 12 小时 TTL“续命”，
+ * 下一次允许联网的调用仍会尝试从 B站 刷新——否则新礼物/新图标会被旧文件长期挡住。
+ */
+let memCache: { data: GiftCatalogData; timestamp: number; stale: boolean } | null = null;
+/** 最近一次联网拉取失败时间：失败后冷却期内不再重试，避免每个请求都等 10 秒超时 */
+let lastFetchFailedAt = 0;
+const FETCH_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 
 function isCacheValid(): boolean {
-  return memCache !== null && Date.now() - memCache.timestamp < CACHE_TTL_MS;
+  return memCache !== null && !memCache.stale && Date.now() - memCache.timestamp < CACHE_TTL_MS;
 }
 
 function buildCatalog(
@@ -89,7 +96,7 @@ async function fetchFromBili(): Promise<GiftCatalogData | null> {
       return null;
     }
     const catalog = buildCatalog(data.data.list, data.data?.guard_resources);
-    memCache = { data: catalog, timestamp: Date.now() };
+    memCache = { data: catalog, timestamp: Date.now(), stale: false };
     // 持久化兜底（失败不影响内存缓存）
     try {
       await fs.mkdir(path.dirname(CACHE_FILE), { recursive: true });
@@ -105,23 +112,34 @@ async function fetchFromBili(): Promise<GiftCatalogData | null> {
 /**
  * 确保礼物目录已加载。缓存有效直接用；否则从 B站 拉取；失败时回退到 .data 落盘文件。
  * @param options.allowNetwork 是否允许请求 B站（默认 true；统计链路传 false，仅读本地缓存，避免离线/慢网阻塞）
+ * @param options.force 忽略缓存与失败冷却，强制联网刷新（admin 手动“从B站获取”时使用）
  */
-export async function ensureGiftCatalogLoaded(options?: { allowNetwork?: boolean }): Promise<void> {
-  if (isCacheValid()) return;
+export async function ensureGiftCatalogLoaded(options?: { allowNetwork?: boolean; force?: boolean }): Promise<void> {
+  if (!options?.force && isCacheValid()) return;
   if (options?.allowNetwork !== false) {
-    const catalog = await fetchFromBili();
-    if (catalog) return;
-  }
-  // 网络失败或不允许联网时，回退到上次落盘的数据
-  try {
-    if (existsSync(CACHE_FILE)) {
-      const raw = readFileSync(CACHE_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      if (parsed?.gifts) {
-        memCache = { data: parsed, timestamp: Date.now() };
+    const canRetry =
+      options?.force === true || Date.now() - lastFetchFailedAt > FETCH_RETRY_COOLDOWN_MS;
+    if (canRetry) {
+      const catalog = await fetchFromBili();
+      if (catalog) {
+        lastFetchFailedAt = 0;
+        return;
       }
+      lastFetchFailedAt = Date.now();
     }
-  } catch {}
+  }
+  // 没有可用内存数据时才读落盘文件；标记为 stale，下次联网仍会刷新
+  if (!memCache) {
+    try {
+      if (existsSync(CACHE_FILE)) {
+        const raw = readFileSync(CACHE_FILE, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (parsed?.gifts) {
+          memCache = { data: parsed, timestamp: Date.now(), stale: true };
+        }
+      }
+    } catch {}
+  }
 }
 
 /** 根据 gift_id 获取礼物图片，没找到返回空字符串 */

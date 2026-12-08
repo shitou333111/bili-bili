@@ -37,11 +37,7 @@ export default function AccuracyTipButton() {
                 <h3 className="text-base font-semibold">数据说明</h3>
               </div>
               <p className="text-sm leading-relaxed text-black/65">
-                此网站还在测试阶段，本期城堡/合成的记录暂时用作调试，已知数据不全，正在改进，下一期活动会更准确。
-                <br />
-                可以使用【黑白榜】查看自己的数据，那里是准确的，即使是过去的数据，并且有盈亏排名。
-                <br />
-                抱歉把你的本期数据少算漏算。
+                此网站偶尔会漏记，可以使用【黑白榜】查看自己的数据，那里是准确的，并且有盈亏排名。
               </p>
               <button
                 type="button"

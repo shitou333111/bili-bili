@@ -3971,7 +3971,7 @@ export default function HomePage() {
                         setShowRebuildDbConfirm(true);
                       }}
                       className={`shrink-0 w-16 h-16 rounded-full flex flex-col items-center justify-center text-sm font-semibold leading-tight text-white shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed ${serverAccount ? "bg-gray-400 cursor-not-allowed" : "bg-[#6366f1] hover:bg-[#4f46e5] active:scale-95"}`}
-                      disabled={rebuildDbLoading || syncing}
+                      disabled={rebuildDbLoading}
                     >
                       {rebuildDbLoading ? <span className="animate-spin text-xl">↻</span> : (
                         <>

@@ -87,6 +87,11 @@ const others = [
     path: "/sing",
     desc: "导入你的网易云 / QQ音乐 / 酷狗等歌单，在主播直播间发送「点歌 歌名」即可点歌；主播也可以设置自己的演唱歌单。",
   },
+  {
+    title: "当前活动素材",
+    path: "/sucai",
+    desc: "B站直播最新活动消息分享/素材下载，包括盲盒/合成动图等，方便主播用来拉票。",
+  },
 ];
 
 export default function LandingPage() {

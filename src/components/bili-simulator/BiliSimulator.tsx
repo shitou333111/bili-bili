@@ -89,6 +89,51 @@ type BlindBoxConfigEntry = {
   rewards?: Array<{ id: number; name: string; prob: number }>;
   fridayRewards?: Array<{ id: number; name: string; prob: number }>;
 };
+/** 合成活动礼物接口条目（含服务端补全的图标/价格） */
+type ActivityGiftItem = { id?: number; name?: string; img?: string; price?: number };
+
+/**
+ * 把合成活动礼物解析为 Gift：优先用本地礼物目录按 id/名称匹配；
+ * 本地目录不是最新（新礼物查不到）时，用服务端返回的图标/价格直接构造。
+ */
+function resolveActivityGifts(items: ActivityGiftItem[], baseGifts: Gift[]): Gift[] {
+  if (!Array.isArray(items) || !items.length) return [];
+  const byId = new Map(baseGifts.map((g) => [g.id, g]));
+  const out: Gift[] = [];
+  for (const item of items) {
+    const id = Number(item.id) || 0;
+    let gift = id > 0 ? byId.get(id) : undefined;
+    if (!gift && item.name) gift = baseGifts.find((g) => g.name === item.name);
+    if (!gift && id > 0 && item.name) {
+      gift = { id, name: item.name, price: (Number(item.price) || 0) / 100, img: item.img || "" };
+    }
+    if (gift) out.push(gift);
+  }
+  return out;
+}
+
+/** 合并礼物到“礼物”选项卡（按 id 去重；同 id 的 fans 礼物移除），无变化返回 null */
+function appendGiftsToTabGifts(
+  prev: Record<string, Gift[]>,
+  giftsToAdd: Gift[],
+): Record<string, Gift[]> | null {
+  if (!giftsToAdd.length) return null;
+  const existingIds = new Set((prev.gift as Gift[]).map((g) => g.id));
+  const seen = new Set<number>();
+  const extraGifts = giftsToAdd.filter((g) => {
+    if (!g || existingIds.has(g.id) || seen.has(g.id)) return false;
+    seen.add(g.id);
+    return true;
+  });
+  if (!extraGifts.length) return null;
+  const extraIdSet = new Set(extraGifts.map((g) => g.id));
+  return {
+    ...prev,
+    gift: [...(prev.gift as Gift[]), ...extraGifts],
+    fans: (prev.fans as Gift[]).filter((g) => !extraIdSet.has(g.id)),
+  };
+}
+
 let simulatorStaticData: SimulatorStaticData | null = null;
 
 export default function BiliSimulator({ onBack, userName, userFace, streamerInfo, muted }: { onBack: () => void; userName?: string; userFace?: string; streamerInfo?: StreamerInfo | null; muted?: boolean }) {
@@ -182,6 +227,23 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
           setEffectInfoMap(cached.effectInfoMap);
           // 但动态盲盒配置每次进入都刷新一次
           refreshDynamicBlindboxConfig(cached, cached.staticBlindboxConfig ?? {});
+          // 合成活动礼物也是动态配置：命中会话缓存也要刷新，避免新勾选活动的最大礼物不显示
+          serverFetch<{ code: number; data?: { gifts?: ActivityGiftItem[] } }>(
+            "/api/simulator-activity-gifts",
+            {},
+            8000,
+          )
+            .then((json) => {
+              const resolved = resolveActivityGifts(json?.data?.gifts ?? [], cached.gifts);
+              if (!resolved.length) return;
+              setTabGifts((prev) => {
+                const next = appendGiftsToTabGifts(prev, resolved);
+                if (!next) return prev;
+                cached.tabGifts = next;
+                return next;
+              });
+            })
+            .catch((e) => console.warn("加载合成活动礼物失败:", e));
           setLoading(false);
           return;
         }
@@ -288,20 +350,8 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
         const appendGiftsToPanel = (giftsToAdd: Gift[]) => {
           if (!giftsToAdd.length) return;
           setTabGifts((prev) => {
-            const existingIds = new Set((prev.gift as Gift[]).map((g) => g.id));
-            const seen = new Set<number>();
-            const extraGifts = giftsToAdd.filter((g) => {
-              if (!g || existingIds.has(g.id) || seen.has(g.id)) return false;
-              seen.add(g.id);
-              return true;
-            });
-            if (!extraGifts.length) return prev;
-            const extraIdSet = new Set(extraGifts.map((g) => g.id));
-            const next = {
-              ...prev,
-              gift: [...(prev.gift as Gift[]), ...extraGifts],
-              fans: (prev.fans as Gift[]).filter((g) => !extraIdSet.has(g.id)),
-            };
+            const next = appendGiftsToTabGifts(prev, giftsToAdd);
+            if (!next) return prev;
             staticData.tabGifts = next;
             return next;
           });
@@ -310,16 +360,9 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
           if (!Array.isArray(extraGiftIds) || !extraGiftIds.length) return;
           appendGiftsToPanel(pickByIds(extraGiftIds));
         };
-        // 合成活动最大礼物：id 优先，服务端目录缺失时按名称从本地目录兜底
-        const mergeActivityGifts = (items: Array<{ id?: number; name?: string }>) => {
-          if (!Array.isArray(items) || !items.length) return;
-          const resolved: Gift[] = [];
-          for (const item of items) {
-            const byId = item.id && item.id > 0 ? giftById.get(item.id) : undefined;
-            const gift = byId ?? (item.name ? parsedGifts.find((g) => g.name === item.name) : undefined);
-            if (gift) resolved.push(gift);
-          }
-          appendGiftsToPanel(resolved);
+        // 合成活动最大礼物：本地目录缺礼物时用服务端返回的图标/价格兜底构造
+        const mergeActivityGifts = (items: ActivityGiftItem[]) => {
+          appendGiftsToPanel(resolveActivityGifts(items, parsedGifts));
         };
         if (isTauriRuntime() && platform) {
           loadGiftExtraIds(platform)
@@ -335,7 +378,7 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
         }
 
         // admin 勾选的每个合成活动各补一个最大产物礼物到"礼物"选项卡
-        serverFetch<{ code: number; data?: { gifts?: Array<{ id?: number; name?: string }> } }>(
+        serverFetch<{ code: number; data?: { gifts?: ActivityGiftItem[] } }>(
           "/api/simulator-activity-gifts",
           {},
           8000,

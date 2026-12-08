@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
 import { getActiveSessionFromCookie } from "@/lib/auth/session";
 import { checkBlindBox } from "@/lib/bilibili/gift-api";
-import { ensureGiftCatalogLoaded, getGiftImg } from "@/lib/gift-catalog";
+import { ensureGiftCatalogLoaded, getGiftImg, getGiftImgByName } from "@/lib/gift-catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +21,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ code: 403, message: "forbidden" }, { status: 403 });
   }
 
-  let body: { gift_id?: unknown; cookies?: unknown };
+  let body: { gift_id?: unknown; icon_gift_id?: unknown; cookies?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -32,6 +32,8 @@ export async function POST(request: Request) {
   if (!giftId || giftId <= 0) {
     return NextResponse.json({ code: 400, message: "缺少有效 gift_id" }, { status: 400 });
   }
+  // 图标来源：同一类盲盒的多个 gift_id 共用盒子主键（首个非0 gift_id）的图标
+  const iconGiftId = Number(body.icon_gift_id) > 0 ? Number(body.icon_gift_id) : giftId;
 
   // Cookie：body 优先，其次服务器现存会话兜底（不记录/不回显）
   const bodyCookies = Array.isArray(body.cookies)
@@ -57,7 +59,8 @@ export async function POST(request: Request) {
       );
     }
 
-    await ensureGiftCatalogLoaded();
+    // 手动「从B站获取」时强制刷新礼物目录：避免旧的落盘/内存缓存导致图标缺失或图标错误
+    await ensureGiftCatalogLoaded({ force: true });
 
     return NextResponse.json({
       code: 0,
@@ -65,7 +68,11 @@ export async function POST(request: Request) {
       data: {
         blind_box_id: giftId,
         name: result.blindGiftName,
-        icon: getGiftImg(giftId) || "",
+        icon:
+          getGiftImg(iconGiftId) ||
+          getGiftImg(giftId) ||
+          getGiftImgByName(result.blindGiftName) ||
+          "",
         blind_price: result.blindPrice,
         gifts: result.gifts.map((g) => ({
           gift_id: g.gift_id,

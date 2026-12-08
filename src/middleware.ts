@@ -156,9 +156,10 @@ export async function middleware(request: NextRequest) {
     !isLocalDev &&
     !pathname.startsWith("/admin") &&
     !pathname.startsWith("/landing") &&
-    // 公开黑白榜 / 天选红包列表不依赖登录，网页端关闭时仍保持可访问
+    // 公开黑白榜 / 天选红包列表 / 活动素材下载不依赖登录，网页端关闭时仍保持可访问
     !pathname.startsWith("/hbb") &&
-    !pathname.startsWith("/red")
+    !pathname.startsWith("/red") &&
+    !pathname.startsWith("/sucai")
   ) {
     const { webDisabled } = await readGlobalSwitch();
     if (webDisabled) {

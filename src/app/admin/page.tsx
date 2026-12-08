@@ -2098,10 +2098,17 @@ export default function AdminPage() {
         }
       } catch { /* 取会话失败则交由服务器端现有会话兜底 */ }
 
+      // 盲盒图标按盒子主键（首个非0 gift_id）取：同一类盲盒的多个 gift_id 共用同一个图标
+      const iconGiftId =
+        box.variants?.find((v) => Number(v.id) > 0)?.id ?? box.id ?? variant.id;
       const res = await adminFetch(serverApiUrl("/api/admin/blind-box-info"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gift_id: variant.id, cookies }),
+        body: JSON.stringify({
+          gift_id: variant.id,
+          icon_gift_id: Number(iconGiftId) || variant.id,
+          cookies,
+        }),
       });
       const data = await res.json();
       if (data.code !== 0 || !data.data) {
