@@ -371,15 +371,18 @@ export default function SynthActivityBoard() {
   const listEmpty = sort === "time" ? records.length === 0 : groups.length === 0;
   const shownGifts = giftTotal || activeActivity?.total || 0;
 
+  // 指示灯颜色与城堡榜保持一致：灰=未监听/断开，红=匿名监听（数据不完整），黄=备用账号监听，绿=主账号正常监听
   const status = !health
     ? { text: "正在获取收集状态…", dot: "bg-black/20" }
     : !health.enabled
-      ? { text: "收集未开启", dot: "bg-black/25" }
-      : health.connected
-        ? health.anonymous
-          ? { text: "昵称收集中", dot: "bg-[#e0a800]" }
-          : { text: "收集中", dot: "bg-[#1f9d63]" }
-        : { text: "收集重连中", dot: "bg-[#e0a800]" };
+      ? { text: "收集未开启", dot: "bg-black/30" }
+      : !health.connected
+        ? { text: "收集重连中", dot: "bg-black/30" }
+        : health.anonymous
+          ? { text: "昵称收集中", dot: "bg-[#e5484d]" }
+          : health.accountRole === "backup"
+            ? { text: "备用收集中", dot: "bg-[#e6a23c]" }
+            : { text: "收集中", dot: "bg-[#1f9d63]" };
 
   return (
     <>
@@ -515,9 +518,6 @@ export default function SynthActivityBoard() {
                     <div className="text-[15px] font-semibold text-[#6d3fd0]">
                       名人堂 · 暂无已结束活动
                     </div>
-                    <p className="mt-2 max-w-sm text-[12px] leading-6 text-black/50">
-                      在 admin 取消勾选活动即视为活动结束，系统会一次性收录该活动的用户冠军与主播冠军。
-                    </p>
                   </div>
                 </div>
               ) : (

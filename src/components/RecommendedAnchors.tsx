@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { dataFetch } from "@/lib/client-fetch";
 import { serverPost } from "@/lib/server-api";
 import { getPlatform } from "@/lib/platform";
@@ -77,24 +77,53 @@ export default function RecommendedAnchors() {
   const [loading, setLoading] = useState(true);
   const [showTipModal, setShowTipModal] = useState(false);
 
-  const loadAnchors = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await dataFetch("/api/recommended-anchors", { cache: "no-store" });
-      const data = await res.json();
-      if (data.code === 0 && Array.isArray(data.data)) {
-        setAnchors(data.data);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    loadAnchors();
-  }, [loadAnchors]);
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const res = await dataFetch("/api/recommended-anchors", { cache: "no-store" });
+        const data = await res.json();
+        if (cancelled || data.code !== 0 || !Array.isArray(data.data)) return;
+        const list: AnchorItem[] = data.data;
+        setAnchors(list);
+        setLoading(false);
+        if (list.length === 0) return;
+
+        // 配置里的昵称/头像可能已过期：复用批量 uid 查询接口，强制拉取最新资料
+        try {
+          const uids = list.map((a) => a.uid).join(",");
+          const r = await dataFetch(
+            `/api/tools/user-info?uids=${uids}&refresh=1`,
+            { cache: "no-store" },
+          );
+          const info = await r.json();
+          if (!cancelled && info.code === 0 && info.data) {
+            setAnchors((prev) =>
+              prev.map((a) => {
+                const f = info.data[String(a.uid)] as
+                  | { name?: string; face?: string }
+                  | undefined;
+                return f && f.face
+                  ? { ...a, uname: f.name || a.uname, face: f.face }
+                  : a;
+              }),
+            );
+          }
+        } catch {
+          // 查询失败时保留配置中的旧资料
+        }
+      } catch {
+        // ignore
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <>

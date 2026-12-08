@@ -2007,7 +2007,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
         />
       )}
 
-      {/* 点歌听：不加入画布，只通过弹幕回复互动（观众发「点歌 歌名」→ 本机音乐软件或软件内播放） */}
+      {/* 点歌听：不加入画布，只通过弹幕回复互动（观众发「点歌听 歌名」→ 本机音乐软件或软件内播放） */}
       <SongRequestPanel
         mid={mid}
         value={config.songRequest}

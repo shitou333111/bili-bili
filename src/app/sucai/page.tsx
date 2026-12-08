@@ -129,7 +129,7 @@ export default function SucaiPage() {
             当前活动素材
           </h1>
           <p className="mt-2 text-[13px] text-[var(--s-muted)]">
-            B站直播最新活动消息分享/素材下载，包括盲盒/合成动图等，方便主播用来拉票
+            B站直播最新活动消息分享/素材下载，包括盲盒/合成动图等，方便主播用来拉票。主播可以收藏这个网址，每个活动都会更新素材。
           </p>
         </div>
 

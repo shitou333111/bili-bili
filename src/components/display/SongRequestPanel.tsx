@@ -3,7 +3,7 @@
 /**
  * 展示模块 · 点歌听卡片
  *
- * 不参与画布渲染，只靠弹幕回复互动：观众在直播间发送「点歌 歌名」，
+ * 不参与画布渲染，只靠弹幕回复互动：观众在直播间发送「点歌听 歌名」，
  * 主播端解析其 /sing 歌单并控制本机音乐软件播放。本卡片做配置 + 点歌记录：
  * 总开关 / 关键词 / 播放软件 / 点歌礼物 / 最近点歌记录（状态实时流转）。
  */
@@ -174,7 +174,7 @@ export default function SongRequestPanel({
   }, [isNative, value.petCapture]);
 
   const commitKeyword = () => {
-    const k = keyword.trim().slice(0, 10) || "点歌";
+    const k = keyword.trim().slice(0, 10) || "点歌听";
     setKeyword(k);
     if (k !== value.keyword) void onChange({ keyword: k });
   };
@@ -249,7 +249,7 @@ export default function SongRequestPanel({
       <section className="rounded-2xl border border-[#f4caca] bg-[#fdeeee] p-3.5 shadow-[0_1px_2px_rgba(31,28,23,0.06)]">
         <div className="flex items-start gap-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-relaxed text-[#6b4b4b]">
-            <span>粉丝发送「{value.keyword || "点歌"} 歌名」，自动添加播放。</span>
+            <span>粉丝发送「{value.keyword || "点歌听"} 歌名」，自动添加播放。</span>
             <span className="inline-flex items-center gap-1">
               <span className="shrink-0 font-medium text-black/75">触发词</span>
               <input
@@ -294,7 +294,7 @@ export default function SongRequestPanel({
                因此改为只实现额外的功能。
               </li>
               <li>
-                「{value.keyword || "点歌"} 随机」随机播放用户歌单的一首，「{value.keyword || "点歌"} 主播」随机播放主播歌单的一首。
+                「{value.keyword || "点歌听"} 随机」随机播放用户歌单的一首，「{value.keyword || "点歌听"} 主播」随机播放主播歌单的一首。
               </li>
               <li>
                 {isNative

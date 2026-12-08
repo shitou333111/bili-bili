@@ -125,6 +125,13 @@ const PERIODS: { key: BaoPeriod; label: string }[] = [
   { key: "all", label: "累计" },
 ];
 
+/**
+ * 城堡榜暂时隐藏“累计”入口：相关按钮、图表与统计代码全部保留，
+ * 改回 true 即可恢复；隐藏期间页面不会请求 period=all，避免累计统计开销。
+ */
+const SHOW_ALL_PERIOD = false;
+const CASTLE_PERIODS = SHOW_ALL_PERIOD ? PERIODS : PERIODS.filter((p) => p.key !== "all");
+
 export const SORTS: { key: string; label: string; sort: "time" | "user" | "anchor"; dir: "asc" | "desc" }[] = [
   { key: "time-desc", label: "时间↑", sort: "time", dir: "desc" },
   { key: "time-asc", label: "时间↓", sort: "time", dir: "asc" },
@@ -782,7 +789,7 @@ function FeedArrow({ ts, hideFriday }: { ts: number; hideFriday?: boolean }) {
     <span className="mx-2 flex shrink-0 flex-col items-center justify-center leading-none">
       <span className="text-[9px] tabular-nums text-black/50 translate-x-1">{timeOf(ts)}</span>
       <span className="flex items-center justify-center gap-0.5">
-        {/* 固定 12px 宽的槽位保证箭头位置不变；badge 绝对定位，不撑高这一行，避免拉开与时间/日期的间距 */}
+        {/* 固定 12px 宽的槽位保证箭头位置稳定；非周五时槽位留给左侧 badge 借用（见窄屏行 w-[calc(100%+14px)]） */}
         <span className="relative h-1.5 w-3 shrink-0">
           {friday && (
             <span className="absolute left-1/2 top-1/2 flex w-3 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-[3px] bg-[#ffe1ec] py-1 text-[8px] font-semibold leading-[9px] text-[#d63368]">
@@ -884,6 +891,8 @@ export function TimeRecordRow({
   const showAnchor = !hideAnchor;
   /* 周五标记只属于城堡榜：合成活动页（含个人历史弹窗）一律不显示 */
   const noFriday = hideFriday || variant === "synth";
+  /* 当天有周五标记时，槽位里是可见 badge；没有时槽位为空，左侧 badge 可借用这段宽度 */
+  const hasFriday = !noFriday && isFriday(rec.ts);
   const senderBadge = (
     <PersonBadge kind="user" name={rec.sender} face={rec.senderFace} onClick={onUser} variant={variant} />
   );
@@ -927,7 +936,19 @@ export function TimeRecordRow({
       {/* 窄屏时间排序：单行（用户 badge | 时间/箭头/日期 | 主播 badge | 礼物图标） */}
       {!compactNarrow && (
         <div className="flex items-center gap-1 py-2.5 sm:hidden">
-          <span className="flex min-w-0 flex-1 items-center overflow-hidden">{left}</span>
+          <span
+            className={`flex min-w-0 flex-1 items-center ${
+              hasFriday ? "overflow-hidden" : "overflow-visible"
+            }`}
+          >
+            {hasFriday ? (
+              left
+            ) : (
+              /* 非周五时箭头槽位为空：badge 允许向右借用 14px（12px 槽位 + 2px 间距），
+                 箭头位置保持不变，右侧主播 badge 布局也不受影响 */
+              <span className="flex min-w-0 w-[calc(100%+14px)] shrink-0">{left}</span>
+            )}
+          </span>
           <FeedArrow ts={rec.ts} hideFriday={noFriday} />
           <span className="flex min-w-0 flex-1 items-center overflow-hidden">{right}</span>
           <NarrowGiftIcons count={rec.count ?? 1} src={giftSrc} alt={giftName} />
@@ -1290,7 +1311,11 @@ export function HistoryModal({
 /* ---------------- 主组件 ---------------- */
 
 export default function BaoCastleBoard() {
-  const [period, setPeriod] = useState<BaoPeriod>("today");
+  const [period, setPeriodState] = useState<BaoPeriod>("today");
+  /* 累计入口隐藏时兜底：即使未来有代码请求 all，也退回今日，避免触发累计统计 */
+  const setPeriod = useCallback((next: BaoPeriod) => {
+    setPeriodState(!SHOW_ALL_PERIOD && next === "all" ? "today" : next);
+  }, []);
   const [stats, setStats] = useState<BaoStatsPayload | null>(null);
   const [gen, setGen] = useState(0);
 
@@ -1631,8 +1656,12 @@ export default function BaoCastleBoard() {
       {/* 一张大卡片：时间段 / 图表 / 记录 */}
       <section className="mt-5 rounded-3xl border border-[#f1e3a6] bg-white/75 shadow-[0_12px_40px_-28px_rgba(180,140,0,0.45)]">
           {/* 时间段：正圆 badge，选中填充所在时段颜色；未选中统一白底，避免切换时观感跳动 */}
-          <div className="flex items-stretch justify-center gap-1.5 border-b border-black/[0.06] p-2 sm:gap-10 sm:p-3">
-            {PERIODS.map((item) => {
+          <div
+            className={`flex items-stretch justify-center border-b border-black/[0.06] p-2 sm:p-3 ${
+              SHOW_ALL_PERIOD ? "gap-1.5 sm:gap-10" : "gap-3 sm:gap-12"
+            }`}
+          >
+            {CASTLE_PERIODS.map((item) => {
               const active = !hall && item.key === period;
               const c = CHART_STYLE[item.key];
               return (

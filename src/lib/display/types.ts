@@ -720,7 +720,7 @@ export const DEFAULT_DISPLAY_CONFIG: DisplayConfig = {
   },
   songRequest: {
     enabled: false, // 默认关闭：需要在展示页「点歌听」卡片中开启
-    keyword: "点歌",
+    keyword: "点歌听",
     // 默认「软件内」：不依赖本机闭源音乐软件，也能精确播放其他平台的歌
     platform: "inapp",
     giftId: 0,

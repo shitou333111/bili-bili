@@ -189,6 +189,34 @@ function runFfmpeg(ffmpeg, args) {
   });
 }
 
+/**
+ * 修正 ffmpeg 原生 WebP muxer 的 ANMF disposal 标志（FFmpeg ticket #7941）。
+ * 默认写 disposal=0（保留上一帧画布），带透明通道的动画会把每一帧的半透明光轨
+ * 持续叠加到画布上，播放时逐渐累积成不透明白色/黑色残影。
+ * 改为 disposal=1（显示后清空画布），每一帧即可独立替换。
+ */
+async function fixAnimatedWebpDisposal(file) {
+  const buf = await fs.readFile(file);
+  if (buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WEBP") return;
+  let fixed = 0;
+  for (let i = 12; i + 8 <= buf.length; ) {
+    const tag = buf.toString("ascii", i, i + 4);
+    const size = buf.readUInt32LE(i + 4);
+    if (tag === "ANMF" && size >= 16) {
+      const at = i + 8 + 15;
+      if ((buf[at] & 1) === 0) {
+        buf[at] |= 1;
+        fixed++;
+      }
+    }
+    i += 8 + size + (size & 1);
+  }
+  if (fixed > 0) {
+    await fs.writeFile(file, buf);
+    console.log(`[gift-effect-webp] 修正 webp 帧 disposal: ${fixed} 帧`);
+  }
+}
+
 /** 执行 ffmpeg 并捕获 stderr（用于解析 metadata=print 输出），失败时抛错 */
 function runFfmpegCapture(ffmpeg, args) {
   return new Promise((resolve, reject) => {
@@ -291,6 +319,7 @@ async function main() {
       "-loop", "0",
       paths.webp,
     ]);
+    await fixAnimatedWebpDisposal(paths.webp);
 
     // 4b. gif（palettegen 保留透明；GIF 为 1-bit 单色透明）
     //

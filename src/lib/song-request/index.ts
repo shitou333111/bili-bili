@@ -1,7 +1,7 @@
 /**
  * 点歌听 · 弹幕编排
  *
- * 主播端监听弹幕 → 识别「点歌 歌名」（关键词可配置、必须在开头）→
+ * 主播端监听弹幕 → 识别「点歌听 歌名」（关键词可配置、必须在开头）→
  * 点歌礼物门禁 → 请求服务器解析歌单 / 跨平台搜索 → 控制本机音乐软件播放。
  *
  * 与画布模块不同，点歌听只用弹幕回复互动（即将播放 / 未匹配 / 请投喂 等）。
@@ -177,7 +177,7 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
   const cfg = config.songRequest;
   if (!cfg || !roomId || !uid) return;
 
-  const keyword = (cfg.keyword || "点歌").trim();
+  const keyword = (cfg.keyword || "点歌听").trim();
   if (!keyword) return;
   const text = content.trim();
   if (!text.toLowerCase().startsWith(keyword.toLowerCase())) return;
@@ -196,7 +196,7 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
   }
 
   if (!query) {
-    reply(roomId, "格式：点歌 歌名");
+    reply(roomId, `格式：${keyword} 歌名`);
     return;
   }
 
