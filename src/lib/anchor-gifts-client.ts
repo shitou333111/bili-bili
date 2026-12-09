@@ -14,6 +14,7 @@ import { BLIND_BOX_CONFIG } from "./config";
 import { beijingDateKey, dateKeyForRange } from "./leaderboard-time";
 import { ensureGiftCatalogLoaded, getGiftImg, getGiftImgByName } from "./gift-catalog-client";
 import { buildGiftSummary } from "./gift-summary";
+import { normalizeGiftRecord } from "./anchor-gifts-record";
 import {
   resolveSession,
   buildCookie,
@@ -519,6 +520,30 @@ async function readJson<T>(platform: Platform, filePath: string): Promise<T | nu
   }
 }
 
+async function readLegacyMetadata(
+  platform: Platform,
+  mid: number,
+): Promise<RecordsMetaData | null> {
+  const dir = await userDataDir(platform, mid);
+  const parsed = await readJson<{
+    end_date?: string;
+    last_fetch?: string;
+    total_page?: number;
+    empty_counts?: Record<string, number>;
+    noRevenue?: boolean;
+    scan_from?: string;
+  }>(platform, `${dir}/anchor-gifts-metadata.json`);
+  if (!parsed) return null;
+  return {
+    end_date: parsed.end_date ?? "",
+    last_fetch: parsed.last_fetch ?? "",
+    total_page: parsed.total_page ?? 0,
+    empty_counts: parsed.empty_counts ?? {},
+    noRevenue: parsed.noRevenue ?? false,
+    scan_from: parsed.scan_from,
+  };
+}
+
 async function readRecordsWithMeta(
   platform: Platform,
   mid: number,
@@ -526,14 +551,22 @@ async function readRecordsWithMeta(
   const dir = await userDataDir(platform, mid);
   const filePath = `${dir}/anchor-gifts-records.json`;
   const parsed = await readJson<unknown>(platform, filePath);
-  if (!parsed) return { records: [], meta: null };
-  if (Array.isArray(parsed)) return { records: parsed as BiliGiftRecord[], meta: null };
-  const obj = parsed as { records?: BiliGiftRecord[]; end_date?: string; last_fetch?: string; total_page?: number; empty_counts?: Record<string, number>; noRevenue?: boolean; scan_from?: string };
+  if (!parsed) {
+    return { records: [], meta: await readLegacyMetadata(platform, mid) };
+  }
+  if (Array.isArray(parsed)) {
+    return {
+      records: parsed.map(normalizeGiftRecord),
+      meta: await readLegacyMetadata(platform, mid),
+    };
+  }
+  const obj = parsed as { records?: unknown[]; end_date?: string; last_fetch?: string; total_page?: number; empty_counts?: Record<string, number>; noRevenue?: boolean; scan_from?: string };
+  const hasMeta = obj.end_date !== undefined || obj.noRevenue !== undefined;
   return {
-    records: obj.records ?? [],
-    meta: obj.end_date !== undefined || obj.noRevenue !== undefined
+    records: (obj.records ?? []).map(normalizeGiftRecord),
+    meta: hasMeta
       ? { end_date: obj.end_date, last_fetch: obj.last_fetch, total_page: obj.total_page, empty_counts: obj.empty_counts ?? {}, noRevenue: obj.noRevenue ?? false, scan_from: obj.scan_from }
-      : null,
+      : await readLegacyMetadata(platform, mid),
   };
 }
 
@@ -546,25 +579,23 @@ async function saveRecordsWithMeta(
   const dir = await userDataDir(platform, mid);
   await platform.mkdir(dir);
   const filePath = `${dir}/anchor-gifts-records.json`;
+  // 保存前统一裁剪字段：兼容旧数据里带 uinfo 的记录，同时确保新拉取的原始记录也不会把 uinfo 写进文件
+  const normalizedRecords = records.map(normalizeGiftRecord);
   await platform.writeFile(
     filePath,
-    JSON.stringify(
-      {
-        last_fetch: meta.last_fetch ?? getBeijingTime(),
-        end_date: meta.end_date,
-        // total_page 由存储记录数确定性推导：旧逻辑"每次刷新累加 fetchedNewPages"
-        // 即使无新数据也会让 total_page 持续增长（fetchedNewPages≈有数据的月份数），
-        // 导致文件每次刷新都变 → 增量上传失效、几十 MB 全量重传。
-        total_page: Math.ceil(records.length / PAGE_SIZE),
-        total_count: records.length,
-        empty_counts: meta.empty_counts ?? {},
-        noRevenue: meta.noRevenue ?? false,
-        scan_from: meta.scan_from,
-        records,
-      },
-      null,
-      2,
-    ),
+    JSON.stringify({
+      last_fetch: meta.last_fetch ?? getBeijingTime(),
+      end_date: meta.end_date,
+      // total_page 由存储记录数确定性推导：旧逻辑"每次刷新累加 fetchedNewPages"
+      // 即使无新数据也会让 total_page 持续增长（fetchedNewPages≈有数据的月份数），
+      // 导致文件每次刷新都变 → 增量上传失效、几十 MB 全量重传。
+      total_page: Math.ceil(normalizedRecords.length / PAGE_SIZE),
+      total_count: normalizedRecords.length,
+      empty_counts: meta.empty_counts ?? {},
+      noRevenue: meta.noRevenue ?? false,
+      scan_from: meta.scan_from,
+      records: normalizedRecords,
+    }),
   );
 }
 

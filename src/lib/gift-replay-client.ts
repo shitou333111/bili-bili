@@ -163,7 +163,49 @@ async function fetchReplayList(platform: Platform, cookie: string): Promise<Repl
   return sessions;
 }
 
-/** 获取某场次的全部礼物(≥threshold 电池)，自动翻页 */
+/** 拉取 GetLiveRecordInfos 的一页（log_date 为空时接口只返回最近 12 条，但会带回正确的 log_date） */
+async function fetchGiftPage(
+  platform: Platform,
+  cookie: string,
+  liveId: string,
+  startTime: number,
+  endTime: number,
+  logDate: string,
+  index: number,
+): Promise<{ details: RawGiftItem[]; nextIndex: number; logDate: string }> {
+  const qs = new URLSearchParams({
+    live_key: liveId,
+    start_time: String(startTime),
+    end_time: String(endTime),
+    type: "1",
+    index: String(index),
+    log_date: logDate,
+    page_size: String(PAGE_SIZE),
+  });
+  const json = await platform.fetchBilibiliJson<GiftListResp>({
+    url: `${GIFT_INFO_API}?${qs.toString()}`,
+    cookie,
+    live: true,
+  });
+  if (json.code !== 0) {
+    console.error(`[GiftReplay-Tauri][gifts] API code=${json.code} message=${json.message}`);
+    return { details: [], nextIndex: -1, logDate: "" };
+  }
+  return {
+    details: json?.data?.gift_income_details ?? [],
+    nextIndex: typeof json?.data?.next_index === "number" ? json.data.next_index : -1,
+    logDate: json?.data?.log_date ?? "",
+  };
+}
+
+/**
+ * 获取某场次的全部礼物（≥threshold 电池）。
+ *
+ * B站 GetLiveRecordInfos 分页有个坑：log_date 为空时只返回该场次「最近 12 条」，
+ * 且 next_index=-1 无法继续翻页。完整记录必须用首次响应带回的 log_date 从 index=0
+ * 重新分页——这样才会返回该场次的全部礼物（包括盲盒开出的奖励礼物，如浪漫城堡）。
+ * 因此这里先探测 log_date，再按 log_date 完整翻页，并按记录内容去重。
+ */
 async function fetchGiftList(
   platform: Platform,
   cookie: string,
@@ -173,47 +215,52 @@ async function fetchGiftList(
   threshold = 1000,
 ): Promise<RawGiftItem[]> {
   const gifts: RawGiftItem[] = [];
-  let index = 0;
-  let logDate = "";
-  let guard = 0;
-
-  while (guard < 500) {
-    guard++;
-    const qs = new URLSearchParams({
-      live_key: liveId,
-      start_time: String(startTime),
-      end_time: String(endTime),
-      type: "1",
-      index: String(index),
-      log_date: logDate,
-      page_size: String(PAGE_SIZE),
-    });
-    const json = await platform.fetchBilibiliJson<GiftListResp>({
-      url: `${GIFT_INFO_API}?${qs.toString()}`,
-      cookie,
-      live: true,
-    });
-    if (json.code !== 0) {
-      console.error(`[GiftReplay-Tauri][gifts] API code=${json.code} message=${json.message}`);
-      break;
-    }
-    const details = json?.data?.gift_income_details ?? [];
+  const seen = new Set<string>();
+  const pushDetails = (details: RawGiftItem[]) => {
     for (const d of details) {
       const v = Number(d.gift_value) || 0;
-      if (v >= threshold) gifts.push(d);
+      if (v < threshold) continue;
+      const record: RawGiftItem = {
+        nickname: d.nickname ?? "",
+        gift_name: d.gift_name ?? "",
+        send_gift_time: Number(d.send_gift_time) || 0,
+        gift_count: Number(d.gift_count) || 1,
+        gift_value: v,
+        gift_icon: d.gift_icon ?? "",
+        uid: Number(d.uid) || undefined,
+      };
+      const key = `${record.nickname}|${record.gift_name}|${record.send_gift_time}|${record.gift_count}|${record.gift_value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      gifts.push(record);
     }
-    const nextIndex = json?.data?.next_index;
-    logDate = json?.data?.log_date ?? "";
-    console.log(
-      `[GiftReplay-Tauri][gifts] live_id=${liveId} 第${guard}页 本页${details.length}条 ≥${threshold}收${gifts.length}条 next_index=${nextIndex} log_date="${logDate}"`,
-    );
-    if (nextIndex === -1 && logDate === "") break;
-    if (typeof nextIndex === "number" && nextIndex !== index) {
-      index = nextIndex;
-    } else {
-      const pagedNext = Number(nextIndex);
-      if (!isNaN(pagedNext) && pagedNext > index) index = pagedNext;
-      else break;
+  };
+
+  // 1) 探测 log_date：空 log_date 只返回最近 12 条，但会带回正确的 log_date
+  const probe = await fetchGiftPage(platform, cookie, liveId, startTime, endTime, "", 0);
+  pushDetails(probe.details);
+  const logDate = probe.logDate;
+  console.log(
+    `[GiftReplay-Tauri][gifts] live_id=${liveId} 探测 log_date="${logDate}" 最近${probe.details.length}条`,
+  );
+
+  // 2) 用 log_date 从 index=0 完整翻页
+  if (logDate) {
+    let index = 0;
+    let guard = 0;
+    const visited = new Set<number>();
+    while (guard < 500) {
+      guard++;
+      if (visited.has(index)) break;
+      visited.add(index);
+      const page = await fetchGiftPage(platform, cookie, liveId, startTime, endTime, logDate, index);
+      if (page.details.length === 0) break;
+      pushDetails(page.details);
+      console.log(
+        `[GiftReplay-Tauri][gifts] live_id=${liveId} 第${guard}页 index=${index} 本页${page.details.length}条 ≥${threshold}累计${gifts.length}条 next_index=${page.nextIndex}`,
+      );
+      if (page.nextIndex === -1 || page.nextIndex === index) break;
+      index = page.nextIndex;
     }
   }
 

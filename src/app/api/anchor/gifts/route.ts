@@ -10,6 +10,7 @@ import { checkBlindBox, getUserInfoByUid } from "@/lib/bilibili/gift-api";
 import { getBuvidCookie } from "@/lib/bilibili/client";
 import { fetchRoomInfoByUid } from "@/lib/bili-room";
 import { dateKeyForRange } from "@/lib/leaderboard-time";
+import { normalizeGiftRecord } from "@/lib/anchor-gifts-record";
 import { promises as fs } from "fs";
 import path from "path";
 
@@ -269,7 +270,7 @@ async function readRecordsWithMeta(mid: number, uname: string): Promise<{ record
   try {
     const raw = await fs.readFile(filePath, "utf-8");
     const parsed = JSON.parse(raw);
-    const records: GiftRecord[] = Array.isArray(parsed) ? parsed : (parsed.records ?? []);
+    const records: GiftRecord[] = (Array.isArray(parsed) ? parsed : (parsed.records ?? [])).map(normalizeGiftRecord);
     // 新格式：元数据内嵌在records文件中
     if (parsed.end_date !== undefined || parsed.noRevenue !== undefined) {
       return {
@@ -318,17 +319,19 @@ async function saveRecordsWithMeta(mid: number, uname: string, records: GiftReco
   const dir = getRecordsDir(mid, uname);
   await ensureDir(dir);
   const filePath = getRecordsFilePath(mid, uname);
+  // 保存前统一裁剪字段：兼容旧数据里带 uinfo 的记录，同时避免新拉取的原始记录把 uinfo 写进文件
+  const normalizedRecords = records.map(normalizeGiftRecord);
   const data = {
     last_fetch: meta.last_fetch,
     end_date: meta.end_date,
     total_page: meta.total_page,
-    total_count: records.length,
+    total_count: normalizedRecords.length,
     empty_counts: meta.empty_counts ?? {},
     noRevenue: meta.noRevenue ?? false,
     scan_from: meta.scan_from,
-    records,
+    records: normalizedRecords,
   };
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), "utf-8");
+  await fs.writeFile(filePath, JSON.stringify(data), "utf-8");
   // 删除旧版metadata文件（如果存在）
   const oldMetaPath = getOldMetadataFilePath(mid, uname);
   try {
