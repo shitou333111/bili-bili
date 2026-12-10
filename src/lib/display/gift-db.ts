@@ -128,6 +128,40 @@ export async function appendGiftRecord(mid: number, e: GiftLogEntry): Promise<vo
   await writeChain;
 }
 
+/**
+ * 修正最近一条礼物记录的单价/数量。
+ *
+ * 大航海同一次开通会同时下发 GUARD_BUY（price 是原价，舰长固定 198000）和
+ * USER_TOAST_MSG（price 才是实付档位，138/168/198 元）。两条命令谁先到不确定，
+ * 先写入 GUARD_BUY 后，需要用 USER_TOAST_MSG 把已落盘记录的单价改回实付价。
+ * 按 uid + giftName + 时间邻近匹配最近一条记录。
+ */
+export async function updateGiftRecordPrice(
+  mid: number,
+  match: { uid: number; giftName: string; ts: number },
+  patch: { price?: number; num?: number },
+): Promise<void> {
+  writeChain = writeChain.then(async () => {
+    try {
+      const platform = await getPlatform();
+      const db = await loadGiftDb(platform, mid);
+      for (let i = db.records.length - 1; i >= 0; i--) {
+        const r = db.records[i];
+        if (r.uid !== match.uid) continue;
+        if (r.giftName !== match.giftName) continue;
+        if (Math.abs(r.ts - match.ts) > 10) continue;
+        if (patch.price !== undefined && patch.price > 0) r.price = patch.price;
+        if (patch.num !== undefined && patch.num > 0) r.num = patch.num;
+        await saveGiftDb(platform, mid, db);
+        return;
+      }
+    } catch {
+      /* 修正失败不影响直播展示 */
+    }
+  });
+  await writeChain;
+}
+
 /** 读取某时间段 [start, end) 内的礼物记录（供时间段查询；end 为空表示不设上界）。 */
 export async function loadGiftRecordsByRange(
   mid: number,

@@ -50,6 +50,7 @@ import { resolveEntryStyleAssets } from "./entry-style-cache";
 import { serverFetch } from "@/lib/server-api";
 import {
   appendGiftRecord,
+  updateGiftRecordPrice,
   loadRecentQualifyingGifts,
   tryHandleBlindBoxQuery,
 } from "./gift-db";
@@ -773,6 +774,9 @@ const INFO_PANEL_RANK_REFRESH_MS = 5 * 60_000;
 /** PK 任务定时兜底间隔：对方首胜在 PK 开始时就已确定、自己任务只在 PK 结束时变化，
  *  因此无需高频轮询，定时器只做低频兜底（5 分钟）。 */
 const INFO_PANEL_PK_IDLE_REFRESH_MS = 5 * 60_000;
+/** PK 结束后延迟查询：B站 的「有效场次 / 有效胜场」在 PK 结算后需要一小段时间才更新，
+ *  结束包到达后等 10 秒再查一次；所有 PK 类型（随机 / 指定）都走这里。 */
+const PK_END_REFRESH_DELAY_MS = 10_000;
 /** 随机PK判定：PK_BATTLE_PRE_NEW.data.match_type === 1。
  *  依据线上「大乱斗随机匹配」样本（battle_type=1 / match_type=1 / pk_votes_name=乱斗值）；
  *  若后续真实弹幕显示指定PK也为 1，再按实际字段修正（用户会补充抓包）。 */
@@ -784,8 +788,11 @@ const PK_RAW_CMDS = [
   "PK_BATTLE_PROCESS_NEW",
   "PK_INFO",
   "PK_BATTLE_END",
+  "PK_BATTLE_END_NEW",
+  "PK_BATTLE_SETTLE",
   "PK_BATTLE_SETTLE_NEW",
   "PK_BATTLE_SETTLE_V2",
+  "PK_BATTLE_FINISH_NEW",
   "PK_BATTLE_PUNISH_END",
 ];
 /** 心动盲盒礼物名（收到时触发一次官方接口刷新） */
@@ -833,6 +840,8 @@ class DisplayDanmakuService {
   /** 大航海去重（uid:名称 → 最近处理时刻）：GUARD_BUY 与 USER_TOAST_MSG 可能同时下发，
    *  用于避免礼物记录写两条 / 特效播两遍 */
   private guardDedupAt = new Map<string, number>();
+  /** 大航海已落盘记录的时间戳（uid:名称 → ts），供 USER_TOAST_MSG 修正实付价时精确匹配 */
+  private guardRecordTs = new Map<string, number>();
   /** 入场触发去重（uid → 各类最近 emit 时刻）：同一次进场 B 站会对特殊用户同时下发
    *  INTERACT_WORD(_V2) 与 ENTRY_EFFECT，handleEntry 会被调用多次；冷却为 0（B站默认）
    *  时没有冷却兜底，若不去重会一次进场播两次特效。窗口 2s 只合并"同一次进场的重复
@@ -1711,8 +1720,14 @@ class DisplayDanmakuService {
           const name = String(d.gift_name || d.role_name || "").trim() || GUARD_LEVEL_GIFT_NAME[guardLevel] || "";
           if (!name) return;
           const ts = Math.floor(Date.now() / 1000);
-          // price 单位 = 金瓜子；1 电池 = 100 金瓜子 → 换算为电池（与入库的电池口径一致）
+          // price 单位 = 金瓜子；1 电池 = 100 金瓜子 → 换算为电池（与入库的电池口径一致）。
+          // 注意：GUARD_BUY.price 是「原价」（舰长固定 198000），USER_TOAST_MSG.price 才是
+          // 「实付档位」（连续包月 138 / 在籍续费 168 / 单月 198）。价格必须以 USER_TOAST_MSG 为准。
+          const isToast = cmd === "USER_TOAST_MSG";
           const priceBattery = (Number(d.price) || 0) / 100;
+          // gift_id 用大航海的虚拟 id（舰长 10003 等，不在普通礼物列表中），缺失时按等级回退，
+          // 保证聚合键稳定（否则全落 0 会互相聚合成一行）。
+          const giftId = Number(d.gift_id) || GUARD_LEVEL_GIFT_ID[guardLevel] || 0;
           // 「原始录屏」只读订阅点：放在展示配置判定之前（录制不吃展示配置）。
           notifyQualifyingGift({ giftName: name, priceBattery, ts, roomId: this.roomId });
           // 两条命令可能对同一次开通同时下发，短窗口内按"用户 + 名称"去重：
@@ -1720,14 +1735,23 @@ class DisplayDanmakuService {
           // 键只用 name（两条命令的 guard_level 未必都带，用等级做键会漏合并）。
           const key = `${uid}:${name}`;
           const now = Date.now();
-          if (now - (this.guardDedupAt.get(key) ?? 0) < 3000) return;
+          if (now - (this.guardDedupAt.get(key) ?? 0) < 3000) {
+            // 同一次开通的第二条命令：若它是 USER_TOAST_MSG（实付价），修正已落盘记录的单价/数量。
+            // 绝不能用 GUARD_BUY 覆盖——它的 price 是原价 198000。
+            if (isToast && priceBattery > 0) {
+              await updateGiftRecordPrice(
+                mid,
+                { uid, giftName: name, ts: this.guardRecordTs.get(key) ?? ts },
+                { price: priceBattery, num: Number(d.num) || 1 },
+              );
+            }
+            return;
+          }
           this.guardDedupAt.set(key, now);
+          this.guardRecordTs.set(key, ts);
           // ① 落盘礼物记录（不受礼物特效开关影响——「收到的礼物」是独立模块）：
-          //    gift_id 用 GUARD_BUY 的虚拟大航海 id（舰长 10003 等，不在普通礼物列表中），
-          //    缺失时按等级回退，保证聚合键稳定（否则全落 0 会互相聚合成一行）。
           //    图标用【原始名】查 memGuardMap（官方大航海资源图）；不能套特效别名"舰长一号"，
           //    那是礼物面板里的另一张图。
-          const giftId = Number(d.gift_id) || GUARD_LEVEL_GIFT_ID[guardLevel] || 0;
           const giftImg = getGiftImgByName(name);
           // 送礼粉丝信息：优先事件自带（USER_TOAST_MSG 通常带 face；GUARD_BUY 可能只有 uid），
           // 缺失的用既有 user-info 功能按 uid 补全（与主播页头像同源，带内存缓存）。
@@ -2208,7 +2232,7 @@ class DisplayDanmakuService {
     await this.broadcast({ type: "infoPanelData", infoPanelData: this.infoPanelData });
   }
 
-  /** 组装并广播信息面板数据；reason=pk 时只刷新 PK（随机PK开始/结束事件触发）。 */
+  /** 组装并广播信息面板数据；reason=pk 时只刷新 PK（PK 开始/结束事件触发）。 */
   private async refreshInfoPanel(reason: "init" | "tick" | "config" | "pk"): Promise<void> {
     if (!this.mid || !this.roomId || !this.isNative()) return;
     const cfg = await loadDisplayConfig(this.mid);
@@ -2247,8 +2271,9 @@ class DisplayDanmakuService {
       }
 
       // ---- PK任务 ----
-      // 触发时机：启动/勾选(PK) 首次读取；随机 PK 开始、PK 结束立即读取（reason=pk）；
-      // 其余时间每 5 分钟兜底一次。双方首胜状态在 PK 期间不会变化，开局查一次即可。
+      // 触发时机：启动/勾选(PK) 首次读取；PK 开始事件立即读取（随机PK还要取对方首胜）；
+      // 所有 PK 类型结束后延迟 20 秒读取一次（reason=pk，等B站结算「有效/胜场」）；
+      // 其余时间每 5 分钟兜底一次。
       if (ip.pk) {
         const needPk =
           reason === "pk" ||
@@ -2526,18 +2551,20 @@ class DisplayDanmakuService {
       return;
     }
     // PK 结束：清除对手与实时战况并恢复常规显示。END/SETTLE 等多个包可能连续到达，
-    // 合并为一次刷新（3 秒防抖），避免重复请求。
+    // 只在最先一个结束包到达后安排一次 20 秒查询；后续包（如惩罚结束）不再顺延，
+    // 避免「有效场次 / 有效胜场」迟迟不刷新。
     if (this.pkPendingTimer) {
       clearTimeout(this.pkPendingTimer);
       this.pkPendingTimer = null;
     }
     if (this.pkOpponent) this.pkOpponent = null;
     this.pkLive = null;
-    if (this.pkEndRefreshTimer) clearTimeout(this.pkEndRefreshTimer);
-    this.pkEndRefreshTimer = setTimeout(() => {
-      this.pkEndRefreshTimer = null;
-      void this.refreshInfoPanel("pk");
-    }, 3_000);
+    if (!this.pkEndRefreshTimer) {
+      this.pkEndRefreshTimer = setTimeout(() => {
+        this.pkEndRefreshTimer = null;
+        void this.refreshInfoPanel("pk");
+      }, PK_END_REFRESH_DELAY_MS);
+    }
   }
 
   /** 处理一条送礼信息：追加到礼物逐条记录 → 组装达标礼物清单 → emit。

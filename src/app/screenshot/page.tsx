@@ -53,7 +53,7 @@ export default function ScreenshotPage() {
 
           <div className="text-center">
             <a
-              href="https://pan.baidu.com/s/1B8IbxCR9g6bZvE3zZp75-Q?pwd=0000"
+              href=" https://pan.baidu.com/s/1sKQBS6KcG9Wx7mP5TX747w?pwd=0000"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-block rounded-lg bg-[#1f1c17] px-6 py-3 text-base font-medium hover:opacity-90 transition"

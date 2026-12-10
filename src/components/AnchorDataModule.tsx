@@ -2166,7 +2166,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                     </article>
                   )}
 
-                  {/* 从帮助页迁移过来的工具卡片（复活区截图 / 多人接力PK医药费） */}
+                  {/* 从帮助页迁移过来的工具卡片（复活曲截图 / 多人接力PK医药费） */}
                   {otherToolsExtra}
 
                   {/* 活动抽奖：紧跟在「抽奖」卡片下方；与「抽奖」互不相关，定期收集参与信息、线下开奖后公布 */}

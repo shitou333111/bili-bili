@@ -53,7 +53,10 @@ export default function InAppWebViewer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-white">
+    // z-[80]：必须高于「粉丝/消费」页 sticky 标签栏的 z-[60]（该层级用于让标签栏压住防氪弹层），
+    // 否则全屏 iframe（bao/hbb）会被顶部「消费 盲盒 合成 其他」按钮组遮挡。
+    // 低于上传遮罩 z-[120]、初始化遮罩 z-[9999] 等更上层遮罩。
+    <div className="fixed inset-0 z-[80] flex flex-col bg-white">
       {/* 顶栏：paddingTop 取全局 --safe-top，避开桌面窗口标题栏 / 手机状态栏 */}
       <div
         className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-black/5 bg-white/90 px-3 pb-2 backdrop-blur"
