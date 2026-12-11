@@ -98,6 +98,11 @@ const others = [
     path: "/sucai",
     desc: "B站直播最新活动消息分享/素材下载，包括盲盒/合成动图等，方便主播用来拉票。",
   },
+  {
+    title: "活动模拟器",
+    path: "/moniqi",
+    desc: "在线试玩最新活动模拟器：工坊类与盲盒类合集，点击即可直接进入游玩。",
+  },
 ];
 
 export default function LandingPage() {

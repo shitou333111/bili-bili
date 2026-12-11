@@ -242,22 +242,29 @@ function renderPage(d: PageData): string {
     `.badge:active{opacity:.75}` +
     `.actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}` +
     `.btn{border:0;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;` +
-    `cursor:pointer;-webkit-tap-highlight-color:transparent;white-space:nowrap}` +
+    `cursor:pointer;-webkit-tap-highlight-color:transparent;white-space:nowrap;text-decoration:none}` +
     `.btn.all{display:inline-flex;align-items:center;justify-content:center;background:#8a5cff;color:#fff;` +
     `box-shadow:0 6px 14px -6px rgba(251,114,153,.9)}` +
     `.btn.all .line{display:inline}` +
     `.btn.all:active{opacity:.85}` +
     `.btn.ghost{background:#111;color:#fff}` +
     `.btn.ghost:active{background:#000}` +
+    // 网站主页：横幅最左侧入口
+    `.btn.site{display:inline-flex;align-items:center;gap:4px;background:rgba(255,255,255,.85);` +
+    `color:#4a3d18;flex:0 0 auto}` +
+    `.btn.site svg{width:17px;height:17px}` +
     // 窄屏：整条横幅分三列（灯泡 / 中间按钮组居中 / 右侧按钮靠右）
     `@media(max-width:640px){` +
     `.topbar{padding:4px 8px}` +
-    `.bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px}` +
-    `.bulb{display:flex;grid-column:1}` +
+    `.bar{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;gap:6px}` +
+    `.btn.site{grid-column:1;padding:5px 8px;font-size:11.5px}` +
+    // 窄屏省空间：网站主页只留 home 图标
+    `.btn.site span{display:none}` +
+    `.bulb{display:flex;grid-column:2}` +
     `.credit{display:none}` +
-    `body[data-view="home"] .home-seg{display:flex;grid-column:2;justify-self:center}` +
-    `body[data-view="all"] .topbar .cat-seg{display:flex;grid-column:2;justify-self:center}` +
-    `.actions{grid-column:3;justify-self:end}` +
+    `body[data-view="home"] .home-seg{display:flex;grid-column:3;justify-self:center}` +
+    `body[data-view="all"] .topbar .cat-seg{display:flex;grid-column:3;justify-self:center}` +
+    `.actions{grid-column:4;justify-self:end}` +
     `.seg button{padding:4px 10px;font-size:12px}` +
     `.btn{padding:5px 10px;font-size:11.5px}` +
     `}` +
@@ -284,6 +291,8 @@ function renderPage(d: PageData): string {
     `.catalog{background:#faf8f5;padding:8px 0 40px}` +
     `.segbar{display:flex;justify-content:center;padding:8px 12px}` +
     `.seg{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:rgba(0,0,0,.06)}` +
+    // 横幅内的按钮组：未选中项用浅灰白，避免与黄色横幅底混在一起
+    `.topbar .seg{background:rgba(255,255,255,.62)}` +
     `.seg button{border:0;background:transparent;border-radius:999px;padding:4px 12px;font-size:13px;font-weight:600;` +
     `line-height:1.5;color:rgba(0,0,0,.55);cursor:pointer;-webkit-tap-highlight-color:transparent;` +
     `transition:background .18s,color .18s}` +
@@ -292,18 +301,23 @@ function renderPage(d: PageData): string {
     `@media(min-width:720px){.cards{grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:14px;padding:2px 16px 0}}` +
     `.card{position:relative;display:block;width:100%;padding:0;border:0;border-radius:14px;overflow:hidden;` +
     `aspect-ratio:3/4;text-align:left;cursor:pointer;background:#111 center/cover no-repeat;` +
-    `-webkit-tap-highlight-color:transparent;transition:transform .15s ease}` +
-    `.card:active{transform:scale(.985)}` +
-    `.card .thumb{position:absolute;inset:0;overflow:hidden}` +
+    `-webkit-tap-highlight-color:transparent;` +
+    `transition:transform .22s cubic-bezier(.22,1,.36,1),box-shadow .22s ease}` +
+    `.card:hover{transform:translateY(-4px);box-shadow:0 16px 32px -8px rgba(0,0,0,.3)}` +
+    `.card:active{transform:translateY(-1px) scale(.99)}` +
+    `.card .thumb{position:absolute;inset:0;overflow:hidden;transition:transform .4s cubic-bezier(.22,1,.36,1)}` +
+    `.card:hover .thumb{transform:scale(1.05)}` +
     // 缩略图 iframe 按 500px 宽的视窗渲染首屏，再用 JS 按卡片宽度等比缩放
     `.card iframe{position:absolute;left:0;top:0;width:500px;height:1083px;transform-origin:0 0;border:0;` +
     `pointer-events:none;background:transparent}` +
+    // 底部遮罩加深，保证名称/次数在任何缩略图上都清晰
     `.card .meta{position:absolute;left:0;right:0;bottom:0;z-index:2;display:flex;align-items:center;gap:6px;` +
-    `padding:26px 12px 10px;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.72));color:#fff}` +
+    `padding:40px 12px 10px;` +
+    `background:linear-gradient(rgba(0,0,0,0) 0%,rgba(0,0,0,.55) 42%,rgba(0,0,0,.92) 100%);color:#fff}` +
     `.card .name{flex:1;min-width:0;font-size:18px;font-weight:600;line-height:1.3;overflow:hidden;` +
-    `text-overflow:ellipsis;white-space:nowrap}` +
+    `text-overflow:ellipsis;white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,.5)}` +
     `.card .count{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;font-size:16px;font-weight:600;` +
-    `color:rgba(255,255,255,.9)}` +
+    `color:rgba(255,255,255,.92);text-shadow:0 1px 3px rgba(0,0,0,.5)}` +
     `.card .count svg{width:19px;height:19px;opacity:.85}` +
     `.catalog-empty{margin:0;padding:60px 20px;text-align:center;color:rgba(0,0,0,.4);font-size:13px}` +
     // ---------- 播放：整屏引用原网页，横幅在上方，滚动交给活动页自身 ----------
@@ -315,6 +329,12 @@ function renderPage(d: PageData): string {
     `</style></head><body data-view="${initial}">` +
     // 横幅：常驻页面顶部，活动内容在横幅下方；窄屏只保留灯泡 + 按钮，提示文字以模态轻提示展示
     `<header class="topbar" id="topbar"><div class="bar">` +
+    // 网站主页入口（最左侧，带 home 图标）
+    `<a class="btn site" href="https://bili-bili.icu" target="_blank" rel="noreferrer">` +
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ` +
+    `stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/>` +
+    `<path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-5.5h5V20"/></svg>` +
+    `<span>网站主页</span></a>` +
     `<button type="button" class="bulb" id="bulb" aria-label="作者提示">` +
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ` +
     `stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/>` +
@@ -323,9 +343,9 @@ function renderPage(d: PageData): string {
     homeTabs +
     catTabs +
     `<div class="actions">` +
-    `<button type="button" class="btn ghost" id="homeBtn"${initial === "home" ? " hidden" : ""}>返回首页</button>` +
     `<button type="button" class="btn all" id="allBtn"${initial === "all" || !acts.length ? " hidden" : ""}>` +
     `<span class="line">所有</span><span class="line">模拟器</span></button>` +
+    `<button type="button" class="btn ghost" id="homeBtn"${initial === "home" ? " hidden" : ""}>模拟器首页</button>` +
     `</div>` +
     `</div></header>` +
     `<main>` +
