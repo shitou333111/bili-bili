@@ -145,7 +145,7 @@ function renderPage(d: PageData): string {
     ? `<div class="home-stage" id="homeStage"><iframe id="homeFrame" data-key="${escapeAttr(
         activityKey(homeActs[0]),
       )}"${initial === "home" ? ` src="${escapeAttr(homeActs[0].urlTemplate)}"` : ""} ` +
-      `title="${escapeAttr(homeActs[0].title || "活动模拟")}" ` +
+      `title="${escapeAttr(homeActs[0].title || "活动模拟器")}" ` +
       `allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe></div>`
     : `<div class="home-empty"><p>当前首页暂时还没有模拟活动，点右上角「所有模拟器」看看历史活动吧～</p>` +
       (acts.length
@@ -165,7 +165,7 @@ function renderPage(d: PageData): string {
     `<img src="${escapeAttr(avatar)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'">` +
     `<span>${escapeHtml(author.name)}</span></a>`;
   const creditFirst = `<span>所有模拟器都是</span>${creditBadge}` +
-    `<span>制作的，推荐去关注/点赞/打赏👍</span>`;
+    `<span>制作的，推荐去关注/点赞/打赏🎉 </span>`;
   const creditSecond =
     `<span>此固定网址会及时更新作者的最新模拟器，并且收录了所有历史模拟器</span>`;
   const creditInner = creditFirst + creditSecond;
@@ -182,16 +182,16 @@ function renderPage(d: PageData): string {
 
   const playClass = playAct?.category === "blindbox" ? "blindbox" : "workshop";  const playFrame = playAct
     ? `<iframe id="playFrame" class="frame" src="${escapeAttr(playAct.urlTemplate)}" title="${escapeAttr(
-        playAct.title || "活动模拟",
+        playAct.title || "活动模拟器",
       )}" allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe>`
-    : `<iframe id="playFrame" class="frame" title="活动模拟" allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe>`;
+    : `<iframe id="playFrame" class="frame" title="活动模拟器" allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe>`;
 
   return (
     `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">` +
     `<meta name="referrer" content="no-referrer">` +
     `<link rel="icon" href="/orig_icon.png">` +
-    `<title>活动模拟</title>` +
+    `<title>活动模拟器</title>` +
     `<style>` +
     `*{box-sizing:border-box}` +
     `html{height:100%;color-scheme:light}` +
@@ -243,12 +243,12 @@ function renderPage(d: PageData): string {
     `.actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}` +
     `.btn{border:0;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;` +
     `cursor:pointer;-webkit-tap-highlight-color:transparent;white-space:nowrap;text-decoration:none}` +
-    `.btn.all{display:inline-flex;align-items:center;justify-content:center;background:#8a5cff;color:#fff;` +
+    `.btn.all{display:inline-flex;align-items:center;justify-content:center;background:#111;color:#fff;` +
     `box-shadow:0 6px 14px -6px rgba(251,114,153,.9)}` +
     `.btn.all .line{display:inline}` +
     `.btn.all:active{opacity:.85}` +
-    `.btn.ghost{background:#111;color:#fff}` +
-    `.btn.ghost:active{background:#000}` +
+    `.btn.ghost{background:rgba(255,255,255,.85);color:#4a3d18}` +
+    `.btn.ghost:active{background:rgba(255,255,255,.65)}` +
     // 网站主页：横幅最左侧入口
     `.btn.site{display:inline-flex;align-items:center;gap:4px;background:rgba(255,255,255,.85);` +
     `color:#4a3d18;flex:0 0 auto}` +
@@ -265,7 +265,7 @@ function renderPage(d: PageData): string {
     `body[data-view="home"] .home-seg{display:flex;grid-column:3;justify-self:center}` +
     `body[data-view="all"] .topbar .cat-seg{display:flex;grid-column:3;justify-self:center}` +
     `.actions{grid-column:4;justify-self:end}` +
-    `.seg button{padding:4px 10px;font-size:12px}` +
+    `.seg button{padding:7px 10px 4px;font-size:12px}` +
     `.btn{padding:5px 10px;font-size:11.5px}` +
     `}` +
     // 首页/活动页：横幅 + 活动窗口纵向铺满一屏，页面本身不滚动
@@ -276,7 +276,7 @@ function renderPage(d: PageData): string {
     // ---------- 首页：整屏引用单个活动（活动切换按钮在横幅内） ----------
     `.home{height:100%}` +
     `.home-stage{position:relative;height:100%;overflow:hidden;background:#0b0b0d}` +
-    `.home-stage iframe{width:calc(100% + 16px);height:100%;border:0;display:block;background:#0b0b0d}` +
+    `.home-stage iframe{width:calc(100% + var(--sbw,0px));height:100%;border:0;display:block;background:#0b0b0d}` +
     `.topbar .home-seg,.topbar .cat-seg{display:none;min-width:0;padding:0;overflow-x:auto;` +
     `-webkit-overflow-scrolling:touch;white-space:nowrap}` +
     `body[data-view="home"] .home-seg{display:flex;flex:0 0 auto;justify-content:flex-end}` +
@@ -293,8 +293,10 @@ function renderPage(d: PageData): string {
     `.seg{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:rgba(0,0,0,.06)}` +
     // 横幅内的按钮组：未选中项用浅灰白，避免与黄色横幅底混在一起
     `.topbar .seg{background:rgba(255,255,255,.62)}` +
-    `.seg button{border:0;background:transparent;border-radius:999px;padding:4px 12px;font-size:13px;font-weight:600;` +
-    `line-height:1.5;color:rgba(0,0,0,.55);cursor:pointer;-webkit-tap-highlight-color:transparent;` +
+    // 上下 padding 不对称（8/5）：中文字形在 Arial 度量下视觉重心偏上，下移 1.5px 做光学居中
+    `.seg button{display:inline-flex;align-items:center;justify-content:center;border:0;background:transparent;` +
+    `border-radius:999px;padding:8px 12px 5px;font-size:13px;font-weight:600;` +
+    `line-height:1;color:rgba(0,0,0,.55);cursor:pointer;-webkit-tap-highlight-color:transparent;` +
     `transition:background .18s,color .18s}` +
     `.seg button[aria-selected="true"]{background:#fff;color:#111;box-shadow:0 1px 4px rgba(0,0,0,.1)}` +
     `.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:2px 10px 0}` +
@@ -322,10 +324,10 @@ function renderPage(d: PageData): string {
     `.catalog-empty{margin:0;padding:60px 20px;text-align:center;color:rgba(0,0,0,.4);font-size:13px}` +
     // ---------- 播放：整屏引用原网页，横幅在上方，滚动交给活动页自身 ----------
     `.play{position:relative;display:flex;justify-content:center;overflow:hidden;background:#0b0b0d;height:100%}` +
-    // 引用页（跨域 iframe）的滚动条无法改色：iframe 加宽 16px 并裁掉右侧，
-    // 让原网页自己的滚动条落到可视区之外（滚轮/触摸滚动照常可用）
-    `.play .frame{flex:0 0 auto;width:calc(100% + 16px);margin-right:-16px;height:100%;border:0;` +
-    `display:block;background:#000}` +
+    // 引用页（跨域 iframe）的滚动条无法改色：iframe 加宽「实测滚动条宽度」并裁掉右侧，
+    // 让原网页自己的滚动条落到可视区之外。移动端是悬浮滚动条（宽度 0），因此不做裁剪，避免切掉内容。
+    `.play .frame{flex:0 0 auto;width:calc(100% + var(--sbw,0px));margin-right:calc(0px - var(--sbw,0px));` +
+    `height:100%;border:0;display:block;background:#000}` +
     `</style></head><body data-view="${initial}">` +
     // 横幅：常驻页面顶部，活动内容在横幅下方；窄屏只保留灯泡 + 按钮，提示文字以模态轻提示展示
     `<header class="topbar" id="topbar"><div class="bar">` +
@@ -370,6 +372,11 @@ function renderPage(d: PageData): string {
     `<script type="application/json" id="actsData">${actsJson}</script>` +
     `<script>` +
     `(function(){` +
+    // 实测当前浏览器的经典滚动条宽度（移动端悬浮滚动条为 0），用于 iframe 右侧裁切量
+    `(function(){var d=document.createElement('div');` +
+    `d.style.cssText='position:absolute;top:-9999px;left:0;width:100px;height:100px;overflow:scroll';` +
+    `document.body.appendChild(d);var w=d.offsetWidth-d.clientWidth;d.parentNode.removeChild(d);` +
+    `document.documentElement.style.setProperty('--sbw',(w>0?w:0)+'px');})();` +
     `var ACTS=[];try{ACTS=JSON.parse(document.getElementById('actsData').textContent||'[]')}catch(e){}` +
     `var ALL_AVAILABLE=${acts.length ? "true" : "false"};` +
     `var viewHome=document.getElementById('viewHome'),viewAll=document.getElementById('viewAll'),` +
@@ -378,17 +385,24 @@ function renderPage(d: PageData): string {
     // 首页只保留一个活动窗口：切到其他视图时卸载（about:blank）避免后台出声；回到首页再恢复当前选中活动
     `var homeFrame=document.getElementById('homeFrame');` +
     `var homeKey=homeFrame?homeFrame.getAttribute('data-key'):'';` +
+    // 换 iframe 网址时用「重建元素」代替改 src：改 src 会给浏览器历史多压一条记录，
+    // 导致后退按钮要点两次才生效
+    `function loadFrame(frame,url){` +
+    `if(!frame||!frame.parentNode)return frame;` +
+    `var nf=frame.cloneNode(false);nf.setAttribute('src',url||'about:blank');` +
+    `frame.parentNode.replaceChild(nf,frame);return nf;` +
+    `}` +
     `function syncHome(detach){` +
     `if(!homeFrame)return;` +
-    `if(detach){if(homeFrame.getAttribute('src')!=='about:blank')homeFrame.src='about:blank';return;}` +
-    `var a=findAct(homeKey);if(a&&homeFrame.getAttribute('src')!==a.url)homeFrame.src=a.url;` +
+    `if(detach){if(homeFrame.getAttribute('src')!=='about:blank')homeFrame=loadFrame(homeFrame,'about:blank');return;}` +
+    `var a=findAct(homeKey);if(a&&homeFrame.getAttribute('src')!==a.url)homeFrame=loadFrame(homeFrame,a.url);` +
     `}` +
     // 首页选项卡（在横幅内）：切换整屏显示的活动
     `var homeBtns=document.querySelectorAll('#homeSeg .seg button');` +
     `for(var hi=0;hi<homeBtns.length;hi++){(function(btn){btn.addEventListener('click',function(){` +
     `homeKey=btn.getAttribute('data-key');` +
     `for(var k=0;k<homeBtns.length;k++){homeBtns[k].setAttribute('aria-selected',homeBtns[k]===btn?'true':'false');}` +
-    `var a=findAct(homeKey);if(a&&homeFrame)homeFrame.src=a.url;` +
+    `var a=findAct(homeKey);if(a&&homeFrame)homeFrame=loadFrame(homeFrame,a.url);` +
     `});})(homeBtns[hi]);}` +
     `function setView(v){` +
     `viewHome.hidden=v!=='home';viewAll.hidden=v!=='all';viewPlay.hidden=v!=='play';` +
@@ -396,16 +410,16 @@ function renderPage(d: PageData): string {
     `document.body.setAttribute('data-view',v);` +
     `window.scrollTo(0,0);` +
     `syncHome(v!=='home');` +
-    `if(v!=='play'&&playFrame&&playFrame.getAttribute('src'))playFrame.src='about:blank';` +
+    `if(v!=='play'&&playFrame&&playFrame.getAttribute('src'))playFrame=loadFrame(playFrame,'about:blank');` +
     `if(v==='all')fitThumbs();` +
     `}` +
     `function findAct(key){for(var i=0;i<ACTS.length;i++){var a=ACTS[i];` +
     `if(a.key===key||a.id===key||a.url===key)return a;}return null;}` +
     `function openPlay(key,push){` +
     `var a=findAct(key);if(!a)return;` +
-    `playFrame.src=a.url;` +
+    `playFrame=loadFrame(playFrame,a.url);` +
     `viewPlay.className='view play '+(a.category==='blindbox'?'blindbox':'workshop');` +
-    `document.title=a.title||'活动模拟';` +
+    `document.title=a.title||'活动模拟器';` +
     `if(push)history.pushState({v:'play',key:key},'','?activity='+encodeURIComponent(a.key));` +
     `setView('play');` +
     `}` +
