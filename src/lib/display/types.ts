@@ -308,24 +308,30 @@ export interface InfoPanelPkLive {
 
 /** 信息面板 · 心动盲盒数据 */
 export interface InfoPanelBlindBoxData {
-  /** collect=收集期（周六~周四）；friday=周五开盒 */
-  mode: "collect" | "friday";
-  /** 心动盲盒图标 */
+  /** collect=收集期（周六~周四）；friday=周五开盒；critical=周五暴击任务收集电影票 */
+  mode: "collect" | "friday" | "critical";
+  /** 暴击任务：奖励文案（如「5倍1~2个」） */
+  rewardText?: string;
+  /** 心动盲盒 / 暴击任务电影票图标 */
   icon: string;
-  /** 收集期：当前已收集数量 */
+  /** 收集期 / 暴击任务：当前已收集数量 */
   collected: number;
-  /** 收集期：下一阶梯目标数量 */
+  /** 收集期 / 暴击任务：目标数量 */
   target: number;
-  /** 收集期：下一阶梯爆率倍数（如 "4"） */
+  /** 收集期下一档 / 暴击奖励：爆率倍数（如 "4"） */
   multiple: string;
-  /** 收集期：下一阶梯城堡限额 */
+  /** 收集期下一档 / 暴击奖励：城堡限额 */
   limit: number;
   /** 周五：今日已开盒数量（本地弹幕记录统计） */
   opened: number;
   /** 周五：今日盈亏（电池，本地弹幕记录统计） */
   profit: number;
-  /** 周五：今日已开出城堡数量（本地弹幕记录统计） */
+  /** 周五：今日已开出城堡数量（限额内，本地弹幕记录统计） */
   castleCount: number;
+  /** 周五：超出限额额外开出的城堡数量（加红色星号，不占用灰色限额槽位） */
+  extraCastleCount?: number;
+  /** 周五：按时间顺序排列的城堡槽位（opened=限额内已开；empty=未开；extra=超出限额加星号） */
+  castleSlots?: Array<"opened" | "empty" | "extra">;
   /** 周五：城堡图标 */
   castleImg: string;
 }

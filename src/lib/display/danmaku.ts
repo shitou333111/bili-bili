@@ -62,6 +62,7 @@ import {
   fetchFridayData,
   fetchPkBattleMain,
   fetchRankTop1,
+  getFridayCollectingExtra,
   getFridayLocalStats,
   isFridayNow,
   pkFirstWinDone,
@@ -799,6 +800,8 @@ const PK_RAW_CMDS = [
 const BLIND_BOX_GIFT_NAME = "心动盲盒";
 /** 心动盲盒收集上限：达到后不再请求接口 */
 const BLIND_BOX_COLLECT_MAX = 120;
+/** 周五活动数据最短刷新间隔（暴击任务进度/额外爆率会变化，礼物连发时避免重复请求） */
+const FRIDAY_REFRESH_MIN_MS = 5_000;
 
 class DisplayDanmakuService {
   private roomId = 0;
@@ -888,8 +891,13 @@ class DisplayDanmakuService {
   private pkPendingTimer: ReturnType<typeof setTimeout> | null = null;
   /** PK 结束球的合并刷新定时器（END/SETTLE 连发时只刷新一次） */
   private pkEndRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  /** 周五活动数据缓存（当天只请求一次） */
-  private fridayCache: { day: string; data: FridayData } | null = null;
+  /** 周五活动数据缓存（当天有效；暴击任务会持续变化，需按间隔重新拉取） */
+  private fridayCache: { day: string; at: number; data: FridayData } | null = null;
+  /** 暴击任务礼物（电影票）的 gift_id / 名称：收到时立即刷新进度 */
+  private fridayPlusGiftId = 0;
+  private fridayPlusGiftName = "";
+  /** 收集电影票期间开出的额外城堡数（status=3 后接口不再区分，需沿用缓存值） */
+  private fridayCollectingExtra: number | null = null;
   /** 加班机：下播时间戳（毫秒）；0=尚未初始化 */
   private overtimeEndsAt = 0;
   /** 加班机：初始化所属的本地日期（跨天重置为初始时长） */
@@ -2203,6 +2211,9 @@ class DisplayDanmakuService {
       this.pkOpponent = null;
       this.pkLive = null;
       this.fridayCache = null;
+      this.fridayPlusGiftId = 0;
+      this.fridayPlusGiftName = "";
+      this.fridayCollectingExtra = null;
       this.overtimeEndsAt = 0;
       this.overtimeDay = "";
       this.overtimePaused = false;
@@ -2310,11 +2321,14 @@ class DisplayDanmakuService {
         }
       }
 
-      // ---- 心动盲盒（定时器不重复拉取；收集期由礼物触发，周五当天只拉一次） ----
-      // 例外：跨天（周四→周五 / 周五→周六）时显示模式需要切换，定时器也要主动刷新一次。
+      // ---- 心动盲盒（收集期由礼物触发；周五暴击任务会持续变化，定时器也需刷新） ----
+      // 跨天（周四→周五 / 周五→周六）时显示模式需要切换，定时器也要主动刷新一次。
       if (reason !== "pk" && ip.blindBox) {
-        const modeMismatch = isFridayNow() !== (this.infoPanelData.blindBox?.mode === "friday");
-        if (reason !== "tick" || modeMismatch) {
+        const friday = isFridayNow();
+        const fridayMode =
+          this.infoPanelData.blindBox?.mode === "friday" ||
+          this.infoPanelData.blindBox?.mode === "critical";
+        if (friday || reason !== "tick" || friday !== fridayMode) {
           await this.refreshBlindBox(true);
         }
       }
@@ -2332,7 +2346,8 @@ class DisplayDanmakuService {
 
   /**
    * 刷新盲盒数据：
-   * - 周五：接口当天只请求一次（爆率/限额固定），开盒数/盈亏/城堡数用本地弹幕记录实时统计；
+   * - 周五：按最短间隔重新请求官方数据（暴击任务进度 / 额外爆率会变化），
+   *   开盒数/盈亏/城堡数用本地弹幕记录实时统计；
    * - 收集期：每次触发请求官方进度（达到 120 上限后由调用方停止触发）。
    */
   private async refreshBlindBox(fetchApi: boolean): Promise<void> {
@@ -2340,19 +2355,31 @@ class DisplayDanmakuService {
     const now = new Date();
     const today = localDayStr(now);
     if (isFridayNow(now)) {
-      if (!this.fridayCache || this.fridayCache.day !== today) {
+      const dayChanged = !this.fridayCache || this.fridayCache.day !== today;
+      if (dayChanged) this.fridayCollectingExtra = null;
+      const stale = dayChanged || Date.now() - this.fridayCache!.at >= FRIDAY_REFRESH_MIN_MS;
+      if (stale) {
         if (!fetchApi) return;
         const data = await fetchFridayData(this.roomId, this.mid).catch(() => null);
-        if (!data) return;
-        this.fridayCache = { day: today, data };
+        if (data) {
+          this.fridayCache = { day: today, at: Date.now(), data };
+          this.fridayPlusGiftId = Number(data.plus_task_gift_id) || 0;
+          this.fridayPlusGiftName = String(data.plus_gift_name || "");
+        } else if (dayChanged) {
+          return;
+        }
       }
       const cache = this.fridayCache;
+      if (!cache) return;
+      // status=2 时把「收集电影票期间开出的额外城堡」缓存下来，status=3 后接口不再区分
+      const collectingExtra = getFridayCollectingExtra(cache.data);
+      if (collectingExtra !== null) this.fridayCollectingExtra = collectingExtra;
       const blindId = Number(cache.data.blind_gift_id) || 0;
       const castleId = Number(cache.data.grand_prize_gift_id) || 0;
       const stats = await getFridayLocalStats(this.mid, blindId, castleId);
       this.infoPanelData = {
         ...this.infoPanelData,
-        blindBox: buildFridayView(cache.data, stats),
+        blindBox: buildFridayView(cache.data, stats, this.fridayCollectingExtra ?? 0),
       };
       return;
     }
@@ -2650,13 +2677,17 @@ class DisplayDanmakuService {
       }
     }
 
-    // 信息面板·心动盲盒：收到「心动盲盒」时刷新一次官方收集进度（独立于礼物条开关；
-    // 收集期达到 120 个后 refreshInfoPanelBlindBox 内部会直接跳过请求）。
+    // 信息面板·心动盲盒：收到「心动盲盒」或暴击任务的「电影票」时刷新一次官方进度
+    //（独立于礼物条开关；收集期达到 120 个后 refreshInfoPanelBlindBox 内部会直接跳过请求）。
     if (config.infoPanel?.enabled && config.infoPanel.blindBox) {
       const isBlindGift =
         blindGiftName.includes(BLIND_BOX_GIFT_NAME) ||
         String(d.giftName || "").includes(BLIND_BOX_GIFT_NAME);
-      if (isBlindGift) void this.refreshInfoPanelBlindBox();
+      const giftName = String(d.giftName || "");
+      const isPlusGift =
+        (this.fridayPlusGiftId > 0 && giftId === this.fridayPlusGiftId) ||
+        (this.fridayPlusGiftName !== "" && giftName.includes(this.fridayPlusGiftName));
+      if (isBlindGift || isPlusGift) void this.refreshInfoPanelBlindBox();
     }
 
     if (!config.gift) return;

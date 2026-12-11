@@ -146,7 +146,7 @@ export async function POST(request: Request) {
           .filter((s: { name: string; video: string; json: string }) => s.video && s.json)
           .map((s: { name: string }) => s.name ? s : { ...s, name: "官方动画" })
       : [],
-    // 模拟器活动入口（仅外部网页）：id / 标题 / 入口图 / 网址
+    // 模拟器活动入口（仅外部网页）：id / 标题 / 入口图 / 网址 / 分类 / 首页显示
     simulator_activities: Array.isArray(body.simulator_activities)
       ? body.simulator_activities.map((a: any) => ({
           id: String(a.id || ""),
@@ -154,6 +154,8 @@ export async function POST(request: Request) {
           entryImage: String(a.entryImage || ""),
           urlTemplate: String(a.urlTemplate || ""),
           enabled: a.enabled !== false,
+          category: a.category === "blindbox" ? "blindbox" : "workshop",
+          homeVisible: a.homeVisible === true,
         }))
       : [],
   };

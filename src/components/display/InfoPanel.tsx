@@ -6,7 +6,8 @@
  * 包含四类可独立勾选的元素，按「停留秒数」轮换显示（只显示一个）：
  * 1. 榜一信息：昨日 / 本周 / 上周 / 本月 / 上月（每个日期单独一屏：时段 + 头像 + 昵称）
  * 2. PK任务：首胜状态 + 有效场次 + 有效胜场；随机PK时后两项替换为对方首胜状态
- * 3. 心动盲盒：周六~周四显示收集进度（到下一阶梯目标），周五显示开盒数/盈亏/城堡图标/爆率
+ * 3. 心动盲盒：周六~周四显示收集进度（到下一阶梯目标）；周五显示开盒数/盈亏/城堡图标/爆率；
+ *    周五暴击任务收集中改为电影票收集进度（同样进度条样式，图标换成电影票）
  * 4. 加班机：下播倒计时（送礼增加 / 减少时长）
  * 5. 自定义标语：单行文字（最多 10 字，为空时不显示）
  *
@@ -436,28 +437,36 @@ export default function InfoPanel({ config, data, placeholder }: Props) {
         blind?.mode === "friday" ? (
           <div style={frameStyle}>
             {/* 左：盲盒图标 + 倍率 + 开盒数 + 盈亏（作为一个整体靠左） */}
-            <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+            <span style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0 }}>
               <img
                 src={blind.icon || BLIND_ICON_FALLBACK}
                 alt="心动盲盒"
                 onError={hideOnError}
                 style={{ width: 32, height: 32, objectFit: "contain", flex: "0 0 auto" }}
               />
-              {/* 倍率两行显示（上行倍数、下行「倍」），紧跟在盲盒图标右侧 */}
+              {/* 倍率两行 badge（上行倍数、下行「倍」）：瘦长、贴紧左侧图标 */}
               <span
                 style={{
                   ...TEXT,
                   display: "flex",
                   flexDirection: "column",
                   alignItems: "center",
+                  justifyContent: "center",
+                  gap: 1,
+                  minWidth: 15,
                   fontSize: 13,
-                  fontWeight: 700,
+                  fontWeight: 800,
+                  lineHeight: 1,
                   color: GOLD,
+                  background: "rgba(255,209,102,0.14)",
+                  border: "1px solid rgba(255,209,102,0.36)",
+                  borderRadius: 6,
+                  padding: "3px 2px",
                   flex: "0 0 auto",
                 }}
               >
-                <span>{blind.multiple}</span>
-                <span>倍</span>
+                <span style={{ lineHeight: 1 }}>{blind.multiple}</span>
+                <span style={{ fontSize: 12, lineHeight: 1, opacity: 0.95 }}>倍</span>
               </span>
               <span
                 style={{
@@ -487,8 +496,13 @@ export default function InfoPanel({ config, data, placeholder }: Props) {
             {/* 右：城堡图标（靠右） */}
             <span style={{ display: "flex", alignItems: "center", gap: 6, flex: "0 0 auto" }}>
               {(() => {
-                // 至少显示 1 个城堡槽位：限额为 0（尚未解锁）时也展示灰色「浪漫城堡」，避免整块缺失
-                const total = Math.max(1, blind.limit, blind.castleCount);
+                // castleSlots 已按时间顺序给出：限额内已开 / 未开 / 额外（加星号）。
+                // 没有 slots 时回退到旧的 limit + castleCount + extraCastleCount 计算。
+                const slots = blind.castleSlots;
+                const fallbackLimit = Math.max(1, blind.limit, blind.castleCount);
+                const total = slots?.length
+                  ? slots.length
+                  : fallbackLimit + Math.max(0, blind.extraCastleCount ?? 0);
                 const { cols, size } = castleLayout(total);
                   return (
                     <div
@@ -501,9 +515,9 @@ export default function InfoPanel({ config, data, placeholder }: Props) {
                       }}
                     >
                       {Array.from({ length: total }).map((_, i) => {
-                        const opened = i < blind.castleCount;
-                        // 只有真实开出的城堡（彩色）超出限额时才标记，灰色占位不标记
-                        const extra = opened && i >= blind.limit;
+                        const kind = slots?.[i];
+                        const extra = kind ? kind === "extra" : i >= fallbackLimit;
+                        const opened = kind ? kind !== "empty" : extra || i < blind.castleCount;
                         // 城堡是透明 PNG：直接渲染图片本身，不额外加方形底色；
                         // 未开出的仅做灰度 + 略暗处理（白色过亮会糊成一片）。
                         return (
@@ -583,10 +597,14 @@ export default function InfoPanel({ config, data, placeholder }: Props) {
                 }}
               >
                 <span style={{ ...TEXT, opacity: 0.88, fontVariantNumeric: "tabular-nums" }}>
-                  收集进度 {blind?.collected ?? 0}/{blind?.target ?? 20}
+                  {blind?.mode === "critical" ? "收集电影票" : "收集进度"}{" "}
+                  {blind?.collected ?? 0}/
+                  {blind?.target ?? (blind?.mode === "critical" ? 10 : 20)}
                 </span>
                 <span style={{ ...TEXT, color: GOLD, fontWeight: 700 }}>
-                  {blind?.multiple ?? "4"}倍{blind?.limit ?? 1}个
+                  {blind?.mode === "critical"
+                    ? blind?.rewardText ?? `${blind?.multiple ?? "5"}倍`
+                    : `${blind?.multiple ?? "4"}倍${blind?.limit ?? 1}个`}
                 </span>
               </div>
               <div

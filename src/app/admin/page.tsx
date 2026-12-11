@@ -223,6 +223,10 @@ type SimulatorActivityItem = {
   entryImage: string;
   urlTemplate: string;
   enabled: boolean;
+  /** 分类：工坊 / 盲盒（「所有模拟器」目录分组） */
+  category: "workshop" | "blindbox";
+  /** 是否在 /moniqi 首页直接展示可玩窗口（多个按本列表从上到下顺序） */
+  homeVisible: boolean;
 };
 
 type FirstScreenNoticeData = {
@@ -760,6 +764,8 @@ export default function AdminPage() {
                 entryImage: String(a.entryImage ?? ""),
                 urlTemplate: String(a.urlTemplate ?? ""),
                 enabled: a.enabled !== false,
+                category: a.category === "blindbox" ? "blindbox" : "workshop",
+                homeVisible: a.homeVisible === true,
               }))
         };
         setConfig(normalized);
@@ -2291,6 +2297,8 @@ export default function AdminPage() {
           entryImage: "",
           urlTemplate: "",
           enabled: true,
+          category: "workshop",
+          homeVisible: false,
         },
         ...config.simulator_activities,
       ],
@@ -3685,7 +3693,9 @@ export default function AdminPage() {
               </div>
               <p className="text-[10px] text-black/40">
                 模拟器页面活动入口，只引用别人做好的模拟器网页：填写活动 ID、入口图片和网址即可。
-                打开时会在页面底部注入致谢/免责 banner。勾选前面的复选框即在模拟器显示入口卡片；全部未勾选则模拟器不显示活动入口。
+                勾选前面的复选框即在模拟器显示入口卡片；全部未勾选则模拟器不显示活动入口。
+                「分类」决定活动在「所有模拟器」里归到工坊还是盲盒；勾选「首页显示」会在 /moniqi 首页直接展示可玩窗口，
+                勾选多个时按本列表从上到下的顺序排列（新活动加在最上方，即最新在前）。
               </p>
               <div className="space-y-1.5">
                 {config.simulator_activities.map((act, i) => (
@@ -3706,6 +3716,35 @@ export default function AdminPage() {
                         className="flex-1 min-w-[120px] rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
                       />
                       <button onClick={() => removeSimulatorActivity(i)} className="text-xs text-[#e74c3c] hover:underline ml-auto">删除</button>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[10px] text-black/50 shrink-0">分类</span>
+                      <div className="flex rounded-full border border-black/10 p-0.5">
+                        {([
+                          { key: "workshop", label: "工坊" },
+                          { key: "blindbox", label: "盲盒" },
+                        ] as const).map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => updateSimulatorActivity(i, "category", opt.key)}
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] transition-colors ${
+                              act.category === opt.key ? "bg-[#00a1d6] text-white" : "text-black/50 hover:text-black/80"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="flex items-center gap-1 text-[10px] text-black/50 shrink-0 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={act.homeVisible}
+                          onChange={(e) => updateSimulatorActivity(i, "homeVisible", e.target.checked)}
+                          className="w-3 h-3 accent-[#00a1d6]"
+                        />
+                        首页显示
+                      </label>
                     </div>
                     <div className="space-y-1.5">
                       <label className="block">
@@ -3739,7 +3778,7 @@ export default function AdminPage() {
                         />
                       </label>
                       <p className="text-[10px] text-black/30">
-                        直接加载该第三方网页，不注入 mock、不拦截接口；打开时弹出致谢/免责提示框（点“确认”关闭）。
+                        直接加载该第三方网页，不注入 mock、不拦截接口；点击卡片即在同一页面内打开活动。
                       </p>
                     </div>
                   </div>

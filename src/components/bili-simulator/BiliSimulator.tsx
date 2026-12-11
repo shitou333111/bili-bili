@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import GiftPanel from "./GiftPanel";
 import AlphaVideoPlayer from "./AlphaVideoPlayer";
 import ComboNotification from "./ComboNotification";
@@ -8,7 +8,6 @@ import type { Gift, EffectConfig, GiftEffectInfo } from "./types";
 import { useActivities } from "./activities/registry";
 import { isTauriRuntime } from "./activities/native";
 import type { ActivityConfig } from "./activities/types";
-import { buildActivityUrl } from "./activities/types";
 import { ensureGiftCatalogLoaded, getGiftList, getRoomGiftData } from "@/lib/gift-catalog-client";
 import { getEffectsMap } from "@/lib/gift-effects-client";
 import { refreshGiftData, getGiftEffectsMap, loadGiftExtraIds } from "@/lib/gift-local-store";
@@ -19,53 +18,6 @@ import type { StreamerInfo } from "./liveStream";
 
 const COMBO_TIMEOUT = 5000; // 5秒连击窗口
 const QUICK_GIFT_ID = 33988; // 人气票
-/** 外部模拟器致谢/免责提示文案 */
-const EXTERNAL_ACTIVITY_NOTICE =
-  "这个模拟器是别人做的，推荐根据本页面信息给原作者感谢/打赏。如果原作者觉得不妥，可以联系我删除。";
-
-/** 外部模拟器致谢/免责模态框：所有平台打开活动时弹出，点“确认”关闭 */
-function ActivityNoticeModal({ url, onConfirm }: { url: string; onConfirm: () => void }) {
-  const handleOpen = async (e: MouseEvent<HTMLAnchorElement>) => {
-    if (!isTauriRuntime()) return; // Web 端走浏览器默认行为
-    e.preventDefault();
-    e.stopPropagation();
-    try {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(url);
-    } catch {
-      /* 打不开就算了 */
-    }
-  };
-  return (
-    <div className="absolute inset-0 z-[70] flex items-center justify-center bg-black/60 px-6">
-      <div
-        className="max-h-full w-full max-w-sm overflow-y-auto rounded-2xl border border-white/10 bg-[#1c1c1e] p-5 text-center text-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="text-[14px] leading-relaxed">{EXTERNAL_ACTIVITY_NOTICE}</div>
-        <div className="mt-2 text-[12px] text-white/60">
-          原网址{" "}
-          <a
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={handleOpen}
-            className="break-all text-[#7cc4ff] underline"
-          >
-            {url}
-          </a>
-        </div>
-        <button
-          type="button"
-          onClick={onConfirm}
-          className="mt-5 h-10 w-full rounded-full bg-[#FB7299] text-[15px] font-medium text-white active:opacity-80"
-        >
-          确认
-        </button>
-      </div>
-    </div>
-  );
-}
 
 /**
  * 模拟器静态礼物数据（同一页面会话内共享）。
@@ -144,11 +96,9 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
   const [comboMultiplier, setComboMultiplier] = useState(1);
   const [comboProgress, setComboProgress] = useState(0);
   const [showFloatingCombo, setShowFloatingCombo] = useState(false);
-  // 外部模拟器面板：所有平台统一用页面内 iframe 承载第三方网页。
+  // 外部模拟器面板：所有平台统一用页面内 iframe 承载 /moniqi 模拟器页。
   // 客户端（Tauri）全屏展示；浏览器统一为下方 2/3 半截面板（上方透出直播背景）。
   const [externalActivity, setExternalActivity] = useState<ActivityConfig | null>(null);
-  // 致谢/免责模态框是否显示（每次打开活动弹出，点“确认”关闭）
-  const [noticeVisible, setNoticeVisible] = useState(false);
   // iframe 重载计数：点击刷新按钮加一，强制 iframe 重新加载
   const [activityReloadKey, setActivityReloadKey] = useState(0);
   // 活动入口卡片轮播：展开/收起 + 当前展示下标
@@ -802,17 +752,24 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
     setActivityCarouselIndex(0);
   }, [activitiesWithStreamer.length]);
 
-  // 点击活动入口：所有平台都用页面内 iframe 承载第三方网页，并弹出致谢/免责模态框
+  // 点击活动入口：所有平台都用页面内 iframe 承接 /moniqi 模拟器页（不再弹提示框）
   const handleActivityCardClick = useCallback((activity: ActivityConfig) => {
     setExternalActivity(activity);
-    setNoticeVisible(true);
   }, []);
 
   // 关闭活动面板（顶部遮罩 / 标题栏关闭按钮）
   const handleCloseActivity = useCallback(() => {
     setExternalActivity(null);
-    setNoticeVisible(false);
   }, []);
+
+  // 活动面板地址：统一走 /moniqi（?activity=），并透传直播间/用户参数用于替换网址占位符
+  const activityIframeSrc = useMemo(() => {
+    if (!externalActivity) return "";
+    const query = new URLSearchParams({ activity: externalActivity.id || externalActivity.params.url });
+    if (externalActivity.params.roomId > 0) query.set("room_id", String(externalActivity.params.roomId));
+    if (externalActivity.params.uid > 0) query.set("uid", String(externalActivity.params.uid));
+    return `${serverApiUrl("/moniqi")}?${query.toString()}`;
+  }, [externalActivity]);
 
   // 悬浮连击按钮环形进度
   const floatRingR = 25;
@@ -1098,19 +1055,13 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
             <div className="relative min-h-0 flex-1">
               <iframe
                 key={activityReloadKey}
-                src={buildActivityUrl(externalActivity)}
+                src={activityIframeSrc}
                 title={externalActivity.title || "外部模拟器"}
                 className="h-full w-full border-0 bg-black"
                 allow="autoplay; fullscreen; gamepad; clipboard-write"
               />
             </div>
           </div>
-          {noticeVisible && (
-            <ActivityNoticeModal
-              url={buildActivityUrl(externalActivity)}
-              onConfirm={() => setNoticeVisible(false)}
-            />
-          )}
         </>
       )}
     </div>

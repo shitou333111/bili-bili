@@ -177,6 +177,9 @@ export function normalizeAdminConfig(raw: AdminConfig): AdminConfig {
       ? raw.red_pocket_gifts.map(normalizeSpecialGiftItem).filter((g) => g.id > 0)
       : undefined,
     first_screen_notice: normalizeFirstScreenNotice(raw.first_screen_notice),
+    simulator_activities: Array.isArray(raw.simulator_activities)
+      ? raw.simulator_activities.map(normalizeSimulatorActivity)
+      : [],
   };
 }
 
@@ -214,7 +217,28 @@ export type SimulatorActivityConfig = {
   urlTemplate: string;
   /** 是否启用（在模拟器页面显示该活动入口） */
   enabled: boolean;
+  /** 分类：工坊 / 盲盒（「所有模拟器」目录分组） */
+  category: SimulatorActivityCategory;
+  /** 是否在 /moniqi 首页直接展示可玩窗口（多个按 admin 列表顺序排列） */
+  homeVisible: boolean;
 };
+
+/** 模拟器活动分类：工坊类 / 盲盒类 */
+export type SimulatorActivityCategory = "workshop" | "blindbox";
+
+/** 归一化单个模拟器活动（容错任意输入；幂等、不抛错） */
+export function normalizeSimulatorActivity(raw: unknown): SimulatorActivityConfig {
+  const a = (raw ?? {}) as Record<string, unknown>;
+  return {
+    id: String(a.id ?? ""),
+    title: String(a.title ?? ""),
+    entryImage: String(a.entryImage ?? ""),
+    urlTemplate: String(a.urlTemplate ?? ""),
+    enabled: a.enabled !== false,
+    category: a.category === "blindbox" ? "blindbox" : "workshop",
+    homeVisible: a.homeVisible === true,
+  };
+}
 
 /** 红包礼物分类条目（管理员在 admin 页手动维护，用于标记消费记录中的红包礼物） */
 export type SpecialGiftItem = {

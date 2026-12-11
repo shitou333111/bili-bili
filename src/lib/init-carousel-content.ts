@@ -1,5 +1,5 @@
 /**
- * 数据初始化遮罩（消费记录 / 流水记录）的专属轮播内容。
+ * 数据初始化遮罩（消费记录 / 收礼记录）的专属轮播内容。
  *
  * 每个加载阶段有独立的图片与文案，可直接在本文件里替换：
  *  - 图片放在 public/init_slides/，按文件名替换即可（pay-1.jpg / stream-1.jpg …）；
@@ -42,7 +42,7 @@ export const PAY_RECORD_SLIDES: InitCarouselSlide[] = [
   },
 ];
 
-/** 阶段二「流水记录」：抓取直播间礼物流水时展示 */
+/** 阶段二「收礼记录」：抓取直播间礼物流水时展示 */
 export const STREAM_RECORD_SLIDES: InitCarouselSlide[] = [
   {
     text: "主播流水很耗时，保持前台，耐心等待",
@@ -50,7 +50,7 @@ export const STREAM_RECORD_SLIDES: InitCarouselSlide[] = [
     color: NEON[0],
   },
   {
-    text: "检查数据是否完整，流水记录最长3年",
+    text: "检查数据是否完整，收礼记录最长3年",
     image: "/init_slides/stream-2.jpg",
     color: NEON[1],
   },

@@ -199,6 +199,21 @@ export default function SucaiPage() {
           )}
         </section>
 
+        {/* 模拟器合集入口：固定网址，收录历次活动的模拟器 */}
+        <section className="mt-4 rounded-xl border border-[var(--s-border)] bg-[var(--s-card)] p-4 shadow-sm sm:p-5">
+          <h2 className="text-base font-bold tracking-tight">最新活动模拟器</h2>
+          <p className="mt-1 text-[12px] leading-relaxed text-[var(--s-muted)]">
+            这里收录了历次活动的模拟器（工坊 / 盲盒），点开即可直接游玩。网址固定，会及时更新作者的最新模拟器，并保留所有历史模拟器。
+          </p>
+          <a
+            href="/moniqi"
+            className="mt-3 inline-flex items-center gap-1 rounded-full bg-[var(--s-accent)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[var(--s-accent-strong)]"
+          >
+            去玩模拟器
+            <span aria-hidden="true">→</span>
+          </a>
+        </section>
+
         <SiteHomeButton />
       </div>
     </main>

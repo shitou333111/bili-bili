@@ -1,4 +1,4 @@
-/** 主播礼物流水记录：只保留统计与展示需要的字段 */
+/** 主播礼物收礼记录：只保留统计与展示需要的字段 */
 export type NormalizedGiftRecord = {
   uid: number;
   uname: string;

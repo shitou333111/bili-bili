@@ -92,3 +92,4 @@ next-env.d.ts
 deploy/nginx.conf.example
 scripts/gift-effect-merge.mjs
 
+scripts/friday-blindbox-stages.html

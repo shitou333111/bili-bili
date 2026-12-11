@@ -9,10 +9,10 @@ import type { FetchProgress } from "@/lib/client-fetch";
 // 视觉与登录页一致：顶部标题栏 + 下方功能轮播。
 // 标题栏三段式：左「阶段标题」/ 中「进度文案」/ 右「进度指示器」。
 //   · 消费记录：没有百分比 → 右侧用圆形旋转按钮；
-//   · 流水记录：百分比已知 → 右侧用湖水填充的圆球（面积即百分比，带波动）。
+//   · 收礼记录：百分比已知 → 右侧用湖水填充的圆球（面积即百分比，带波动）。
 // 两个阶段各有独立轮播组件与内容（/components/init、/lib/init-carousel-content.ts）。
 
-/** 三个竖直居中的点，依次闪烁（用于「正在探测流水记录」的无进度阶段） */
+/** 三个竖直居中的点，依次闪烁（用于「正在探测收礼记录」的无进度阶段） */
 function TypingDots() {
   return (
     <span className="ml-1.5 inline-flex items-center gap-1" aria-hidden="true">
@@ -102,7 +102,7 @@ export default function DataInitOverlay({
   onAbortAnchor,
 }: {
   progress: FetchProgress | null;
-  /** 流水记录阶段的中止回调：停止全量流水下载，并按非主播处理 */
+  /** 收礼记录阶段的中止回调：停止全量流水下载，并按非主播处理 */
   onAbortAnchor?: () => void;
 }) {
   const isAnchor = !!progress?.anchorGift;
@@ -122,9 +122,9 @@ export default function DataInitOverlay({
       text = progress.text;
     }
   } else {
-    title = "流水记录";
+    title = "收礼记录";
     if (progress?.probe) {
-      text = "正在探测流水记录";
+      text = "正在探测收礼记录";
       showDots = true;
     } else if (progress?.month && progress?.page !== undefined && progress?.pages) {
       // 已知百分比阶段：月份 + 页码 + 剩余时间
@@ -132,7 +132,7 @@ export default function DataInitOverlay({
     } else if (progress?.text) {
       text = progress.text;
     } else {
-      text = "正在获取流水记录";
+      text = "正在获取收礼记录";
     }
   }
 
@@ -174,12 +174,12 @@ export default function DataInitOverlay({
           </header>
         </div>
 
-        {/* ============ 流水记录：耗时提示 + 中止（仅流水阶段显示） ============ */}
+        {/* ============ 收礼记录：耗时提示 + 中止（仅流水阶段显示） ============ */}
         {isAnchor && onAbortAnchor && (
           <div className="shrink-0 border-b border-black/10 bg-[#fff8e8]">
             <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5 sm:px-8">
               <p className="min-w-0 flex-1 text-[12px] leading-5 text-[#7a5200]">
-                下载流水记录非常耗时，包括探测阶段，即使只有很少的流水。如果你不是主播，只想查看消费记录，不看直播流水，可以跳过。主播请耐心等待，数据只下载一次。
+                下载收礼记录非常耗时，包括探测阶段，即使只有很少的流水。如果你不是主播，只想查看消费记录，不看直播流水，可以跳过。主播请耐心等待，数据只下载一次。
               </p>
               <button
                 type="button"
@@ -192,7 +192,7 @@ export default function DataInitOverlay({
           </div>
         )}
 
-        {/* ============ 阶段专属轮播（消费记录 / 流水记录） ============ */}
+        {/* ============ 阶段专属轮播（消费记录 / 收礼记录） ============ */}
         <div className="relative flex min-h-0 w-full flex-1 flex-col pb-2 sm:pb-3">
           {isAnchor ? <StreamRecordCarousel /> : <PayRecordCarousel />}
         </div>

@@ -159,7 +159,9 @@ export async function middleware(request: NextRequest) {
     // 公开黑白榜 / 天选红包列表 / 活动素材下载不依赖登录，网页端关闭时仍保持可访问
     !pathname.startsWith("/hbb") &&
     !pathname.startsWith("/red") &&
-    !pathname.startsWith("/sucai")
+    !pathname.startsWith("/sucai") &&
+    // 模拟器聚合页：客户端活动入口 iframe 与公开分享链接都要能打开
+    !pathname.startsWith("/moniqi")
   ) {
     const { webDisabled } = await readGlobalSwitch();
     if (webDisabled) {

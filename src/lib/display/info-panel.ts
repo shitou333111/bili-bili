@@ -24,6 +24,9 @@ const DEFAULT_BLIND_BOX_IMG =
   "https://s1.hdslb.com/bfs/live/38f645d811537b50873718cecbfd84cd28af50ed.png";
 const DEFAULT_CASTLE_IMG =
   "https://s1.hdslb.com/bfs/live/4ee13c275e13b0a7404bd8af035775db3c721b86.png";
+/** 暴击任务收集礼物（电影票）兜底图标 */
+const DEFAULT_TICKET_IMG =
+  "https://s1.hdslb.com/bfs/live/20864a10beaea541c7dce264d5bbc56676d63e4f.png";
 
 /** B站移动端 appkey（GetPkBattleMain 用） */
 const BILI_APPKEY = "1d8b6e7d45233436";
@@ -147,21 +150,48 @@ export interface FridayRateItem {
   sp_probability: number;
 }
 
+/** 暴击任务奖励档（plus_task_award_list）：随机获得 5 倍 1 个或 5 倍 2 个 */
+export interface FridayPlusAward {
+  id: number;
+  sp_probability: number;
+  limit: number;
+  rate: number;
+  level: number;
+}
+
 export interface FridayData {
   stage?: number;
   blind_gift_id?: number;
   grand_prize_gift_id?: number;
+  plus_task_gift_id?: number;
   blind_gift_img?: string;
   blind_gift_name?: string;
   grand_prize_img?: string;
   grand_prize_name?: string;
+  plus_gift_img?: string;
+  plus_gift_name?: string;
   rate_list?: FridayRateItem[];
   collect_task_list?: FridayCollectTask[];
   anchor_data?: {
     normal_task_collect_cnt?: number;
     normal_task_level?: number;
+    normal_task_grand_prize_cnt?: number;
+    is_normal_task_limit?: boolean;
+    act_limit_cnt?: number;
+    act_grand_prize_cnt?: number;
+    /** 特殊活动扩展（JSON 字符串）：current_val + multiple_conf，用于还原活动限额 */
+    act_extend?: string;
+    /** 暴击任务状态：0=未开启 1=收集中 2=已获得额外爆率 3=已结束 */
+    plus_task_status?: number;
+    plus_task_level?: number;
+    plus_task_target_cnt?: number;
+    plus_task_collect_cnt?: number;
+    plus_task_award_id?: number;
+    plus_task_grand_prize_cnt?: number;
+    plus_task_award_list?: FridayPlusAward[];
     current_sp?: number;
     current_limit?: number;
+    current_grand_prize_cnt?: number;
   };
 }
 
@@ -217,32 +247,234 @@ export function buildCollectView(data: FridayData | null): InfoPanelBlindBoxData
   };
 }
 
-/** 周五：当前阶梯的爆率/限额（未达 20 个时基础 3 倍、限额 0）。 */
+/**
+ * 周五：当前爆率/限额。
+ *
+ * 与官方 CrazyFridayV6 活动页一致：直接读取接口的 current_sp / current_limit，
+ * 再经 rate_list 把 sp_probability 映射成展示倍率；
+ * 不再用 normal_task_level 反推阶梯，否则特殊活动（act_extend 限定任务）的加成会被忽略。
+ */
 export function fridayTier(data: FridayData | null): { multiple: string; limit: number } {
-  const level = Math.max(0, Number(data?.anchor_data?.normal_task_level) || 0);
-  if (level <= 0) return { multiple: "3", limit: 0 };
-  const tier = sortTasks(data).find((t) => Number(t.level) === level);
-  const sp = tier ? tier.sp_probability : Number(data?.anchor_data?.current_sp) || 0;
-  const limit = tier ? Number(tier.limit) || 0 : Number(data?.anchor_data?.current_limit) || 0;
+  const sp = Number(data?.anchor_data?.current_sp) || 0;
+  const limit = Math.max(0, Number(data?.anchor_data?.current_limit) || 0);
   return { multiple: rateMultiple(data, sp), limit };
+}
+
+/**
+ * 周五暴击任务（plus_task_status=1，收集电影票）：与收集期同样的进度条样式，
+ * 图标换成接口返回的电影票图标；右侧文案展示随机奖励（5 倍 1~2 个）。
+ */
+export function buildCriticalView(data: FridayData | null): InfoPanelBlindBoxData {
+  const a = data?.anchor_data;
+  const level = Number(a?.plus_task_level) || 0;
+  const awards = (a?.plus_task_award_list ?? []).filter((x) => Number(x.level) === level);
+  const multiple = awards[0] ? rateMultiple(data, awards[0].sp_probability) : "5";
+  const limits = awards.map((x) => Number(x.limit) || 0).filter((n) => n > 0);
+  const minLimit = limits.length ? Math.min(...limits) : 0;
+  const maxLimit = limits.length ? Math.max(...limits) : 0;
+  const rewardRange = minLimit === maxLimit ? String(maxLimit) : `${minLimit}~${maxLimit}`;
+  return {
+    mode: "critical",
+    icon: cleanUrl(data?.plus_gift_img) || DEFAULT_TICKET_IMG,
+    collected: Math.max(0, Number(a?.plus_task_collect_cnt) || 0),
+    target: Math.max(1, Number(a?.plus_task_target_cnt) || 10),
+    multiple,
+    limit: maxLimit,
+    rewardText: maxLimit > 0 ? `${multiple}倍${rewardRange}个` : `${multiple}倍`,
+    opened: 0,
+    profit: 0,
+    castleCount: 0,
+    castleImg: cleanUrl(data?.grand_prize_img) || DEFAULT_CASTLE_IMG,
+  };
+}
+
+/**
+ * 特殊活动（act_extend）当前达到档位的城堡限额。
+ * act_limit_cnt 在暴击阶段会归零，因此需要从 multiple_conf + current_val 还原。
+ */
+function specialActivityLimit(data: FridayData | null): number {
+  const raw = data?.anchor_data?.act_extend;
+  if (typeof raw !== "string" || raw.trim() === "") return 0;
+  try {
+    const obj = JSON.parse(raw) as {
+      current_val?: number;
+      multiple_conf?: Array<{ target?: number; limit?: number }>;
+    };
+    const val = Number(obj?.current_val) || 0;
+    let limit = 0;
+    for (const c of obj?.multiple_conf ?? []) {
+      if (val >= (Number(c?.target) || 0)) {
+        limit = Math.max(limit, Number(c?.limit) || 0);
+      }
+    }
+    return limit;
+  } catch {
+    return 0;
+  }
+}
+
+/** 暴击奖励档（按奖励 id + 当前等级定位） */
+function fridayAward(data: FridayData | null): FridayPlusAward | undefined {
+  const a = data?.anchor_data;
+  if ((Number(a?.plus_task_status) || 0) < 2) return undefined;
+  const id = Number(a?.plus_task_award_id) || 0;
+  if (id <= 0) return undefined;
+  const list = a?.plus_task_award_list ?? [];
+  return (
+    list.find((x) => Number(x.id) === id && Number(x.level) === Number(a?.plus_task_level)) ??
+    list.find((x) => Number(x.id) === id)
+  );
+}
+
+/** 暴击奖励限额（1 个或 2 个） */
+function fridayAwardLimit(data: FridayData | null): number {
+  return Math.max(0, Number(fridayAward(data)?.limit) || 0);
+}
+
+/**
+ * 收集电影票期间开出的额外城堡数。
+ * status=1/2 时可由 plus_task_grand_prize_cnt 直接算出；
+ * status=3 时接口不再区分，返回 null，由调用方沿用之前缓存的值。
+ */
+export function getFridayCollectingExtra(data: FridayData | null): number | null {
+  const a = data?.anchor_data;
+  const status = Math.max(0, Number(a?.plus_task_status) || 0);
+  const plus = Math.max(0, Number(a?.plus_task_grand_prize_cnt) || 0);
+  if (status === 1) return plus;
+  if (status === 2) {
+    const awardOpened = Math.min(
+      fridayAwardLimit(data),
+      Math.max(0, Number(a?.current_grand_prize_cnt) || 0),
+    );
+    return Math.max(0, plus - awardOpened);
+  }
+  return null;
+}
+
+/**
+ * 周五城堡槽位：按官方计数与时间顺序拆分。
+ *
+ * 顺序：[暴击前限额] [收集电影票期间额外 ✱] [暴击奖励限额] [奖励开完后额外 ✱]
+ *
+ * - 暴击前限额 = max(普通阶梯限额, act_limit_cnt, act_extend 当前档位限额)；
+ * - 进入暴击阶段（status>=1）说明暴击前限额已全部开完，因此 preOpened = preLimit；
+ * - 奖励限额 = plus_task_award_list 中当前 award_id 的 limit；
+ * - 额外 = plus_task_grand_prize_cnt - 奖励已开，再按收集期/奖励后拆分。
+ */
+function fridayCastleStats(
+  data: FridayData | null,
+  localOpened: number,
+  cachedCollectingExtra = 0,
+): {
+  limit: number;
+  castleCount: number;
+  extraCastleCount: number;
+  slots: Array<"opened" | "empty" | "extra">;
+} {
+  const a = data?.anchor_data;
+  const status = Math.max(0, Number(a?.plus_task_status) || 0);
+  const level = Math.max(0, Number(a?.normal_task_level) || 0);
+  const normalTier = (data?.collect_task_list ?? []).find((t) => Number(t.level) === level);
+  const normalLimit = Math.max(0, Number(normalTier?.limit) || 0);
+  const actLimit = Math.max(0, Number(a?.act_limit_cnt) || 0);
+  const specialLimit = specialActivityLimit(data);
+  const preLimit = Math.max(normalLimit, actLimit, specialLimit);
+  const plusOpened = Math.max(0, Number(a?.plus_task_grand_prize_cnt) || 0);
+  const local = Math.max(0, Math.floor(localOpened));
+
+  const awardLimit = status >= 2 ? fridayAwardLimit(data) : 0;
+  let awardOpened =
+    status === 2
+      ? Math.min(awardLimit, Math.max(0, Number(a?.current_grand_prize_cnt) || 0))
+      : status === 3
+        ? awardLimit
+        : 0;
+
+  let dayLimit = preLimit;
+  let preOpened = 0;
+  let collectingExtra = 0;
+  let postExtra = 0;
+
+  if (status <= 0) {
+    dayLimit = Math.max(0, Number(a?.current_limit) || 0) || preLimit;
+    // 接口当天已开总数（中途启动/漏听礼物时以接口为准）；与本地监听数取较大值
+    const apiTotalOpened = Math.max(
+      0,
+      Number(a?.current_grand_prize_cnt) || 0,
+      Math.max(0, Number(a?.normal_task_grand_prize_cnt) || 0) +
+        Math.max(0, Number(a?.act_grand_prize_cnt) || 0),
+    );
+    const totalOpened = Math.max(apiTotalOpened, local);
+    preOpened = Math.min(dayLimit, totalOpened);
+    postExtra = Math.max(0, totalOpened - dayLimit);
+  } else {
+    // 进入暴击阶段说明暴击前的限额已经全部开完
+    preOpened = preLimit;
+    if (status === 1) {
+      collectingExtra = plusOpened;
+    } else if (status === 2) {
+      collectingExtra = Math.max(0, plusOpened - awardOpened);
+    } else {
+      const totalExtra = Math.max(0, plusOpened - awardOpened);
+      collectingExtra = Math.min(totalExtra, Math.max(0, Math.floor(cachedCollectingExtra)));
+      postExtra = Math.max(0, totalExtra - collectingExtra);
+    }
+
+    // 接口当天已开总数 = 暴击前限额 + 暴击阶段已开（含奖励与额外）
+    const apiTotalOpened = preOpened + plusOpened;
+    let excess = Math.max(0, Math.max(apiTotalOpened, local) - apiTotalOpened);
+    if (excess > 0) {
+      if (status === 1) {
+        collectingExtra += excess;
+      } else if (status === 2) {
+        // 本地超出接口的部分优先补进奖励限额，剩余算作奖励后额外
+        const addAward = Math.min(Math.max(0, awardLimit - awardOpened), excess);
+        awardOpened += addAward;
+        excess -= addAward;
+        postExtra += excess;
+      } else {
+        postExtra += excess;
+      }
+    }
+  }
+
+  const slots: Array<"opened" | "empty" | "extra"> = [];
+  for (let i = 0; i < dayLimit; i++) slots.push(i < preOpened ? "opened" : "empty");
+  for (let i = 0; i < collectingExtra; i++) slots.push("extra");
+  for (let i = 0; i < awardLimit; i++) slots.push(i < awardOpened ? "opened" : "empty");
+  for (let i = 0; i < postExtra; i++) slots.push("extra");
+  if (slots.length === 0) slots.push("empty");
+
+  return {
+    limit: dayLimit + awardLimit,
+    castleCount: preOpened + awardOpened,
+    extraCastleCount: collectingExtra + postExtra,
+    slots,
+  };
 }
 
 /** 周五：组装开盒统计视图（统计数字来自本地弹幕记录）。 */
 export function buildFridayView(
   data: FridayData | null,
   stats: { opened: number; profit: number; castleCount: number },
+  collectingExtra = 0,
 ): InfoPanelBlindBoxData {
-  const { multiple, limit } = fridayTier(data);
+  // 暴击任务收集中：展示电影票收集进度（其余状态继续走爆率/限额视图）
+  if (Number(data?.anchor_data?.plus_task_status) === 1) return buildCriticalView(data);
+  const { multiple } = fridayTier(data);
+  const castle = fridayCastleStats(data, stats.castleCount, collectingExtra);
   return {
     mode: "friday",
     icon: cleanUrl(data?.blind_gift_img) || DEFAULT_BLIND_BOX_IMG,
     collected: Math.max(0, Number(data?.anchor_data?.normal_task_collect_cnt) || 0),
     target: 0,
     multiple,
-    limit,
+    limit: castle.limit,
     opened: Math.max(0, Math.floor(stats.opened)),
     profit: Math.round(stats.profit),
-    castleCount: Math.max(0, Math.floor(stats.castleCount)),
+    castleCount: castle.castleCount,
+    extraCastleCount: castle.extraCastleCount,
+    castleSlots: castle.slots,
     castleImg: cleanUrl(data?.grand_prize_img) || DEFAULT_CASTLE_IMG,
   };
 }
