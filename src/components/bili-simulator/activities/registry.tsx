@@ -42,7 +42,11 @@ function toActivityConfig(raw: unknown): ActivityConfig | null {
   };
 }
 
-/** 从服务器拉取活动配置（仅启用项） */
+/**
+ * 从服务器拉取活动配置。
+ * 软件内活动入口只展示同时满足三项的活动：已启用（最前面的复选框）、
+ * admin 勾选「首页显示」、分类为「工坊」。
+ */
 async function fetchRemoteActivities(): Promise<ActivityConfig[]> {
   const res = await serverFetch<{ code: number; data?: { activities?: unknown[] } }>(
     "/api/simulator-activities"
@@ -50,6 +54,10 @@ async function fetchRemoteActivities(): Promise<ActivityConfig[]> {
   const list = res?.data?.activities;
   if (!Array.isArray(list)) return [];
   return list
+    .filter((raw) => {
+      const a = (raw ?? {}) as { enabled?: unknown; homeVisible?: unknown; category?: unknown };
+      return a.enabled !== false && a.homeVisible === true && a.category === "workshop";
+    })
     .map(toActivityConfig)
     .filter((a): a is ActivityConfig => !!a && a.enabled);
 }
