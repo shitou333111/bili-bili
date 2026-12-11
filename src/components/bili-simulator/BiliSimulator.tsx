@@ -906,11 +906,20 @@ export default function BiliSimulator({ onBack, userName, userFace, streamerInfo
                     style={{ transform: `translateX(${(i - activityCarouselIndex) * 88}px)` }}
                     onClick={() => handleActivityCardClick(activity)}
                   >
-                    <img
-                      src={activity.entryImage}
-                      alt={activity.title || ""}
-                      className="block w-full h-full object-contain"
-                    />
+                    {activity.entryImage ? (
+                      <img
+                        src={activity.entryImage}
+                        alt={activity.title || ""}
+                        className="block w-full h-full object-contain"
+                      />
+                    ) : (
+                      // 未配置入口图：白底黑字占位（每行两字）
+                      <div className="flex h-full w-full flex-col items-center justify-center bg-white text-black">
+                        <span className="text-[20px] font-bold leading-[1.5]">最新</span>
+                        <span className="text-[20px] font-bold leading-[1.5]">合成</span>
+                        <span className="text-[20px] font-bold leading-[1.5]">活动</span>
+                      </div>
+                    )}
                   </button>
                 ))}
               </div>

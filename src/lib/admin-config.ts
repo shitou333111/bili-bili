@@ -229,9 +229,12 @@ export type SimulatorActivityCategory = "workshop" | "blindbox";
 /** 归一化单个模拟器活动（容错任意输入；幂等、不抛错） */
 export function normalizeSimulatorActivity(raw: unknown): SimulatorActivityConfig {
   const a = (raw ?? {}) as Record<string, unknown>;
+  const title = String(a.title ?? "");
+  // 活动 ID 未填时回退为活动名称（名称多为中文，ID 全链路按字符串处理，支持中文）
+  const id = String(a.id ?? "").trim() || title.trim();
   return {
-    id: String(a.id ?? ""),
-    title: String(a.title ?? ""),
+    id,
+    title,
     entryImage: String(a.entryImage ?? ""),
     urlTemplate: String(a.urlTemplate ?? ""),
     enabled: a.enabled !== false,

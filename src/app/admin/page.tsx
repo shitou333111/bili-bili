@@ -3748,7 +3748,7 @@ export default function AdminPage() {
                     </div>
                     <div className="space-y-1.5">
                       <label className="block">
-                        <span className="text-[10px] text-black/50">活动 ID（唯一，如 linglong-baozhai）</span>
+                        <span className="text-[10px] text-black/50">活动 ID（唯一，留空默认用活动名称，支持中文）</span>
                         <input
                           type="text"
                           value={act.id}
