@@ -63,6 +63,8 @@ export type SynthHallEntry = {
   giftName: string;
   giftId: number;
   giftImg?: string;
+  /** 该期活动最早一条礼物记录的日期（北京时间 yyyy.MM.dd；收录时写入，之后固定不变） */
+  date?: string;
   /** 该活动最大礼物总数 */
   total: number;
   firstTs: number | null;

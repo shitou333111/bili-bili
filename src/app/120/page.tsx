@@ -87,7 +87,8 @@ export default function Page120() {
       className="min-h-screen text-[#221d24]"
       style={{
         background:
-          "radial-gradient(1100px 600px at 10% -10%, rgba(255,170,150,0.34), transparent 60%), radial-gradient(900px 600px at 100% 0%, rgba(150,190,255,0.3), transparent 55%), #ece4e8",
+          // 淡橙主题（与 /hbb 的蓝、/red 的粉区分）：叠色加深、范围加大，渐变更明显
+          "radial-gradient(1400px 750px at 8% -12%, rgba(245,132,36,0.46), transparent 65%), radial-gradient(1200px 700px at 100% 0%, rgba(255,178,74,0.38), transparent 60%), #fde7d6",
       }}
     >
       <div className="mx-auto w-full max-w-3xl px-3 pb-20 pt-8 sm:px-6 sm:pt-10">

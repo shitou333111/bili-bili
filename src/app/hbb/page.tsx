@@ -430,7 +430,8 @@ export default function HeiBaiPage() {
       className="min-h-screen text-[#221d24]"
       style={{
         background:
-          "radial-gradient(1100px 600px at 10% -10%, rgba(255,170,150,0.34), transparent 60%), radial-gradient(900px 600px at 100% 0%, rgba(150,190,255,0.3), transparent 55%), #ece4e8",
+          // 淡蓝主题（与 /red 的粉、/120 的橙区分）：叠色加深、范围加大，渐变更明显
+          "radial-gradient(1400px 750px at 8% -12%, rgba(56,130,246,0.48), transparent 65%), radial-gradient(1200px 700px at 100% 0%, rgba(34,197,235,0.40), transparent 60%), #d9e9fb",
       }}
     >
       <div className="mx-auto w-full max-w-[1440px] px-2 pb-16 pt-6 sm:px-4 sm:pt-8">

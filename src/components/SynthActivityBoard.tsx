@@ -523,21 +523,28 @@ export default function SynthActivityBoard() {
               ) : (
                 <>
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-1 px-1">
-                    <div className="text-[13px] font-semibold text-[#6d3fd0]">活动名人堂</div>
+                    <div className="text-[13px] font-semibold text-[#6d3fd0]">每期活动名人堂</div>
                     <div className="text-[11px] text-black/40">
-                      活动结束后一次性收录，不再变更
+                      活动结束2天后收录
                     </div>
                   </div>
                   <div className="divide-y-1 divide-[#b3bcc8]">
                     {hallEntries.map((entry) => (
                       <div key={entry.activityId} className="py-5">
-                        <div className="whitespace-nowrap text-center text-[12px] text-black/35 sm:text-[13px]">
+                        <div className="flex items-center justify-center gap-1.5 whitespace-nowrap text-[12px] text-black/35 sm:text-[13px]">
+                          {entry.giftImg ? (
+                            <img
+                              src={entry.giftImg}
+                              alt=""
+                              className="relative -top-[2px] h-5 w-5 shrink-0 object-contain"
+                            />
+                          ) : null}
                           <span className="font-semibold text-[#6d3fd0]">
                             {entry.activityName}
                           </span>
                           <span className="ml-1.5">{entry.giftName}</span>
                           <span> · 共{entry.total}个</span>
-                          <span> · 收录于 {hallDate(entry.finalizedAt)}</span>
+                          <span> · 活动日期 {entry.date || hallDate(entry.firstTs ?? entry.finalizedAt)}</span>
                         </div>
                         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <HallWinnerRow

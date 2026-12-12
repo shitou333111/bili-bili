@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 // ==================== 站点配置（单一来源） ====================
 // 安装包下载根路径：nginx 将 /artifacts/ 映射到服务器 ${SSH_TARGET_DIR}/artifacts/ 目录。
@@ -14,7 +14,21 @@ const DOWNLOAD_BASE = "https://bili-bili.icu/artifacts";
 const VERSIONS_URL = `${DOWNLOAD_BASE}/versions.json`;
 
 // ==================== 下载平台配置 ====================
-const platforms = [
+type PlatformInfo = {
+  id: string;
+  name: string;
+  fileType: string;
+  fileName: string;
+  asciiName: string;
+  href: string;
+  color: string;
+  softBg: string;
+  icon: ReactNode;
+  /** exe 被杀软拦截时的备用 zip 下载（仅 Windows） */
+  zip?: { href: string; fileName: string; asciiName: string };
+};
+
+const platforms: PlatformInfo[] = [
   {
     id: "windows",
     name: "电脑",
@@ -22,6 +36,12 @@ const platforms = [
     fileName: "B瓜.exe",
     asciiName: "Bgua.exe",
     href: `${DOWNLOAD_BASE}/current_exe`,
+    // 部分电脑直接拦截 .exe 下载，CI 会把 exe 打成同名 zip 供备用
+    zip: {
+      href: `${DOWNLOAD_BASE}/current_exe_zip`,
+      fileName: "右键-全部解压缩-打开exe文件.zip",
+      asciiName: "Bgua.zip",
+    },
     color: "#2563eb",
     softBg: "#eef4ff",
     icon: (
@@ -90,6 +110,19 @@ export default function DownloadSection() {
     return `V${ver}-${date}`;
   };
 
+  // 上报一次下载并乐观自增计数（Windows 的 zip 与 exe 共用 windows 计数）
+  const reportDownload = (platformId: string) => {
+    setCounts((prev) =>
+      prev === null ? prev : { ...prev, [platformId]: (prev[platformId] || 0) + 1 },
+    );
+    fetch("/api/downloads", {
+      method: "POST",
+      keepalive: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platform: platformId }),
+    }).catch(() => {});
+  };
+
   return (
     <>
       {/* 三个下载卡片：flex 自适应换行，窄屏自动折行 */}
@@ -128,30 +161,35 @@ export default function DownloadSection() {
                 </button>
               )}
             </div>
-            {/* 下载按钮：统一灰色、尺寸较小；点击时乐观自增计数并上报一次下载 */}
-            <a
-              href={`${p.href}?fn=${p.asciiName}&filename=${encodeURIComponent(p.fileName)}`}
-              download={p.fileName}
-              onClick={() => {
-                setCounts((prev) =>
-                  prev === null
-                    ? prev
-                    : { ...prev, [p.id]: (prev[p.id] || 0) + 1 },
-                );
-                fetch("/api/downloads", {
-                  method: "POST",
-                  keepalive: true,
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ platform: p.id }),
-                }).catch(() => {});
-              }}
-              className="mt-3 inline-flex items-center justify-center gap-1 rounded-full bg-[#ececec] px-3 py-1.5 text-[11px] font-medium text-[#444] transition-colors hover:bg-[#e0e0e0] active:scale-95 sm:mt-4 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-[12px]"
-            >
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16" />
-              </svg>
-              下载 {p.fileType}
-            </a>
+            {/* 下载按钮：统一灰色、尺寸较小；点击时乐观自增计数并上报一次下载。
+                压缩包与 EXE 并排放在同一行（窄屏放不下时自动换行） */}
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 sm:mt-4">
+              <a
+                href={`${p.href}?fn=${p.asciiName}&filename=${encodeURIComponent(p.fileName)}`}
+                download={p.fileName}
+                onClick={() => reportDownload(p.id)}
+                className="inline-flex items-center justify-center gap-1 rounded-full bg-[#ececec] px-3 py-1.5 text-[11px] font-medium text-[#444] transition-colors hover:bg-[#e0e0e0] active:scale-95 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-[12px]"
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16" />
+                </svg>
+                下载 {p.fileType}
+              </a>
+              {/* exe 被拦截时的备用下载：压缩包（zip 内直接是 exe，解压即用） */}
+              {p.zip && (
+                <a
+                  href={`${p.zip.href}?fn=${p.zip.asciiName}&filename=${encodeURIComponent(p.zip.fileName)}`}
+                  download={p.zip.fileName}
+                  onClick={() => reportDownload(p.id)}
+                  className="inline-flex items-center justify-center gap-1 rounded-full bg-[#ececec] px-3 py-1.5 text-[11px] font-medium text-[#444] transition-colors hover:bg-[#e0e0e0] active:scale-95 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-[12px]"
+                >
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16" />
+                  </svg>
+                  下载压缩包
+                </a>
+              )}
+            </div>
             {/* 累计下载次数 */}
             {counts !== null && (
               <p className="mt-2 text-[10px] text-[#b0b0b0] sm:text-[11px]">

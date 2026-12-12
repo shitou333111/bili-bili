@@ -169,7 +169,9 @@ function renderPage(d: PageData): string {
   const creditSecond =
     `<span>此固定网址会及时更新作者的最新模拟器，并且收录了所有历史模拟器</span>`;
   const creditInner = creditFirst + creditSecond;
-  const creditModalInner = creditFirst + `<br>` + creditSecond;
+  // 模态里两行各自独立：用与宽屏 .credit 相同的 flex 行布局，badge 才能与文字视觉居中对齐
+  const creditModalInner =
+    `<div class="cline">${creditFirst}</div><div class="cline">${creditSecond}</div>`;
 
   // 目录选项卡：宽屏放在主页面内（横幅下方），窄屏放在横幅第一行
   const catSegInner =
@@ -208,7 +210,7 @@ function renderPage(d: PageData): string {
     `.topbar{flex:0 0 auto;padding:5px 10px;background:#f5d54a;` +
     `border-bottom:1px solid rgba(150,116,26,.35)}` +
     `.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}` +
-    // 灯泡：窄屏时提示文字的入口（首次打开以模态轻提示展示，5 秒后收纳进来）
+    // 灯泡：窄屏时提示文字的入口（首次打开以模态轻提示展示，10 秒后收纳进来）
     `.bulb{display:none;flex:0 0 auto;width:30px;height:30px;padding:0;border:0;border-radius:50%;` +
     `align-items:center;justify-content:center;cursor:pointer;background:rgba(255,193,7,.22);` +
     `color:#8a6d1b;-webkit-tap-highlight-color:transparent;transition:transform .2s ease}` +
@@ -217,15 +219,24 @@ function renderPage(d: PageData): string {
     `.bulb.blink{animation:bulbBlink .85s ease 2}` +
     `@keyframes bulbBlink{0%,100%{background:rgba(255,193,7,.22);transform:scale(1)}` +
     `50%{background:#ffc107;box-shadow:0 0 0 6px rgba(255,193,7,.3);transform:scale(1.14)}}` +
-    // 窄屏提示模态框：居中轻提示，收起时缩向灯泡
+    // 窄屏提示模态框：居中轻提示，收起时沿弧线缩向灯泡
     `.credit-modal{display:none;position:fixed;left:50%;top:50%;z-index:80;width:min(86vw,340px);` +
     `padding:18px 18px;border-radius:16px;background:#fffdf5;border:1px solid rgba(176,141,44,.28);` +
-    `color:#4a3d18;font-size:16.5px;line-height:1.85;text-align:center;` +
+    `color:#4a3d18;font-size:16.5px;line-height:1.85;text-align:center;--fx:0px;--fy:0px;` +
     `box-shadow:0 18px 46px -16px rgba(0,0,0,.45);transform:translate(-50%,-50%) scale(1);opacity:1;` +
-    `transition:transform .44s cubic-bezier(.4,0,.2,1),opacity .34s ease}` +
+    `transition:transform .35s ease,opacity .3s ease}` +
     `.credit-modal.gone{opacity:0;pointer-events:none;transform:translate(-50%,-50%) scale(.2)}` +
-    // 提示时的透明遮罩：点页面任意位置关闭
-    `.credit-backdrop{display:none;position:fixed;inset:0;z-index:79}` +
+    // 模态内每行与宽屏 .credit 一致：flex 水平居中 + badge 垂直居中
+    `.credit-modal .cline{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:2px}` +
+    // 收纳动画：单起止单关键帧（位移+缩放+淡出同步），Material 标准缓动，无折返无分段停顿
+    `.credit-modal.flying{animation:creditFly .5s cubic-bezier(.4,0,.2,1) forwards}` +
+    `@keyframes creditFly{` +
+    `0%{transform:translate(-50%,-50%) scale(1);opacity:1}` +
+    `100%{transform:translate(calc(-50% + var(--fx)),calc(-50% + var(--fy))) scale(.06);opacity:0}` +
+    `}` +
+    // 提示时的深色遮罩：压暗页面聚焦提示内容，点页面任意位置关闭
+    `.credit-backdrop{display:none;position:fixed;inset:0;z-index:79;background:rgba(0,0,0,.5);` +
+    `transition:opacity .5s ease}` +
     `@media(max-width:640px){.credit-modal{display:block}.credit-backdrop{display:block}}` +
     `.credit-backdrop.gone{display:none}` +
     `.credit{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:2px;` +
@@ -243,8 +254,8 @@ function renderPage(d: PageData): string {
     `.actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}` +
     `.btn{border:0;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;` +
     `cursor:pointer;-webkit-tap-highlight-color:transparent;white-space:nowrap;text-decoration:none}` +
-    `.btn.all{display:inline-flex;align-items:center;justify-content:center;background:#111;color:#fff;` +
-    `box-shadow:0 6px 14px -6px rgba(251,114,153,.9)}` +
+    // 去掉粉色投影：叠在黄色横幅上会显出一圈深黄色痕迹
+    `.btn.all{display:inline-flex;align-items:center;justify-content:center;background:#111;color:#fff}` +
     `.btn.all .line{display:inline}` +
     `.btn.all:active{opacity:.85}` +
     `.btn.ghost{background:rgba(255,255,255,.85);color:#4a3d18}` +
@@ -366,7 +377,7 @@ function renderPage(d: PageData): string {
     playFrame +
     `</section>` +
     `</main>` +
-    // 窄屏提示模态框（首次打开 5 秒后缩进灯泡）
+    // 窄屏提示模态框（首次打开 10 秒后缩进灯泡）
     `<div class="credit-backdrop gone" id="creditBackdrop"></div>` +
     `<div class="credit-modal gone" id="creditModal">${creditModalInner}</div>` +
     `<script type="application/json" id="actsData">${actsJson}</script>` +
@@ -454,29 +465,39 @@ function renderPage(d: PageData): string {
     `if(pw)pw.hidden=(cat!=='workshop');if(pb)pb.hidden=(cat!=='blindbox');` +
     `fitThumbs();` +
     `});})(segBtns[j]);}` +
-    // 窄屏提示：首次打开以居中模态显示 5 秒，然后缩进横幅最左侧的灯泡并闪烁两次；点灯泡可再次弹出
+    // 窄屏提示：首次打开以居中模态显示 10 秒，然后沿弧线缩进横幅最左侧的灯泡并闪烁两次；点灯泡可再次弹出
     `var bulb=document.getElementById('bulb'),creditModal=document.getElementById('creditModal'),` +
-    `creditBackdrop=document.getElementById('creditBackdrop'),creditTimer=null;` +
+    `creditBackdrop=document.getElementById('creditBackdrop'),creditTimer=null,creditHideTimer=null;` +
     `function hideCredit(){` +
     `if(!creditModal)return;` +
     `if(creditTimer){clearTimeout(creditTimer);creditTimer=null;}` +
-    `if(creditBackdrop)creditBackdrop.classList.add('gone');` +
+    // 记录灯泡位置作为飞入终点（--fx/--fy），配合 keyframes 画出上扬的弧线轨迹
     `var m=creditModal.getBoundingClientRect();` +
     `if(bulb&&m.width){var b=bulb.getBoundingClientRect();` +
     `var dx=b.left+b.width/2-(m.left+m.width/2),dy=b.top+b.height/2-(m.top+m.height/2);` +
-    `creditModal.style.transform='translate(calc(-50% + '+dx+'px),calc(-50% + '+dy+'px)) scale(.06)';}` +
-    `creditModal.style.opacity='0';` +
-    `setTimeout(function(){if(creditModal.style.opacity!=='0')return;` +
-    `creditModal.classList.add('gone');creditModal.style.transform='';` +
-    `creditModal.style.opacity='';},460);` +
-    `if(bulb){bulb.classList.remove('blink');void bulb.offsetWidth;bulb.classList.add('blink');}` +
+    `creditModal.style.setProperty('--fx',dx+'px');creditModal.style.setProperty('--fy',dy+'px');}` +
+    `creditModal.classList.add('flying');` +
+    // 遮罩随动画淡出，不立刻消失，避免突兀
+    `if(creditBackdrop){creditBackdrop.style.opacity='0';creditBackdrop.style.pointerEvents='none';}` +
+    `if(creditHideTimer)clearTimeout(creditHideTimer);` +
+    `creditHideTimer=setTimeout(function(){creditModal.classList.add('gone');creditModal.classList.remove('flying');` +
+    `creditModal.style.removeProperty('--fx');creditModal.style.removeProperty('--fy');` +
+    `if(creditBackdrop){creditBackdrop.classList.add('gone');creditBackdrop.style.opacity='';` +
+    `creditBackdrop.style.pointerEvents='';}},560);` +
+    // 灯泡在提示飞到位后再闪烁，读起来像「收纳进去」
+    `if(bulb){setTimeout(function(){bulb.classList.remove('blink');void bulb.offsetWidth;` +
+    `bulb.classList.add('blink');},440);}` +
     `}` +
     `function showCredit(){` +
     `if(!creditModal)return;` +
-    `creditModal.classList.remove('gone');creditModal.style.transform='';creditModal.style.opacity='';` +
-    `if(creditBackdrop)creditBackdrop.classList.remove('gone');` +
+    // 飞行途中再次打开：取消尚未完成的收尾，避免提示被定时器误隐藏
+    `if(creditHideTimer){clearTimeout(creditHideTimer);creditHideTimer=null;}` +
+    `creditModal.classList.remove('gone');creditModal.classList.remove('flying');` +
+    `creditModal.style.removeProperty('--fx');creditModal.style.removeProperty('--fy');` +
+    `if(creditBackdrop){creditBackdrop.classList.remove('gone');creditBackdrop.style.opacity='';` +
+    `creditBackdrop.style.pointerEvents='';}` +
     `if(creditTimer)clearTimeout(creditTimer);` +
-    `creditTimer=setTimeout(hideCredit,5000);` +
+    `creditTimer=setTimeout(hideCredit,10000);` +
     `}` +
     `if(bulb)bulb.addEventListener('click',function(){showCredit();});` +
     `if(creditBackdrop)creditBackdrop.addEventListener('click',function(){hideCredit();});` +

@@ -60,48 +60,56 @@ const features = [
   },
 ];
 
-/** 官网「其他功能」：独立公开网页 */
-const others = [
+/** 官网「其他功能」：独立公开网页；bg = 对应页面的背景色（形成卡片与页面的对应关系） */
+const others: { title: string; path: string; desc: string; bg: string }[] = [
   {
     title: "B瓜黑白榜",
     path: "/hbb",
     desc: "查看心动盲盒、活动盲盒、合成活动的盈亏排行榜，包括用户视角和主播视角。使用本软件的用户，可以上传数据（只是简要盈亏信息）参与。",
+    bg: "#d9e9fb",
   },
   {
     title: "城堡榜/合成榜",
     path: "/bao",
     desc: "实时统计全站的浪漫城堡与合成活动最大礼物，按送礼用户与收礼主播排行，支持时间段筛选、历史记录与趋势图。",
+    bg: "#fbf4e2",
   },
   {
     // 与软件内「主播」页「其他」tab 的「复活曲截图」打开同一页面（软件内以 iframe 加载 /screenshot）
     title: "复活曲自动截图",
     path: "/screenshot",
     desc: "复活曲倒计时投屏 + 自动截图，直播多人局必备工具。",
+    bg: "#eef0fa",
   },
   {
     title: "B瓜医药费",
     path: "/120",
     desc: "服务主播：多人接力PK，快速算出医药费要发在哪些群；拼到最后却没有吃到医药费的主播，可以在这里抽一份小礼物。",
+    bg: "#fde7d6",
   },
   {
     title: "B瓜天选红包列表",
     path: "/red",
     desc: "提供发天选和红包的直播间列表，方便点进直播间参与抽奖。但不能自动参与，也不会提供，以防违规。",
+    bg: "#ece4e8",
   },
   {
     title: "点歌听",
     path: "/sing",
     desc: "导入你的网易云 / QQ音乐 / 酷狗等歌单，在主播直播间发送「点歌听 歌名」即可点歌；主播也可以设置自己的演唱歌单。",
+    bg: "#eef3e4",
   },
   {
     title: "当前活动素材",
     path: "/sucai",
     desc: "B站直播最新活动消息分享/素材下载，包括盲盒/合成动图等，方便主播用来拉票。",
+    bg: "#eef7f7",
   },
   {
     title: "活动模拟器",
     path: "/moniqi",
     desc: "在线试玩最新活动模拟器：工坊类与盲盒类合集，点击即可直接进入游玩。",
+    bg: "#f5d54a",
   },
 ];
 
@@ -180,7 +188,8 @@ export default function LandingPage() {
                 href={o.path}
                 target="_blank"
                 rel="noreferrer"
-                className="block rounded-3xl border border-[#ececec] bg-white p-5 shadow-sm transition-transform hover:-translate-y-1"
+                className="block rounded-3xl border border-[#ececec] p-5 shadow-sm transition-transform hover:-translate-y-1"
+                style={{ background: o.bg }}
               >
                 <h4 className="text-center text-[15px] font-semibold">{o.title}</h4>
                 <p className="mt-2 text-[13px] leading-6 text-[#6b6b6b]">{o.desc}</p>

@@ -809,6 +809,26 @@ html.ios-web .bottom-dock {
   }
 }
 
+/* 高亮帧长昵称滚动（横条）：自右向左（列表复制两份，位移正好一半，首尾无缝） */
+@keyframes gift-name-marquee-l {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* 高亮帧长昵称滚动（竖条）：自下向上（列表复制两份，位移正好一半，首尾无缝） */
+@keyframes gift-name-marquee-u {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-50%);
+  }
+}
+
 /* ===== 入场特效 · badge 边界柔化 =====
    底色由 EntryBadgeRadial 组件内的两个模糊填充层（真实 DOM 元素、内联渐变、z-index:-1）
    绘制：blur 只作用于底色，头像/昵称保持清晰；色值随 props 直接更新，无需 CSS 类/变量。 */

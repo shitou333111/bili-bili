@@ -125,6 +125,11 @@ function collect(
       giftName: target.giftName,
       giftId: target.giftId,
       giftImg: target.giftImg,
+      // 活动日期 = 该期最早一条礼物记录的日期；收录时算好写入，展示时不再读取计算
+      date:
+        firstTs != null
+          ? new Date(firstTs + 8 * 3600_000).toISOString().slice(0, 10).replace(/-/g, ".")
+          : undefined,
       total: top.total,
       firstTs,
       lastTs,

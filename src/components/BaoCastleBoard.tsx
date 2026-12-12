@@ -37,6 +37,8 @@ const GIFT_IMG = "https://s1.hdslb.com/bfs/live/4ee13c275e13b0a7404bd8af035775db
 export const USER_BADGE_TONE = "border-[#d3e2ff] bg-[#eef4ff] text-[#335f9e]";
 export const ANCHOR_BADGE_TONE = "border-[#ffdcc4] bg-[#fff3ea] text-[#9f5525]";
 export const PAGE_SIZE = 80;
+/** 浪漫城堡礼物图标（名人堂每期标题左侧） */
+const CASTLE_GIFT_IMG = "https://s1.hdslb.com/bfs/live/4ee13c275e13b0a7404bd8af035775db3c721b86.png";
 /** 折线图分桶粒度：10 分钟（与服务端 buildStats 一致） */
 const CHART_BUCKET_MS = 10 * 60_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -1756,17 +1758,24 @@ export default function BaoCastleBoard() {
               ) : (
                 <>
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-1 px-1">
-                    <div className="text-[13px] font-semibold text-[#6d3fd0]">每周名人堂</div>
+                    <div className="text-[13px] font-semibold text-[#6d3fd0]">每周城堡名人堂</div>
                     <div className="text-[11px] text-black/40">每周一 00:01 结算上一自然周</div>
                   </div>
                   <div className="divide-y-1 divide-[#b3bcc8]">
                     {hallWeeks.map((week) => (
                       <div key={week.weekStart} className="py-5">
-                        <div className="whitespace-nowrap text-center text-[12px] font-semibold text-[#6d3fd0] sm:text-[13px]">
-                          {weekLabel(week.weekStart, week.weekEnd)}
-                          <span className="font-normal text-black/35">
-                            {" "}
-                            · {week.castleTotal}个城堡
+                        <div className="flex items-center justify-center gap-1.5">
+                          <img
+                            src={CASTLE_GIFT_IMG}
+                            alt=""
+                            className="relative -top-[2px] h-5 w-5 shrink-0 object-contain"
+                          />
+                          <span className="whitespace-nowrap text-center text-[12px] font-semibold text-[#6d3fd0] sm:text-[13px]">
+                            {weekLabel(week.weekStart, week.weekEnd)}
+                            <span className="font-normal text-black/35">
+                              {" "}
+                              · {week.castleTotal}个城堡
+                            </span>
                           </span>
                         </div>
                         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">

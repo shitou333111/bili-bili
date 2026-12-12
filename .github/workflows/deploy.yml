@@ -1016,7 +1016,19 @@ jobs:
               echo "B瓜.${ext}"
             fi
           }
-          if [ -n "${EXE}" ]; then echo "EXE 选中: ${EXE}"; cp "${EXE}" "publish/$(package_name "${EXE}" exe)"; fi
+          if [ -n "${EXE}" ]; then
+            echo "EXE 选中: ${EXE}"
+            cp "${EXE}" "publish/$(package_name "${EXE}" exe)"
+            # 部分电脑直接拦截 .exe 下载：额外把 exe 打成 zip 备用。
+            # zip 内不套文件夹，解压后直接就是 exe；exe 在 zip 内保持原名（B瓜.exe）；
+            # zip 文件名本身即使用说明「右键-全部解压缩-打开exe文件」
+            ZIP_NAME="右键-全部解压缩-打开exe文件.zip"
+            mkdir -p .zip-stage
+            cp "${EXE}" ".zip-stage/$(package_name "${EXE}" exe)"
+            LANG=C.UTF-8 LC_ALL=C.UTF-8 zip -q -X -j "publish/${ZIP_NAME}" ".zip-stage/$(package_name "${EXE}" exe)"
+            rm -rf .zip-stage
+            echo "EXE zip 已生成: publish/${ZIP_NAME}"
+          fi
           if [ -n "${APK}" ]; then echo "APK 选中: ${APK}"; cp "${APK}" "publish/$(package_name "${APK}" apk)"; fi
           if [ -n "${IPA}" ]; then echo "IPA 选中: ${IPA}"; cp "${IPA}" "publish/$(package_name "${IPA}" ipa)"; fi
           # 热更新包（hotswap.json + frontend-<seq>.tar.gz）
@@ -1145,6 +1157,12 @@ jobs:
             if [ -n "${PICKED_EXE}" ]; then
               echo "EXE 选中 -> ${PICKED_EXE}"
               ln -sfn "${PICKED_EXE}" "${ARTIFACTS_DIR}/current_exe"
+              # 同版本发布包里的 exe zip（仅当本次发布重建过 exe 才存在，否则保留旧链接）
+              PICKED_EXE_ZIP="${RELEASE_DIR}/右键-全部解压缩-打开exe文件.zip"
+              if [ -f "${PICKED_EXE_ZIP}" ]; then
+                ln -sfn "${PICKED_EXE_ZIP}" "${ARTIFACTS_DIR}/current_exe_zip"
+                echo "current_exe_zip → ${PICKED_EXE_ZIP}"
+              fi
             fi
             if [ -n "${PICKED_APK}" ]; then
               echo "APK 选中 -> ${PICKED_APK}"
@@ -1291,6 +1309,8 @@ jobs:
             PICKED_APK="$(pick_release "${RELEASE_DIR}" ".apk" || true)"
             PICKED_IPA="$(pick_release "${RELEASE_DIR}" ".ipa" || true)"
             if [ -n "${PICKED_EXE}" ]; then ln -sfn "${PICKED_EXE}" "${ARTIFACTS_DIR}/current_exe"; fi
+            PICKED_EXE_ZIP="${RELEASE_DIR}/右键-全部解压缩-打开exe文件.zip"
+            if [ -f "${PICKED_EXE_ZIP}" ]; then ln -sfn "${PICKED_EXE_ZIP}" "${ARTIFACTS_DIR}/current_exe_zip"; fi
             if [ -n "${PICKED_APK}" ]; then ln -sfn "${PICKED_APK}" "${ARTIFACTS_DIR}/current_apk"; fi
             if [ -n "${PICKED_IPA}" ]; then ln -sfn "${PICKED_IPA}" "${ARTIFACTS_DIR}/current_ipa"; fi
             extract_meta() {

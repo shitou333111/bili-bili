@@ -15,7 +15,7 @@
  * 突出显示（主播在面板点选送礼粉丝后）：有选择的礼物 badge 内容整体替换为
  * "粉丝头像 + 昵称 + 礼物图标"高亮帧（静态不滚动）；多选时循环切换——
  * 竖条向左滑动（translateX）、横条向上滑动（translateY），无缝轮播。
- * 高亮帧昵称超过 6 个字时不再截断，而是在自己的区域内滚动显示：横条自左向右、竖条自上向下。
+ * 高亮帧昵称超过 6 个字时不再截断，而是在自己的区域内滚动显示：横条自右向左、竖条自下向上。
  *
  * highlightOnly（"单独条"模式）：只渲染高亮帧、不参与常规礼物滚动；无高亮且非编辑占位时不渲染。
  */
@@ -32,10 +32,10 @@ const ICON = 84; // 礼物图标尺寸
 const HL_ICON = 92; // 高亮帧礼物图标尺寸（数量移走后图标独占，放大以充分利用 badge 空间）
 const HL_AVATAR = 84; // 高亮帧粉丝头像尺寸（横条）
 const HL_AVATAR_V = 84; // 高亮帧粉丝头像尺寸（竖条）
-/** 高亮帧数目（×N）与昵称之间的间距（数目按缩小后的字号与昵称并排/上下排列） */
+/** 高亮帧礼物名称+数目行 与 昵称行/列 之间的间距（两行/两列平分条厚） */
 const HL_COUNT_GAP = 4;
-/** 高亮帧数目（×N）字号相对昵称字号的缩放：昵称是主要内容占大头，数目作为辅助信息缩小显示 */
-const HL_COUNT_SCALE = 0.65;
+/** 高亮帧昵称/数目区四周留白：与 badge 上下边界、左右头像/礼物图标保持间隔（字号可用空间同步扣除） */
+const HL_TEXT_PAD = 8;
 /**
  * 高亮帧昵称字号填充系数：按实际字宽撑满空间后整体调小一点。
  * 西文/纯数字昵称（如 "I-2-3"）字宽折算后字号会撑得过大，多调小一点（0.72）；
@@ -52,7 +52,7 @@ const HL_NAME_FONT_MAX_V = 38;
 const HL_NAME_FONT_MIN_V = 33;
 const HL_NAME_FONT_MAX_H = 40;
 const HL_NAME_FONT_MIN_H = 34;
-/** 高亮帧昵称超过该字数 → 在昵称区域内滚动显示（横条自左向右 / 竖条自上向下），不再截断 */
+/** 高亮帧昵称超过该字数 → 在昵称区域内滚动显示（横条自右向左 / 竖条自下向上），不再截断 */
 const HL_NAME_MARQUEE_MIN_CHARS = 6;
 /** 滚动昵称两份之间的间距（px） */
 const HL_NAME_MARQUEE_GAP = 28;
@@ -256,13 +256,14 @@ function HighlightGiftIcon({ gift }: { gift: DisplayGiftItem }) {
  * 横条：头像在左、昵称在中、礼物图标在右；
  * 竖条：头像在上、昵称在中（竖排从上到下）、礼物图标在下。
  * 昵称图层置于头像和礼物图标之上（z-index），超宽时压在图标上方显示而不被遮挡。
- * 礼物数量（×N，该粉丝送出数量）放在昵称处：横条在昵称上方（两行），竖条在昵称右侧
- * （两列，×与数字上下竖直排列）；数量为 1 时不显示，礼物图标独占不被数量挤压。
+ * 礼物名称 + 数目（×N，该粉丝送出数量）作为独立一行/一列显示：横条在昵称上方（两行），
+ * 竖条在昵称右侧（两列）；两行/两列平分条厚（等高/等宽）且字号相同；
+ * 数量为 1 时不显示，礼物图标独占不被挤压。
  * 昵称字号自适：按实际字宽（em 折算）填满头像与礼物图标之间的空间（文字越少字号越大，
  * 西文昵称也能撑满），撑满后按填充系数调小一点（中文 0.95 稍大、其他 0.72 西文短名不过大），
  * 最后收窄进字号区间（竖条 33-38 / 横条 34-40，见 HL_NAME_FONT_* 常量）让各字数的字号更均匀；
- * 数目按缩小比例显示（HL_COUNT_SCALE，辅助信息不喧宾夺主），同时受条厚几何限制。
- * 昵称超过 6 个字：不再截断，改为在昵称区域内滚动（横条自左向右、竖条自上向下），
+ * 两行/两列同字号，因此字号还要同时受「礼物名称+数目」的占格约束（放不下时整体等比缩小）。
+ * 昵称超过 6 个字：不再截断，改为在昵称区域内滚动（横条自右向左、竖条自下向上），
  * 此时字号按"6 字基准"取（长昵称只滚动、不缩小到看不清）。
  */
 function HighlightFrame({
@@ -302,36 +303,35 @@ function HighlightFrame({
   // 滚动昵称按"6 字基准"折算字宽，避免长昵称被压到过小；短昵称仍按实际字宽撑满
   const nameUnits = scrollingName ? Math.min(emWidth(name), HL_NAME_MARQUEE_MIN_CHARS) : emWidth(name);
   if (vertical) {
-    // 可用高度 = 条长 - 上下 padding(8×2) - 头像 - 礼物 - 两段间距(10×2)
-    const availH = barLen - 16 - HL_AVATAR_V - HL_ICON - 20;
+    // 可用高度 = 条长 - 上下 padding(8×2) - 头像 - 礼物 - 两段间距(10×2) - 昵称区四周留白(×2)
+    const availH = barLen - 16 - HL_AVATAR_V - HL_ICON - 20 - HL_TEXT_PAD * 2;
     // 字号可用高度封顶到「中」档（「长」档字号不再增大）
-    const fontAvailH = fontBarLen - 16 - HL_AVATAR_V - HL_ICON - 20;
-    const countStr = `×${fan.count}`;
+    const fontAvailH = fontBarLen - 16 - HL_AVATAR_V - HL_ICON - 20 - HL_TEXT_PAD * 2;
+    // 数目列文案：礼物名称 + 数目（竖排逐字堆叠；不放空格，避免整行空白）
+    const countStr = `${gift.giftName}×${fan.count}`;
+    const countChars = Array.from(countStr).length;
     // 字号自适填满头像与礼物图标之间的空间：按实际字宽（em 折算）排布，西文昵称也能撑满。
-    // 长度方向只按昵称占格计算（数目缩小后不再挤占昵称字号）；
-    // 厚度方向两列并排：昵称列宽 + 间距 + 数目列宽（≈昵称字号×HL_COUNT_SCALE）不超过条内容宽
-    const units = Math.max(nameUnits, 0.5);
+    // 长度方向取「昵称占格」与「礼物名称+数目字数」的较大者——两列同字号，都要放得下；
+    // 厚度方向两列平分条厚（每列 ≈ (条厚-内边距-间距)/2），两列等宽、同字号
+    const units = Math.max(nameUnits, showCount ? countChars : 0, 0.5);
     // 撑满后按填充系数调小一点（中文 0.95 稍大、其他 0.72 西文/纯数字昵称不过大），最小 12 保证可读
     const fill = hasCjk(name) ? HL_NAME_FILL_CJK : HL_NAME_FILL_OTHER;
-    const thickAvailV = BAR_THICK - 12 - (showCount ? HL_COUNT_GAP : 0);
-    const thickDivV = showCount ? Math.floor(thickAvailV / (1 + HL_COUNT_SCALE)) : thickAvailV;
+    const thickDivV = showCount
+      ? Math.floor((BAR_THICK - 12 - HL_TEXT_PAD * 2 - HL_COUNT_GAP) / 2)
+      : BAR_THICK - 12 - HL_TEXT_PAD * 2;
     const fitted = Math.floor(Math.min(Math.floor(fontAvailH / units), thickDivV) * fill);
     // 收窄字号区间：上限压小小字号的过大值、下限抬高大字号的过小值（保留字数梯度更均匀）；
     // 下限抬高不突破几何容量（短档/超长昵称仍按实际空间收缩，避免压到头像/礼物图标上）
+    // 数目列逐字堆叠（长度 = 字数 × 字号）：按字数向下取整，保证不超出可用长度
+    const countLenBound = showCount ? Math.floor(fontAvailH / countChars) : Infinity;
     const fontSize = Math.max(
       12,
       Math.min(
         Math.ceil(fontAvailH / units),
+        countLenBound,
         Math.min(HL_NAME_FONT_MAX_V, Math.max(HL_NAME_FONT_MIN_V, fitted)),
       ),
     );
-    // 数目字号：昵称字号按比例缩小（辅助信息不喧宾夺主）；超大计数再按条长 clamp 防溢出
-    const countFontSize = showCount
-      ? Math.min(
-          Math.round(fontSize * HL_COUNT_SCALE),
-          Math.floor(fontAvailH / Math.max(countStr.length, 1)),
-        )
-      : 0;
     const mq = scrollingName ? nameMarquee(name, nameUnits, fontSize, availH) : null;
     return (
       <div
@@ -339,60 +339,64 @@ function HighlightFrame({
         style={{ width: BAR_THICK, height: "100%", gap: 10, padding: "8px 6px" }}
       >
         <FanAvatar fan={fan} size={HL_AVATAR_V} />
-        {/* 昵称列 + 数目列：数目在昵称右侧（两列），×与数字上下竖直排列。昵称图层高于头像/礼物图标 */}
+        {/* 昵称列 + 数目列：礼物名称+数目 在右、昵称在左，两列平分条厚（等宽）、字号相同。
+            数量为 1 时不显示数目列，昵称列独占。昵称图层高于头像/礼物图标 */}
         <div
-          className="relative z-[2] flex min-h-0 flex-1 items-center justify-center gap-1"
-          style={{ width: "100%" }}
+          className="relative z-[2] flex min-h-0 flex-1 items-stretch justify-center gap-1"
+          style={{ width: "100%", padding: HL_TEXT_PAD }}
         >
-          {/* 昵称字号直接作用在这一层（列宽 = lineHeight 1×字号） */}
-          {scrollingName && mq ? (
-            <div style={{ position: "relative", height: "100%", width: fontSize, overflow: "hidden" }}>
+          <div className="flex min-w-0 flex-1 items-center justify-center">
+            {/* 昵称字号直接作用在这一层（列宽 = lineHeight 1×字号） */}
+            {scrollingName && mq ? (
+              <div style={{ position: "relative", height: "100%", width: fontSize, overflow: "hidden" }}>
+                <div
+                  className="flex flex-col"
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    top: 0,
+                    width: "100%",
+                    // 0 → -50%：整份长度位移，content 自下向上移动、首尾无缝
+                    animation: `gift-name-marquee-u ${mq.sec}s linear infinite`,
+                  }}
+                >
+                  {mq.copies.map((t, i) => (
+                    <span
+                      key={i}
+                      style={{
+                        ...nameStyle,
+                        writingMode: "vertical-rl",
+                        textAlign: "center",
+                        fontSize,
+                        display: "block",
+                        marginBottom: HL_NAME_MARQUEE_GAP,
+                      }}
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : (
               <div
-                className="flex flex-col"
                 style={{
-                  position: "absolute",
-                  left: 0,
-                  top: 0,
-                  width: "100%",
-                  // -50% → 0：整份长度位移，content 自上向下移动、首尾无缝
-                  animation: `gift-bar-marquee-v ${mq.sec}s linear infinite`,
+                  ...nameStyle,
+                  writingMode: "vertical-rl",
+                  textAlign: "center",
+                  fontSize,
                 }}
               >
-                {mq.copies.map((t, i) => (
-                  <span
-                    key={i}
-                    style={{
-                      ...nameStyle,
-                      writingMode: "vertical-rl",
-                      textAlign: "center",
-                      fontSize,
-                      display: "block",
-                      marginBottom: HL_NAME_MARQUEE_GAP,
-                    }}
-                  >
-                    {t}
-                  </span>
-                ))}
+                {name}
               </div>
-            </div>
-          ) : (
-            <div
-              style={{
-                ...nameStyle,
-                writingMode: "vertical-rl",
-                textAlign: "center",
-                fontSize,
-              }}
-            >
-              {name}
-            </div>
-          )}
+            )}
+          </div>
+          {/* 礼物名称+数目：竖排逐字堆叠（× 在数字上方的老样式已并入整串）；数量为 1 时不渲染，昵称列独占 */}
           {showCount && (
             <div
-              className="flex flex-col items-center justify-center"
-              style={{ ...countStyle, fontSize: countFontSize }}
+              className="flex min-w-0 flex-1 flex-col items-center justify-center"
+              style={{ ...countStyle, fontSize }}
             >
-              {Array.from(`×${fan.count}`).map((ch, i) => (
+              {Array.from(countStr).map((ch, i) => (
                 <span key={i}>{ch}</span>
               ))}
             </div>
@@ -402,36 +406,34 @@ function HighlightFrame({
       </div>
     );
   }
-  // 可用宽度 = 条长 - 左右 padding(8×2) - 头像 - 礼物 - 两段间距(8×2)
-  const availW = barLen - 16 - HL_AVATAR - HL_ICON - 16;
+  // 可用宽度 = 条长 - 左右 padding(8×2) - 头像 - 礼物 - 两段间距(8×2) - 昵称区四周留白(×2)
+  const availW = barLen - 16 - HL_AVATAR - HL_ICON - 16 - HL_TEXT_PAD * 2;
   // 字号可用宽度封顶到「中」档（「长」档字号不再增大）
-  const fontAvailW = fontBarLen - 16 - HL_AVATAR - HL_ICON - 16;
-  const countStr = `×${fan.count}`;
+  const fontAvailW = fontBarLen - 16 - HL_AVATAR - HL_ICON - 16 - HL_TEXT_PAD * 2;
+  // 数目行文案：礼物名称 + 数目（与昵称行同字号显示）
+  const countStr = `${gift.giftName} ×${fan.count}`;
   // 字号自适填满头像与礼物图标之间的空间：按实际字宽（em 折算）排布，西文昵称也能撑满。
-  // 长度方向只按昵称占格计算（数目缩小后不再挤占昵称字号）；
-  // 厚度方向两行堆叠：昵称行高 + 间距 + 数目行高（≈昵称字号×HL_COUNT_SCALE）不超过条厚
-  const units = Math.max(nameUnits, 0.5);
+  // 长度方向取「昵称占格」与「礼物名称+数目占格」的较大者——两行同字号，都要放得下；
+  // 厚度方向两行平分条厚（每行 ≈ (条厚-间距)/2），两行等高、同字号
+  const units = Math.max(nameUnits, showCount ? emWidth(countStr) : 0, 0.5);
   // 撑满后按填充系数调小一点（中文 0.95 稍大、其他 0.72 西文/纯数字昵称不过大），最小 12 保证可读
   const fill = hasCjk(name) ? HL_NAME_FILL_CJK : HL_NAME_FILL_OTHER;
-  const thickAvailH = BAR_THICK - (showCount ? HL_COUNT_GAP : 0);
-  const thickDivH = showCount ? Math.floor(thickAvailH / (1 + HL_COUNT_SCALE)) : thickAvailH;
+  const thickDivH = showCount
+    ? Math.floor((BAR_THICK - HL_TEXT_PAD * 2 - HL_COUNT_GAP) / 2)
+    : BAR_THICK - HL_TEXT_PAD * 2;
   const fitted = Math.floor(Math.min(Math.floor(fontAvailW / units), thickDivH) * fill);
   // 收窄字号区间：上限压小小字号的过大值、下限抬高大字号的过小值（保留字数梯度更均匀）；
   // 下限抬高不突破几何容量（短档/超长昵称仍按实际空间收缩，避免压到头像/礼物图标上）
+  // 数目行按实际字宽向下取整，保证不超出头像与礼物图标之间的宽度
+  const countWidthBound = showCount ? Math.floor(fontAvailW / Math.max(emWidth(countStr), 1)) : Infinity;
   const fontSize = Math.max(
     12,
     Math.min(
       Math.ceil(fontAvailW / units),
+      countWidthBound,
       Math.min(HL_NAME_FONT_MAX_H, Math.max(HL_NAME_FONT_MIN_H, fitted)),
     ),
   );
-  // 数目字号：昵称字号按比例缩小（辅助信息不喧宾夺主）；超大计数再按条宽 clamp 防溢出
-  const countFontSize = showCount
-    ? Math.min(
-        Math.round(fontSize * HL_COUNT_SCALE),
-        Math.floor(fontAvailW / Math.max(emWidth(countStr), 1)),
-      )
-    : 0;
   const mq = scrollingName ? nameMarquee(name, nameUnits, fontSize, availW) : null;
   return (
     <div
@@ -439,29 +441,42 @@ function HighlightFrame({
       style={{ width: "100%", height: BAR_THICK, gap: 8, padding: "0 8px" }}
     >
       <FanAvatar fan={fan} size={HL_AVATAR} />
-      {/* 昵称区：数目在昵称上方（两行、缩小字号），数量为 1 时不显示数目。昵称图层高于头像/礼物图标 */}
-      <div className="relative z-[2] flex min-w-0 flex-1 flex-col items-center justify-center gap-1">
-        {showCount && <div style={{ ...countStyle, fontSize: countFontSize }}>×{fan.count}</div>}
-        {scrollingName && mq ? (
-          <div style={{ position: "relative", width: "100%", height: fontSize, overflow: "hidden" }}>
-            <div
-              className="flex"
-              style={{
-                width: "max-content",
-                // -50% → 0：整份长度位移，content 自左向右移动、首尾无缝
-                animation: `gift-bar-marquee ${mq.sec}s linear infinite`,
-              }}
-            >
-              {mq.copies.map((t, i) => (
-                <span key={i} style={{ ...nameStyle, fontSize, marginRight: HL_NAME_MARQUEE_GAP }}>
-                  {t}
-                </span>
-              ))}
-            </div>
+      {/* 昵称区：礼物名称+数目 在上、粉丝昵称在下，两行平分条厚（等高）、字号相同；
+          数量为 1 时不显示数目行，昵称独占整行。昵称图层高于头像/礼物图标 */}
+      <div
+        className="relative z-[2] flex h-full min-w-0 flex-1 flex-col gap-1"
+        style={{ padding: HL_TEXT_PAD }}
+      >
+        {showCount && (
+          <div
+            className="flex flex-1 items-center justify-center whitespace-nowrap"
+            style={{ ...countStyle, fontSize }}
+          >
+            {countStr}
           </div>
-        ) : (
-          <div style={{ ...nameStyle, width: "100%", textAlign: "center", fontSize }}>{name}</div>
         )}
+        <div className="flex min-h-0 flex-1 items-center justify-center">
+          {scrollingName && mq ? (
+            <div style={{ position: "relative", width: "100%", height: fontSize, overflow: "hidden" }}>
+              <div
+                className="flex"
+                style={{
+                  width: "max-content",
+                  // 0 → -50%：整份长度位移，content 自右向左移动、首尾无缝
+                  animation: `gift-name-marquee-l ${mq.sec}s linear infinite`,
+                }}
+              >
+                {mq.copies.map((t, i) => (
+                  <span key={i} style={{ ...nameStyle, fontSize, marginRight: HL_NAME_MARQUEE_GAP }}>
+                    {t}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div style={{ ...nameStyle, width: "100%", textAlign: "center", fontSize }}>{name}</div>
+          )}
+        </div>
       </div>
       <HighlightGiftIcon gift={gift} />
     </div>
