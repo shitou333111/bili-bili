@@ -105,7 +105,7 @@ export default function SponsorCard() {
             onClick={() => setQrOpen(true)}
             className="shrink-0 rounded-lg border border-black/10 bg-white p-1 shadow-sm"
           >
-            <img src="/support-sponsor-code.png" alt="赞助作者" className="h-16 w-16 object-contain" />
+            <img src="/support.png" alt="赞助作者" className="h-16 w-16 object-contain" />
           </button>
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-bold text-black/85">扫码赞助</h3>
@@ -186,7 +186,7 @@ export default function SponsorCard() {
               className="rounded-xl border border-black/10 bg-white p-4 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              <img src="/support-sponsor-code.png" alt="赞助作者" className="w-64 h-64 object-contain" />
+              <img src="/support.png" alt="赞助作者" className="w-64 h-64 object-contain" />
             </div>
           </div>,
           document.body

@@ -435,6 +435,8 @@ function renderPage(d: PageData): string {
     `var homeBtns=document.querySelectorAll('#homeSeg .seg button');` +
     `for(var hi=0;hi<homeBtns.length;hi++){(function(btn){btn.addEventListener('click',function(){` +
     `homeKey=btn.getAttribute('data-key');` +
+    // 首页选项卡切换 = 打开该模拟器，同样计入点击次数
+    `reportClick(homeKey);` +
     `for(var k=0;k<homeBtns.length;k++){homeBtns[k].setAttribute('aria-selected',homeBtns[k]===btn?'true':'false');}` +
     `var a=findAct(homeKey);if(a&&homeFrame)homeFrame=loadFrame(homeFrame,a.url);` +
     `});})(homeBtns[hi]);}` +
@@ -458,14 +460,20 @@ function renderPage(d: PageData): string {
     `setView('play');` +
     `}` +
     `function openAll(push){if(push)history.pushState({v:'all'},'','?view=all');setView('all');}` +
-    `function openHome(push){if(push)history.pushState({v:'home'},'',location.pathname);setView('home');}` +
+    // 进入首页（点「模拟器首页」按钮或浏览器返回）：展示中的模拟器计入点击次数
+    `function openHome(push){if(push)history.pushState({v:'home'},'',location.pathname);setView('home');reportClick(homeKey);}` +
+    // 上报一次点击（卡片、首页选项卡、首页入口与刷新首页共用）
+    `function reportClick(key){` +
+    `if(!key)return;` +
+    `try{fetch('/api/simulator-activities/click',{method:'POST',headers:{'Content-Type':'application/json'},` +
+    `body:JSON.stringify({id:key}),keepalive:true}).catch(function(){});}catch(e){}` +
+    `}` +
     // 卡片点击：先本地 +1 并上报服务端，再在同一页面切到活动
     `function bump(card){` +
     `var el=card.querySelector('.count .num');if(!el)return;` +
     `var n=(parseInt(el.getAttribute('data-n'),10)||0)+1;` +
     `el.setAttribute('data-n',String(n));el.textContent=String(n);` +
-    `try{fetch('/api/simulator-activities/click',{method:'POST',headers:{'Content-Type':'application/json'},` +
-    `body:JSON.stringify({id:card.getAttribute('data-key')}),keepalive:true}).catch(function(){});}catch(e){}` +
+    `reportClick(card.getAttribute('data-key'));` +
     `}` +
     `var cards=document.querySelectorAll('.card');` +
     `for(var i=0;i<cards.length;i++){(function(card){card.addEventListener('click',function(){` +
@@ -538,6 +546,8 @@ function renderPage(d: PageData): string {
     `});` +
     `var init=document.body.getAttribute('data-view')||'home';` +
     `if(init!=='home')syncHome(true);` +
+    // 刷新/首次打开首页：当前展示的模拟器计入一次点击
+    `if(init==='home')reportClick(homeKey);` +
     // 窄屏首次进入：提示只在每台设备上出现一次（localStorage 记忆）
     `var creditSeen=false;try{creditSeen=localStorage.getItem('moniqi-credit-seen')==='1';}catch(e){}` +
     `if(!creditSeen&&window.matchMedia&&window.matchMedia('(max-width:640px)').matches){` +
