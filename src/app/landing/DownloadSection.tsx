@@ -157,7 +157,7 @@ export default function DownloadSection() {
                   onClick={() => setShowIosGuide(true)}
                   className="rounded-full bg-[#ef4444] px-1.5 py-0.5 text-[9px] font-medium text-white shadow-sm hover:bg-[#dc2626] sm:px-2 sm:text-[10px]"
                 >
-                  安装指南
+                  先看这里
                 </button>
               )}
             </div>

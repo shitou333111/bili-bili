@@ -708,7 +708,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
         // 只有"退避用完仍被拦截"才会走到这里，此时不再起跨轮定时器，只提示用户稍后手动刷新续拉。
         if (data.data.quotaExhausted) {
           const tail = data.data.pendingMonths ? `，还剩 ${data.data.pendingMonths} 个月份待补` : "";
-          setQuotaHint(`B站 持续限制本机请求频率：已抓 ${data.data.records?.length ?? 0} 条${tail}，退避重试后仍被拦截。稍后点刷新继续补齐，或在「帮助」页的「重建数据」卡片里把下载速度调低。`);
+          setQuotaHint(`B站 持续限制本机请求频率：已抓 ${data.data.records?.length ?? 0} 条${tail}，退避重试后仍被拦截。稍后点刷新继续补齐，或在「帮助」页的「重建数据」卡片里把重建速度调低。`);
         } else {
           setQuotaHint(null);
         }

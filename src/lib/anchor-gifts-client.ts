@@ -1621,7 +1621,7 @@ export async function fetchAnchorGifts(
         if (_quotaHitThisRun) {
           const pending = countPendingMonths(chunks, [...partialStarts, ...unknownStarts]);
           console.warn(
-            `[AnchorGifts-Tauri] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${pending} 个月份，请稍后手动刷新续拉（或在「重建数据」卡片里把下载速度调低）`,
+            `[AnchorGifts-Tauri] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${pending} 个月份，请稍后手动刷新续拉（或在「重建数据」卡片里把重建速度调低）`,
           );
           aborted = true;
           break;

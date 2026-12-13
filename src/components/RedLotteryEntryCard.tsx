@@ -15,7 +15,7 @@ export default function RedLotteryEntryCard() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="w-full rounded-xl border border-black/10 bg-white/80 px-4 py-3 text-left shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur transition hover:border-black/20 hover:shadow-lg"
+        className="w-full rounded-xl border border-black/10 bg-white/80 px-4 py-2 text-left shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur transition hover:border-black/20 hover:shadow-lg"
       >
         <div className="flex items-center gap-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}

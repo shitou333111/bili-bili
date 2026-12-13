@@ -173,14 +173,28 @@ function renderPage(d: PageData): string {
   const creditModalInner =
     `<div class="cline">${creditFirst}</div><div class="cline">${creditSecond}</div>`;
 
-  // 目录选项卡：宽屏放在主页面内（横幅下方），窄屏放在横幅第一行
+  // 目录选项卡：窄屏放横幅第一行（空间有限，保持纯文字现状）；
+  // 宽屏放主页面内（横幅下方）：按钮文字后加该类别模拟器数目，按钮组右侧加两类模拟器总点击次数（眼睛图标）
   const catSegInner =
     `<div class="seg">` +
     `<button type="button" data-cat="workshop" aria-selected="true">工坊模拟器</button>` +
     `<button type="button" data-cat="blindbox" aria-selected="false">盲盒模拟器</button>` +
     `</div>`;
+  const totalClicks = acts.reduce((n, a) => n + (clicks[activityKey(a)] ?? 0), 0);
+  const catSegInnerWide =
+    `<div class="seg">` +
+    `<button type="button" data-cat="workshop" aria-selected="true">工坊模拟器` +
+    `<span class="cat-n">（${workshop.length}）</span></button>` +
+    `<button type="button" data-cat="blindbox" aria-selected="false">盲盒模拟器` +
+    `<span class="cat-n">（${blindbox.length}）</span></button>` +
+    `</div>` +
+    `<span class="cat-total" title="所有模拟器总点击次数">` +
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
+    `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+    `<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>` +
+    `<span class="num">${totalClicks}</span></span>`;
   const catTabs = `<div class="segbar cat-seg">${catSegInner}</div>`;
-  const catTabsInline = `<div class="segbar cat-seg">${catSegInner}</div>`;
+  const catTabsInline = `<div class="segbar cat-seg">${catSegInnerWide}</div>`;
 
   const playClass = playAct?.category === "blindbox" ? "blindbox" : "workshop";  const playFrame = playAct
     ? `<iframe id="playFrame" class="frame" src="${escapeAttr(playAct.urlTemplate)}" title="${escapeAttr(
@@ -207,7 +221,9 @@ function renderPage(d: PageData): string {
     `font:14px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC','Helvetica Neue',sans-serif;` +
     `-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}` +
     // ---------- 顶部横幅：常驻页面顶部（微黄提醒色），活动页在横幅下方，不遮挡内容 ----------
-    `.topbar{flex:0 0 auto;padding:5px 10px;background:#f5d54a;` +
+    // sticky：目录（所有模拟器）滚动时横幅钉在视口顶部；首页/活动页本身不滚动，表现不变。
+    // z-index 低于提示模态（79/80），卡片等内容从横幅下方穿过。
+    `.topbar{flex:0 0 auto;position:sticky;top:0;z-index:50;padding:5px 10px;background:#f5d54a;` +
     `border-bottom:1px solid rgba(150,116,26,.35)}` +
     `.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}` +
     // 灯泡：窄屏时提示文字的入口（首次打开以模态轻提示展示，10 秒后收纳进来）
@@ -294,6 +310,13 @@ function renderPage(d: PageData): string {
     `#viewAll .cat-seg{display:none}` +
     // 宽屏：目录选项卡在主页面内（横幅下方），窄屏时在横幅第一行
     `@media(min-width:641px){#viewAll .cat-seg{display:flex;justify-content:center;padding:8px 12px}}` +
+    // 宽屏目录选项卡：按钮文字后跟类别数量；右侧（绝对定位，不挤压居中的按钮组）显示总点击（眼睛图标）
+    `#viewAll .cat-seg{position:relative}` +
+    `#viewAll .cat-n{margin-left:2px;font-size:12px;font-weight:600;opacity:.7}` +
+    `#viewAll .cat-total{position:absolute;right:12px;top:50%;transform:translateY(-50%);` +
+    `display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600;color:rgba(0,0,0,.55)}` +
+    `#viewAll .cat-total svg{width:16px;height:16px;opacity:.75}` +
+    `#viewAll .cat-total .num{font-variant-numeric:tabular-nums}` +
     `.home-seg .seg,.cat-seg .seg{display:inline-flex;vertical-align:middle}` +
     `.home-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;` +
     `gap:14px;padding:24px;background:#faf8f5;color:rgba(0,0,0,.55);text-align:center}` +

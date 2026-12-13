@@ -527,11 +527,15 @@ export default function AdminPage() {
   // 帮助页微信群二维码上传进度（null = 未上传中）
   const [qrUploading, setQrUploading] = useState<string | null>(null);
   // ===== 帮助页「赞助作者」名单 =====
-  const [supportSponsors, setSupportSponsors] = useState<Array<{ uid: number; amount: number }>>([]);
+  const [supportSponsors, setSupportSponsors] = useState<Array<{ uid: number; amount: number; uname?: string }>>([]);
   const [supportSponsorUid, setSupportSponsorUid] = useState("");
   const [supportSponsorAmount, setSupportSponsorAmount] = useState("");
   const [supportSponsorBusy, setSupportSponsorBusy] = useState(false);
   const [supportSponsorSaved, setSupportSponsorSaved] = useState(false);
+  // 昵称赞助者（不填 UID，uid 固定 0；帮助页名单最下方、头像固定爱心 emoji）
+  const [supportAnonName, setSupportAnonName] = useState("匿名赞助者");
+  const [supportAnonAmount, setSupportAnonAmount] = useState("");
+  const [supportAnonSaved, setSupportAnonSaved] = useState(false);
 
   // 抽奖记录（管理后台左下角模块）
   const [lotteryRecords, setLotteryRecords] = useState<
@@ -1388,7 +1392,12 @@ export default function AdminPage() {
       const res = await adminFetch(serverApiUrl("/api/admin/sponsors"));
       const data = await res.json();
       if (data.code === 0 && Array.isArray(data.data?.sponsors)) {
-        setSupportSponsors(data.data.sponsors as Array<{ uid: number; amount: number }>);
+        const list = data.data.sponsors as Array<{ uid: number; amount: number; uname?: string }>;
+        setSupportSponsors(list);
+        // 昵称赞助者（uid=0）回填到可编辑条目；没有则保持默认昵称、清空金额
+        const anon = list.find((s) => s.uid === 0);
+        setSupportAnonName(anon?.uname || "匿名赞助者");
+        setSupportAnonAmount(anon ? String(anon.amount) : "");
       }
     } catch {
       /* 赞助名单加载失败不影响其他模块 */
@@ -1437,9 +1446,43 @@ export default function AdminPage() {
     }
   };
 
+  /** 保存昵称赞助者（不填 UID，唯一一条；帮助页名单最下方、头像固定爱心 emoji） */
+  const saveSupportAnonSponsor = async () => {
+    const amount = Number(supportAnonAmount.trim());
+    if (!Number.isFinite(amount) || amount <= 0) {
+      window.alert("打赏金额必须大于 0");
+      return;
+    }
+    setSupportSponsorBusy(true);
+    try {
+      const res = await adminFetch(serverApiUrl("/api/admin/sponsors"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add",
+          uname: supportAnonName.trim() || "匿名赞助者",
+          amount,
+        }),
+      });
+      const data = await res.json();
+      if (data.code === 0 && Array.isArray(data.data?.sponsors)) {
+        setSupportSponsors(data.data.sponsors as Array<{ uid: number; amount: number; uname?: string }>);
+        setSupportAnonSaved(true);
+        window.setTimeout(() => setSupportAnonSaved(false), 1500);
+      } else {
+        window.alert(data.message || "保存失败");
+      }
+    } catch {
+      window.alert("网络错误，保存失败");
+    } finally {
+      setSupportSponsorBusy(false);
+    }
+  };
+
   /** 删除某位赞助者 */
   const removeSupportSponsor = async (uid: number) => {
-    if (!window.confirm(`确定从赞助名单中移除 UID ${uid}？`)) return;
+    const who = uid === 0 ? "昵称赞助者" : `UID ${uid}`;
+    if (!window.confirm(`确定从赞助名单中移除 ${who}？`)) return;
     setSupportSponsorBusy(true);
     try {
       const res = await adminFetch(serverApiUrl("/api/admin/sponsors"), {
@@ -2942,7 +2985,7 @@ export default function AdminPage() {
                 <span className="text-[10px] text-black/40">按金额从高到低</span>
               </div>
               <p className="text-[10px] text-black/40">
-                显示在“帮助”页面「分享B瓜」卡片下方的「软件的衣食父母」名单。填写 UID 与打赏金额后点「添加」；同一 UID 再次添加会覆盖金额。头像和昵称按 UID 自动获取。
+                显示在“帮助”页面「分享B瓜」卡片下方的「软件的衣食父母」名单。填写 UID 与打赏金额后点「添加」；同一 UID 再次添加会覆盖金额。头像和昵称按 UID 自动获取。下方「昵称赞助者」不填 UID，昵称+金额点「保存」即可（头像固定 ❤️，显示在名单最下方）。
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -2969,6 +3012,33 @@ export default function AdminPage() {
                 {supportSponsorSaved && <span className="text-[10px] text-[#2ecc71]">已添加 ✓</span>}
                 <span className="ml-auto text-[10px] text-black/40">共 {supportSponsors.length} 人</span>
               </div>
+              {/* 昵称赞助者：不填 UID 的可编辑条目（昵称 + 金额），帮助页名单固定显示在最下方 */}
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-black/20 px-2 py-1.5">
+                <span className="shrink-0 text-[10px] font-medium text-black/50">昵称赞助者</span>
+                <input
+                  value={supportAnonName}
+                  onChange={(e) => setSupportAnonName(e.target.value)}
+                  placeholder="匿名赞助者"
+                  maxLength={20}
+                  className="w-36 rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
+                />
+                <input
+                  value={supportAnonAmount}
+                  onChange={(e) => setSupportAnonAmount(e.target.value.replace(/[^\d.]/g, ""))}
+                  placeholder="打赏金额（元）"
+                  inputMode="decimal"
+                  className="w-32 rounded border border-black/10 px-2 py-1 text-xs focus:outline-none focus:border-black/30"
+                />
+                <button
+                  onClick={saveSupportAnonSponsor}
+                  disabled={supportSponsorBusy}
+                  className="rounded bg-[#e58e26] px-3 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {supportSponsorBusy ? "处理中…" : "保存"}
+                </button>
+                {supportAnonSaved && <span className="text-[10px] text-[#2ecc71]">已保存 ✓</span>}
+                <span className="text-[10px] text-black/40">头像固定 ❤️，显示在帮助页名单最下方</span>
+              </div>
               {supportSponsors.length === 0 ? (
                 <p className="text-[10px] text-black/30">暂无赞助者</p>
               ) : (
@@ -2976,7 +3046,9 @@ export default function AdminPage() {
                   {supportSponsors.map((s, i) => (
                     <div key={s.uid} className="flex items-center gap-2 rounded-lg border border-black/10 px-2 py-1">
                       <span className="w-5 shrink-0 text-right text-[10px] text-black/30">{i + 1}</span>
-                      <span className="text-xs text-black/70">UID {s.uid}</span>
+                      <span className="text-xs text-black/70">
+                        {s.uid === 0 ? s.uname || "匿名赞助者" : `UID ${s.uid}`}
+                      </span>
                       <span className="text-xs font-semibold text-[#e58e26]">¥{s.amount}</span>
                       <button
                         onClick={() => removeSupportSponsor(s.uid)}

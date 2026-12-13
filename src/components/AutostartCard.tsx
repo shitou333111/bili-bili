@@ -64,10 +64,11 @@ export default function AutostartCard() {
   if (!supported) return null;
 
   return (
-    <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
+    <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
       <div className="flex items-center gap-2">
         <span className="text-3xl">🚀</span>
         <h3 className="text-base font-bold">开机自启动</h3>
+        <span className="min-w-0 flex-1 truncate text-xs text-black/45">主播打开，因为需要接收直播间数据</span>
         {/* 开关 */}
         <button
           onClick={() => void toggle()}
@@ -85,9 +86,6 @@ export default function AutostartCard() {
           />
         </button>
       </div>
-      <p className="mt-2 text-xs leading-relaxed text-black/45">
-        如果是主播，建议保持开机自启动，因为需要实时接收直播间数据
-      </p>
     </div>
   );
 }

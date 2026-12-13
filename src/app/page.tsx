@@ -628,6 +628,7 @@ function ToolCard({
   disabled,
   onClick,
   highlight = false,
+  compact = false,
 }: {
   icon: string;
   title: string;
@@ -636,11 +637,13 @@ function ToolCard({
   onClick: () => void;
   /** 绿色高亮边框（用于提示后台正在运行） */
   highlight?: boolean;
+  /** 帮助页用：减小上下 padding，节省纵向空间（其他页面保持原样） */
+  compact?: boolean;
 }) {
   return (
     <button
       onClick={onClick}
-      className={`w-full rounded-xl border px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-left transition ${
+      className={`w-full rounded-xl border ${compact ? "px-4 py-2" : "px-4 py-3"} shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-left transition ${
         disabled
           ? "border-black/5 bg-gray-100/70 cursor-not-allowed opacity-60"
           : highlight
@@ -677,19 +680,23 @@ function LotteryEntryCard({
   disabled,
   disabledText,
   onClick,
+  compact = false,
 }: {
   oddsDenom: number;
   disabled: boolean;
   disabledText: string;
   onClick: () => void;
+  /** 帮助页用：减小上下 padding，节省纵向空间（其他页面保持原样） */
+  compact?: boolean;
 }) {
+  const pad = compact ? "px-4 py-2" : "px-4 py-3";
   return (
     <button
       onClick={onClick}
       className={
         disabled
-          ? "w-full rounded-xl border border-black/10 bg-white/50 px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.04)] backdrop-blur text-left cursor-not-allowed opacity-50 grayscale"
-          : "w-full rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-left transition hover:border-amber-300 hover:shadow-lg"
+          ? `w-full rounded-xl border border-black/10 bg-white/50 ${pad} shadow-[0_20px_80px_rgba(31,28,23,0.04)] backdrop-blur text-left cursor-not-allowed opacity-50 grayscale`
+          : `w-full rounded-xl border border-amber-200 bg-amber-50/80 ${pad} shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-left transition hover:border-amber-300 hover:shadow-lg`
       }
     >
       <div className="flex items-center gap-3">
@@ -3841,7 +3848,7 @@ export default function HomePage() {
               <div className="grid grid-cols-1 gap-3">
                 {/* 公告卡片：管理员在 admin 页编辑，置顶显示 */}
                 {helpAnnouncement.trim() && (
-                  <div className="rounded-xl border border-[#f39c12]/25 bg-[#fdf6ec] p-3 shadow-[0_20px_80px_rgba(31,28,23,0.06)]">
+                  <div className="rounded-xl border border-[#f39c12]/25 bg-[#fdf6ec] px-3 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.06)]">
                     <div className="flex items-center justify-center gap-2 mb-2 text-base font-bold text-[#d68910]">
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>
                       公告
@@ -3866,14 +3873,14 @@ export default function HomePage() {
                       setAdminUsed(true);
                     }
                   }}
-                  className={`select-none rounded-xl border px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur ${updateCard.bg} ${updateCard.border}`}
+                  className={`select-none rounded-xl border px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur ${updateCard.bg} ${updateCard.border}`}
                 >
                   <div className="flex items-center justify-between gap-3">
                     {/* 状态/操作按钮：圆形按钮，4 字文案分 2 行显示（绿=无更新时可点"检查更新"；刚检查完短暂显示"已是最新"不可点） */}
                     <button
                       onClick={updateCard.action || undefined}
                       disabled={updateCard.disabled}
-                      className={`shrink-0 h-16 w-16 rounded-full flex flex-col items-center justify-center text-sm font-semibold leading-tight text-white transition ${updateCard.button} ${updateCard.action ? "active:scale-95" : "cursor-default"}`}
+                      className={`shrink-0 h-12 w-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white transition ${updateCard.button} ${updateCard.action ? "active:scale-95" : "cursor-default"}`}
                     >
                       {updateCard.label.length === 4 ? (
                         <>
@@ -3960,7 +3967,7 @@ export default function HomePage() {
 
                 {/* 重建数据库卡片：只在有登录账号时显示；服务器账号无登录凭证不可用 */}
                 {isLoggedIn && (
-                  <div className={`rounded-xl border px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur ${serverAccount ? "border-black/5 bg-gray-100/60 opacity-60" : "border-indigo-200 bg-indigo-50/70"}`}>
+                  <div className={`rounded-xl border px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur ${serverAccount ? "border-black/5 bg-gray-100/60 opacity-60" : "border-indigo-200 bg-indigo-50/70"}`}>
                     <div className="flex items-center gap-4">
                     <button
                       onClick={() => {
@@ -3970,7 +3977,7 @@ export default function HomePage() {
                         }
                         setShowRebuildDbConfirm(true);
                       }}
-                      className={`shrink-0 w-16 h-16 rounded-full flex flex-col items-center justify-center text-sm font-semibold leading-tight text-white shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed ${serverAccount ? "bg-gray-400 cursor-not-allowed" : "bg-[#6366f1] hover:bg-[#4f46e5] active:scale-95"}`}
+                      className={`shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed ${serverAccount ? "bg-gray-400 cursor-not-allowed" : "bg-[#6366f1] hover:bg-[#4f46e5] active:scale-95"}`}
                       disabled={rebuildDbLoading}
                     >
                       {rebuildDbLoading ? <span className="animate-spin text-xl">↻</span> : (
@@ -3992,12 +3999,12 @@ export default function HomePage() {
                       <svg className="w-4 h-4 text-black/30 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18 10a6 6 0 00-12 0" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 10v6a2 2 0 002 2h8a2 2 0 002-2v-6" /></svg>
                     )}
                     </div>
-                    {/* 下载速度：控制从 B站 拉取数据的请求速率（所有更新路径统一生效） */}
+                    {/* 重建速度：控制从 B站 拉取数据的请求速率（所有更新路径统一生效），分立胶囊按钮 */}
                     {!serverAccount && (
                       <div className="mt-3 border-t border-indigo-200/70 pt-3">
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                          <span className="shrink-0 text-xs font-semibold text-indigo-900">下载速度</span>
-                          <div className="flex items-center gap-1 rounded-lg bg-white/80 p-1">
+                          <span className="shrink-0 text-xs font-semibold text-indigo-900">重建速度</span>
+                          <div className="flex flex-wrap items-center justify-center gap-1.5">
                             {FETCH_RATE_PRESETS.map((p) => {
                               const active = !rateCustom && fetchRate === p.rate;
                               return (
@@ -4009,7 +4016,7 @@ export default function HomePage() {
                                     setCustomRateText("");
                                     applyFetchRate(p.rate);
                                   }}
-                                  className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${active ? "bg-[#6366f1] text-white shadow-sm" : "text-indigo-900/70 hover:bg-indigo-100"}`}
+                                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${active ? "border-[#6366f1] bg-[#6366f1] text-white shadow-sm" : "border-indigo-200 bg-white/80 text-indigo-900/70 hover:bg-indigo-100"}`}
                                 >
                                   {p.label}
                                 </button>
@@ -4021,7 +4028,7 @@ export default function HomePage() {
                                 setRateCustom(true);
                                 setCustomRateText(String(fetchRate));
                               }}
-                              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${rateCustom ? "bg-[#6366f1] text-white shadow-sm" : "text-indigo-900/70 hover:bg-indigo-100"}`}
+                              className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${rateCustom ? "border-[#6366f1] bg-[#6366f1] text-white shadow-sm" : "border-indigo-200 bg-white/80 text-indigo-900/70 hover:bg-indigo-100"}`}
                             >
                               自定义
                             </button>
@@ -4052,7 +4059,7 @@ export default function HomePage() {
                                     setCustomRateText(String(clamped));
                                     applyFetchRate(clamped);
                                   }}
-                                  className="w-12 rounded-md border border-indigo-200 bg-white px-2 py-1 text-center text-xs text-indigo-900 outline-none focus:border-[#6366f1]"
+                                  className="w-14 rounded-full border border-indigo-200 bg-white px-2 py-1 text-center text-xs text-indigo-900 outline-none focus:border-[#6366f1]"
                                 />
                               </>
                             )}
@@ -4063,9 +4070,9 @@ export default function HomePage() {
                   </div>
                 )}
                 {/* 分享本软件：左侧圆形标识（仅展示，不可点击）+ 网站地址 + 复制按钮 */}
-                <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
+                <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
                   <div className="flex items-center gap-4">
-                    <div className="shrink-0 w-16 h-16 rounded-full flex flex-col items-center justify-center text-sm font-semibold leading-tight text-white shadow-md select-none bg-gradient-to-br from-[#ff6ec4] to-[#7873f5]">
+                    <div className="shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md select-none bg-gradient-to-br from-[#ff6ec4] to-[#7873f5]">
                       <span>分享</span>
                       <span>B瓜</span>
                     </div>
@@ -4074,7 +4081,7 @@ export default function HomePage() {
                         href="https://bili-bili.icu"
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex max-w-full items-center justify-center truncate rounded-full border border-[#ece5f8] bg-[#f6f2fc] px-4 py-2 text-lg font-semibold text-[#5b3fa8] shadow-[inset_0_1px_rgba(255,255,255,0.9)] transition hover:bg-[#efe8fa] active:scale-95"
+                        className="inline-flex max-w-full items-center justify-center truncate rounded-full border border-[#ece5f8] bg-[#f6f2fc] px-4 py-1 text-lg font-semibold text-[#5b3fa8] shadow-[inset_0_1px_rgba(255,255,255,0.9)] transition hover:bg-[#efe8fa] active:scale-95"
                       >
                         bili-bili.icu
                       </a>
@@ -4147,6 +4154,7 @@ export default function HomePage() {
                       disabled={isToolDisabled(tool)}
                       onClick={() => runTool(tool)}
                       highlight={tool.title === LOTTERY_TOOL.title && autoLotteryRunning}
+                      compact
                     />
                   );
                 })}
@@ -4157,13 +4165,14 @@ export default function HomePage() {
                   disabled={lotteryDisabled}
                   disabledText={lotteryDisabledText}
                   onClick={() => openLottery("help")}
+                  compact
                 />
                 {/* 主播推荐卡片 */}
                 <RecommendedAnchors />
                 {/* 开机自启动卡片（仅 Windows 桌面展示） */}
                 <AutostartCard />
                 {/* 反馈卡片（微信群二维码，位于常见问题上方） */}
-                <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur flex items-center justify-between gap-4">
+                <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur flex items-center justify-between gap-4">
                   <p className="text-base text-black/75 leading-relaxed">
                     有问题，反馈BUG，提需求，扫码加入微信群。但请先看下面的常见问题，能解决大部分的疑问。
                   </p>
@@ -4187,7 +4196,7 @@ export default function HomePage() {
                 {/* 常见问题卡片（管理员在 admin 页编辑；无内容则不显示）
                     选项卡式：问题行之间无间距，仅用横线分隔，节省空间 */}
                 {helpFaq.length > 0 && (
-                  <div className="rounded-xl border border-black/10 bg-white/80 px-3 py-4 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
+                  <div className="rounded-xl border border-black/10 bg-white/80 px-3 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
                     <h3 className="text-base font-bold mb-3">常见问题</h3>
                     <div className="divide-y divide-black/10 border-y border-black/10">
                       {helpFaq.map((item, i) => {
@@ -4239,7 +4248,7 @@ export default function HomePage() {
                 {adminUsed && (
                   <button
                     onClick={attemptAdminLogin}
-                    className="rounded-xl border border-black/10 bg-white/80 px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-left transition hover:border-black/20 hover:shadow-lg"
+                    className="rounded-xl border border-black/10 bg-white/80 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-left transition hover:border-black/20 hover:shadow-lg"
                   >
                     <div className="flex items-center gap-3">
                       <span className="text-3xl">🛠️</span>
@@ -4254,7 +4263,7 @@ export default function HomePage() {
               </div>
 
               {/* 用户卡片：显示当前账号头像+昵称，可切换本机账号（置于页面下方） */}
-              <div className="rounded-xl border border-black/10 bg-white/85 px-4 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur mt-3">
+              <div className="rounded-xl border border-black/10 bg-white/85 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur mt-3">
                 {isLoggedIn ? (
                   <>
                     <div className="flex items-center gap-3 mb-3">
