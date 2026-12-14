@@ -215,40 +215,41 @@ function uidFromCookie(cookie: string): number {
 }
 
 /**
- * 登录态以「需要登录的 reward 接口」为准，而不是 nav。
+ * 登录态判定：以 nav 的 isLogin 为准，且必须**连续两次**明确未登录才认失效。
  *
- * 根因背景（实测）：nav（x/web-interface/nav）在本机并不可靠——同一份**有效**
- * Cookie，reward 接口稳定返回 {code:0, data:{login:true}}，nav 却时而 -101、
- * 时而 isLogin:true；TV 账号尤其反复无常。旧逻辑只看 nav，于是把有效账号判成
- * 「凭证失效」，连击两次就踢出监听池 → 切备用（备用同样中招）→ 匿名监听。
- * 手动切号会清空失效标记，且命中 token 缓存（不再调 nav），所以「点一下就恢复」。
+ * 实测数据（同一份 Cookie，2026-12-15）：
+ * - TV 账号（B瓜爱西瓜）：nav 明确 isLogin=true，reward 却返回 login=false
+ *   → 之前拿 reward 当判据，会把完全有效的账号直接判死（"账号未登录"）；
+ * - 有效会话 Cookie：nav 偶发单次 -101（限流/抖动），紧接着就恢复 true。
  *
- * 现在的口径：reward 明确 login=false 或 -101/-111 才判「未登录」；
- * 拿不到结论（限流、网络、未知 code）一律不判失效，与 cookie-refresh 的策略一致。
+ * 所以口径是：任一一次成功即 ok；两次都明确未登录才 not_login；
+ * 其余（限流/网络/未知码）一律 unavailable，不踢号、不切备用。
  */
 async function queryLoginState(cookie: string): Promise<"ok" | "not_login" | "unavailable"> {
-  try {
-    const res = await fetch("https://api.bilibili.com/x/member/web/exp/reward", {
-      headers: {
-        "user-agent": UA,
-        referer: "https://www.bilibili.com/",
-        cookie,
-      },
-      signal: AbortSignal.timeout(5000),
-    });
-    const json = (await res.json()) as { code?: number; data?: { login?: boolean } };
-    if (json?.code === 0 && json.data?.login === true) return "ok";
-    if (
-      (json?.code === 0 && json.data?.login === false) ||
-      json?.code === -101 ||
-      json?.code === -111
-    ) {
-      return "not_login";
+  let notLoginCount = 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+        headers: {
+          "user-agent": UA,
+          referer: "https://www.bilibili.com/",
+          cookie,
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      const json = (await res.json()) as {
+        code?: number;
+        data?: { isLogin?: boolean; mid?: number };
+      };
+      if (json?.code === 0 && json.data?.isLogin) return "ok";
+      // 只有"接口正常返回但没登录"或明确的未登录码才算一次未登录
+      if (json?.code === 0 || json?.code === -101 || json?.code === 3) notLoginCount++;
+    } catch {
+      /* 网络异常/被拦截：这一次不下结论 */
     }
-  } catch {
-    /* 网络异常/被拦截：不下结论 */
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
   }
-  return "unavailable";
+  return notLoginCount >= 2 ? "not_login" : "unavailable";
 }
 
 /** nav 只用于补充 uid 与兜底确认「有效」，绝不作为「失效」的依据 */
@@ -334,7 +335,7 @@ async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth
   if (useCookie) {
     const state = await fetchNavUid(cookie);
     if (state.state === "not_login") {
-      throw new DanmuAuthError("credential", "账号未登录（reward 校验失败）", -101);
+      throw new DanmuAuthError("credential", "账号未登录（B站校验失败）", -101);
     }
     if (!uid) uid = state.uid;
   }

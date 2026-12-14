@@ -12,6 +12,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { getBuvidCookie } from "@/lib/bilibili/client";
+import { getAllSessions } from "@/lib/auth/session";
 import type {
   BaoAccountSource,
   BaoListenerAccountConfigView,
@@ -167,12 +168,28 @@ export async function loadListenerAccountPool(): Promise<ListenerPoolEntry[]> {
     (a): a is StoredBaoAccount => !!a,
   );
   if (stored.length) {
+    // 同一账号在服务端另有一份会话（网页扫码登录得到、会由客户端续期写回）：
+    // 若会话比配置快照更新，就用会话里的 Cookie。否则快照一旦过期（历史 bug：
+    // 配置停留在 11-30、而会话已在 12-11 续期），监听会一直被判"未登录"。
+    // 比较 updatedAt 保证"客户端刚上传的新 Cookie"不会被旧会话覆盖。
+    const sessions = await getAllSessions().catch(() => []);
+    const sessionByMid = new Map<number, { cookie: string; updatedAt: string }>();
+    for (const s of sessions) {
+      if (!s.mid) continue;
+      const cookie = s.biliCookies?.length ? s.biliCookies.join("; ") : `SESSDATA=${s.biliSessdata}`;
+      const prev = sessionByMid.get(s.mid);
+      if (!prev || prev.updatedAt < s.updatedAt) sessionByMid.set(s.mid, { cookie, updatedAt: s.updatedAt });
+    }
     const entries = stored
-      .map((a) => ({
-        cookie: a.cookie,
-        label: a.uname || `UID${a.uid || "?"}`,
-        source: a.source as BaoAccountSource,
-      }))
+      .map((a) => {
+        const latest = a.uid ? sessionByMid.get(a.uid) : undefined;
+        const useSession = !!latest && latest.updatedAt > (a.updatedAt || "");
+        return {
+          cookie: useSession ? latest.cookie : a.cookie,
+          label: a.uname || `UID${a.uid || "?"}`,
+          source: a.source as BaoAccountSource,
+        };
+      })
       // 同一账号可能既被配成主账号又有备用副本（去重后「切到备用账号」才有意义，
       // 否则一份凭证失效就会被判"全部失效"而回退匿名）
       .filter((e, i, arr) => arr.findIndex((x) => x.cookie === e.cookie) === i);
