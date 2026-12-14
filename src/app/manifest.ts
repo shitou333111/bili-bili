@@ -23,12 +23,12 @@ export default function manifest(): MetadataRoute.Manifest {
     orientation: "portrait",
     lang: "zh-CN",
     background_color: "#f5f5f5",
-    // 故意不设 theme_color：
-    // 手机浏览器在页面没有 <meta name="theme-color"> 时，会退回用清单里的 theme_color
-    // 给状态栏/通知栏上色。之前这里是 #f5f5f5，导致带彩色横幅的页面（/hbb、/bao 等）
-    // 顶部始终压着一条灰条，看起来"没有沉浸式通知栏"。
-    // /moniqi 是裸 HTML（既无 theme-color 也无 manifest 引用），状态栏直接采样页面顶部像素，
-    // 横幅颜色因此能融进通知栏——去掉这里的 theme_color 后，其余页面行为与它一致。
+    // 故意不设全局 theme_color：
+    // 清单是全站唯一的，无法逐页区分；若设成 #f5f5f5，会把所有彩色功能页的安装态
+    // 状态栏/标题栏统一压成灰色。浏览器直接打开时，逐页颜色由各页 layout 的
+    // theme-color + PageTopTheme 的 body 背景负责；只有「从主屏图标启动的已安装 PWA」
+    // 才主要受这个全局字段影响（因此这里宁可不设，也不要强制灰色）。
+    // 注意：/moniqi 是 route.ts 返回的裸 HTML，根本不引用本清单。
     icons: [
       { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
       { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },

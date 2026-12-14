@@ -1,8 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import PageTopTheme from "@/components/PageTopTheme";
 
-/** 页面顶部主色（与医学费横幅底色一致），用于状态栏/通知栏取色 */
-const TOP_COLOR = "#fde7d6";
+/** 页面最顶端（状态栏采样点）的真实像素色，用于状态栏/通知栏取色。
+ *  实测顶部为 #fccc9b；#fde7d6 只是渐变结束后的浅底。 */
+const TOP_COLOR = "#fccc9b";
 
 export const metadata: Metadata = {
   title: "B瓜医药费",
