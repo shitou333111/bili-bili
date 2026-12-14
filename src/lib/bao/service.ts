@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { baoStore, shanghaiDate } from "./store";
 import { loadListenerAccountPool } from "./accounts";
+import { credentialFingerprint, recordLoginState } from "./credential-log";
 import { baoMonitor } from "./monitor";
 import { startBaoHallScheduler } from "./hall";
 import {
@@ -290,6 +291,13 @@ async function fetchNavUid(cookie: string): Promise<NavUidResult> {
         ? { uid: 0, state: "not_login" }
         : { uid: 0, state: "unavailable" };
   if (result.state !== "unavailable") navUidCache.set(key, { result, at: Date.now() });
+  // 凭证生命周期留痕：只在"可用 ↔ 失效"变化时写一条，供以后统计账号有效期
+  const mid = uidFromCookie(cookie);
+  if (result.state === "ok") {
+    recordLoginState(mid, "valid", { fp: credentialFingerprint(cookie) });
+  } else if (result.state === "not_login") {
+    recordLoginState(mid, "invalid", { fp: credentialFingerprint(cookie) });
+  }
   return result;
 }
 

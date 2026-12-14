@@ -17,6 +17,7 @@
 import type { Platform } from "@/lib/platform/types";
 import type { AuthSession } from "@/lib/auth/session";
 import { mutateClientSessionState } from "@/lib/auth/client-session-store";
+import { clientLog, clientWarn } from "@/lib/client-log";
 import { syncListenerCookie } from "@/lib/bao/sync-cookie-client";
 
 // ==================== 公钥与加密 ====================
@@ -507,6 +508,11 @@ async function _doEnsureValidCredential(
         needsRefresh = true;
         serverTimestampMs = info.data.timestamp; // 记录服务端时间戳，用于对应接口
         console.log("[CredentialCheck-Client] cookie/info 提示需要刷新（SESSDATA 仍有效）");
+        // B站 主动提示"该续期了"= 凭证临近到期的信号，是统计有效期的关键节点
+        clientLog("Credential", "B站提示凭证需续期（仍有效）", {
+          mid: session.mid,
+          uname: session.uname,
+        });
       } else {
         // 无需刷新，凭证有效
         _okCache.set(session.sid, Date.now());
@@ -515,6 +521,12 @@ async function _doEnsureValidCredential(
     } else if (isBiliCredentialExpired(info.code)) {
       // SESSDATA 已完全过期（-101），correspond 会 404，无法刷新
       console.warn(`[CredentialCheck-Client] cookie/info 返回 code=${info.code}，SESSDATA 已完全过期，需重新登录`);
+      clientWarn("Credential", "账号凭证已过期，需要重新登录", {
+        mid: session.mid,
+        uname: session.uname,
+        source: "cookie/info",
+        code: info.code,
+      });
       _okCache.delete(session.sid);
       _latestBySid.delete(session.sid);
       return {
@@ -551,6 +563,12 @@ async function _doEnsureValidCredential(
         if (isBiliCredentialExpired(nav.code) || (nav.code === 0 && !nav.data?.isLogin)) {
           // nav 也说失效 → SESSDATA 已过期，correspond 会 404
           console.warn(`[CredentialCheck-Client] nav 返回 code=${nav.code}，SESSDATA 已过期，需重新登录`);
+          clientWarn("Credential", "账号凭证已过期，需要重新登录", {
+            mid: session.mid,
+            uname: session.uname,
+            source: "nav",
+            code: nav.code,
+          });
           _okCache.delete(session.sid);
           _latestBySid.delete(session.sid);
           return {
@@ -609,6 +627,10 @@ async function _doEnsureValidCredential(
     // 刷新失败，但旧 SESSDATA 仍有效（cookie/info 说 refresh=true 时仍可使用）
     // 返回有效，让数据请求用旧 cookie 继续
     console.warn("[CredentialCheck-Client] 刷新失败，使用旧 cookie 继续（下次再试）");
+    clientWarn("Credential", "续期失败，继续使用旧 Cookie", {
+      mid: session.mid,
+      uname: session.uname,
+    });
     _okCache.set(session.sid, Date.now());
     return { valid: true, session, cookie };
   }
@@ -638,6 +660,10 @@ async function _doEnsureValidCredential(
   _okCache.set(session.sid, Date.now());
   const newCookie = refreshResult.newCookies.join("; ");
   console.log("[CredentialCheck-Client] 凭证刷新成功");
+  clientLog("Credential", "续期成功，本地凭证已更新", {
+    mid: updatedSession.mid,
+    uname: updatedSession.uname,
+  });
   // 续期只由客户端负责：刷新成功后把最新 Cookie 推给服务器，让 bao 监听账号池
   // 始终持有可用凭证（服务端不自行刷新，避免 refresh_token 双端轮换互相作废）。
   // 服务端仅替换配置、不断连，因此不会产生监听空窗。
@@ -666,6 +692,17 @@ export async function maintainClientSessions(platform: Platform): Promise<void> 
             `[SessionKeepAlive] 账号 ${s.uname}(${s.mid}) 需重新登录:`,
             result.reason,
           );
+          clientWarn("Credential", "启动校验：账号需要重新登录", {
+            mid: s.mid,
+            uname: s.uname,
+            reason: result.reason ?? "",
+          });
+        } else {
+          // 启动时的"有效"节点：配合失效记录即可算出每份凭证的实际寿命
+          clientLog("Credential", "启动校验：凭证有效", {
+            mid: s.mid,
+            uname: s.uname,
+          });
         }
       } catch (err) {
         console.error(`[SessionKeepAlive] 账号 ${s.uname}(${s.mid}) 校验失败:`, err);

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { serverApiUrl, isTauri } from "@/lib/server-api";
 import { getPlatform } from "@/lib/platform";
 import { showToast } from "@/lib/toast";
+import { clientLog } from "@/lib/client-log";
 import type { AdminScanSnapshot } from "@/lib/lottery-scan";
 import type { AuthSession } from "@/lib/auth/session";
 import { buildCookieHeader, ensureValidCredentialClient } from "@/lib/bilibili/cookie-refresh-client";
@@ -344,6 +345,12 @@ export default function LotteryScanAdmin() {
               }),
             );
           } catch { /* 存储失败不影响本次登录 */ }
+          // 账号生命周期留痕：TV 凭证没有续期能力，从这里开始算它的有效期
+          clientLog("Account", "TV 扫码登录成功", {
+            mid: res.data.mid ?? 0,
+            uname: res.data.uname ?? "",
+            hasRefreshToken: false,
+          });
         }
         setTvQr((prev) =>
           prev

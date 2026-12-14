@@ -12,6 +12,8 @@
  */
 import { NextResponse } from "next/server";
 import { updateListenerAccountCookie } from "@/lib/bao/listener-credential";
+import { recordCookieImport } from "@/lib/bao/credential-log";
+import { ensureBaoService } from "@/lib/bao/service";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -28,6 +30,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ code: -1, message: "参数不完整" }, { status: 400 });
     }
     const updated = await updateListenerAccountCookie(mid, cookie);
+    if (updated) {
+      // 凭证生命周期留痕：这就是"续期/重新设置"的时间点，供统计账号有效期
+      recordCookieImport(mid, cookie, "客户端上报最新 Cookie");
+      // 新凭证到了：先清掉这个账号可能残留的"失效"标记，
+      // 否则后面按池选号时会继续跳过它。
+      const service = await ensureBaoService();
+      service.clearAccountFailure(cookie);
+      // 正在匿名监听时立即重建登录态连接（此刻没有登录数据可损失）；
+      // 已登录时保持不动，避免无谓断流。
+      if (service.health().anonymous) {
+        service.restartWithLogin("收到客户端最新监听凭证，重建登录态");
+      }
+    }
     return NextResponse.json({
       code: 0,
       message: updated ? "监听账号凭证已更新" : "该账号不在监听列表或凭证未变化",

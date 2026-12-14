@@ -23,7 +23,12 @@ export default function manifest(): MetadataRoute.Manifest {
     orientation: "portrait",
     lang: "zh-CN",
     background_color: "#f5f5f5",
-    theme_color: "#f5f5f5",
+    // 故意不设 theme_color：
+    // 手机浏览器在页面没有 <meta name="theme-color"> 时，会退回用清单里的 theme_color
+    // 给状态栏/通知栏上色。之前这里是 #f5f5f5，导致带彩色横幅的页面（/hbb、/bao 等）
+    // 顶部始终压着一条灰条，看起来"没有沉浸式通知栏"。
+    // /moniqi 是裸 HTML（既无 theme-color 也无 manifest 引用），状态栏直接采样页面顶部像素，
+    // 横幅颜色因此能融进通知栏——去掉这里的 theme_color 后，其余页面行为与它一致。
     icons: [
       { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
       { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },

@@ -8,7 +8,7 @@ import { toPng } from "html-to-image";
 import { isMobileDevice } from "@/lib/device";
 import { serverApiUrl, serverPost, pageUrl, isTauri } from "@/lib/server-api";
 import { dataFetch, type FetchProgress } from "@/lib/client-fetch";
-import { clientLog } from "@/lib/client-log";
+import { clientLog, readLocalClientLog } from "@/lib/client-log";
 import { uploadAllUserData } from "@/lib/stats-client";
 import { cacheGet, cacheSet, cacheClearMid, cacheCachedMids, cacheKeys } from "@/lib/idb-cache";
 import { computeBlindBoxFromRecords, type BlindBoxCalcRecord, type BlindBoxGiftMeta, type BlindBoxRewardBagGift } from "@/lib/blind-box-calc";
@@ -1349,7 +1349,8 @@ export default function HomePage() {
   const [anchorMaterials, setAnchorMaterials] = useState<{ name: string; url: string }[]>([]);
   // 当前展开的常见问题索引（null=全部折叠）
   const [openFaq, setOpenFaq] = useState<number | null>(null);
-  // 帮助页「软件调试日志」卡片：服务端 .data/logs 最新内容（复制上限 5000 字符）
+  // 帮助页「软件调试日志」卡片：桌面端展示本机日志（data/logs/client-*.log），
+  // Web 端展示服务端 .data/logs 最新内容（复制上限 5000 字符）
   const [serverLogOpen, setServerLogOpen] = useState(false);
   const [serverLogText, setServerLogText] = useState("");
   // 是否已向服务端拉过日志（首次展开时加载，避免页面启动就读盘）
@@ -1472,15 +1473,22 @@ export default function HomePage() {
     },
     [voteCfg, voteSubmitting, loadVoteState],
   );
-  // 「软件调试日志」：拉取服务端日志文件最新内容（首次展开卡片时加载，「刷新」按钮复用）
+  // 「软件调试日志」：桌面端**只读本机日志**（客户端链路不经过服务端，
+  // 服务端日志里可能是其他账号/其他链路的内容，不能拿到本机页面展示）；
+  // Web 端页面与服务器同源，才读服务端日志
+  const fetchDebugLogText = useCallback(async (): Promise<string> => {
+    if (isTauri()) return await readLocalClientLog(5000);
+    const res = await dataFetch("/api/server-log", { cache: "no-store" });
+    const json = await res.json();
+    return json?.code === 0 ? String(json?.data?.content ?? "") : "";
+  }, []);
   const loadServerLog = useCallback(async () => {
     if (serverLogRefreshing) return;
     setServerLogRefreshing(true);
     try {
-      const res = await dataFetch("/api/server-log", { cache: "no-store" });
-      const json = await res.json();
-      if (json?.code === 0) {
-        setServerLogText(String(json?.data?.content ?? ""));
+      const text = await fetchDebugLogText();
+      if (text) {
+        setServerLogText(text);
         setServerLogLoaded(true);
       }
     } catch {
@@ -1488,15 +1496,14 @@ export default function HomePage() {
     } finally {
       setServerLogRefreshing(false);
     }
-  }, [serverLogRefreshing]);
-  // 复制日志文件中最新的内容（重新拉取保证是最新，服务端截断到 5000 字符上限）
+  }, [serverLogRefreshing, fetchDebugLogText]);
+  // 复制日志文件中最新的内容（重新拉取保证是最新，截断到 5000 字符上限）
   const copyServerLog = useCallback(async () => {
     let text = serverLogText;
     try {
-      const res = await dataFetch("/api/server-log", { cache: "no-store" });
-      const json = await res.json();
-      if (json?.code === 0) {
-        text = String(json?.data?.content ?? "");
+      const fresh = await fetchDebugLogText();
+      if (fresh) {
+        text = fresh;
         setServerLogText(text);
         setServerLogLoaded(true);
       }
@@ -3129,6 +3136,11 @@ export default function HomePage() {
         return;
       }
       localStorage.setItem("bili_live_sid", sid);
+      // 账号切换留痕：排查"切过去为什么数据不对/登录态变了"时的时间点
+      clientLog("Account", "切换账号", {
+        sidPrefix: sid.slice(0, 8),
+        target: accounts.find((a) => a.sid === sid)?.uname ?? "",
+      });
       // 切换账号：先清空上一账号的内存数据，避免目标账号数据到达前界面串号
       setSnapshot(null);
       setBlindBoxStats(null);
@@ -4472,8 +4484,9 @@ export default function HomePage() {
                     </div>
                   </div>
                 )}
-                {/* 软件调试日志卡片（服务端 .data/logs 最新内容，复制上限 5000 字符）：
-                    样式参考「主播」页展示面板的「弹幕调试日志」卡片——折叠展示 + 复制/清空 */}
+                {/* 软件调试日志卡片：仅桌面客户端展示（读本机 data/logs/client-*.log）。
+                    Web 端没有本机日志，且服务端日志属于全站内容，不在网页上展示。 */}
+                {isTauri() && (
                 <div className="rounded-xl border border-black/10 bg-white/80 px-3 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
                   <div
                     className="flex items-center gap-1.5 cursor-pointer select-none"
@@ -4536,6 +4549,7 @@ export default function HomePage() {
                     </div>
                   )}
                 </div>
+                )}
                 {/* 微信群二维码放大弹窗（点击遮罩关闭） */}
                 {wechatQrZoom &&
                   createPortal(

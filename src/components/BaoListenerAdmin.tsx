@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { serverApiUrl, isTauri } from "@/lib/server-api";
 import { getPlatform } from "@/lib/platform";
 import { showToast } from "@/lib/toast";
+import { clientLog } from "@/lib/client-log";
 import type { AuthSession } from "@/lib/auth/session";
 import { buildCookieHeader, ensureValidCredentialClient } from "@/lib/bilibili/cookie-refresh-client";
+import { syncAllListenerCookies, rememberListenerMids } from "@/lib/bao/sync-cookie-client";
 import type {
   BaoAnomalyWindow,
   BaoListenerAccountView,
@@ -37,9 +39,17 @@ async function adminRequest<T>(path: string, body?: unknown): Promise<T> {
   if (isTauri()) {
     const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
     const res = await tauriFetch(url, options);
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("管理登录已过期，请在后台重新登录");
+    }
     return (await res.json()) as T;
   }
   const res = await fetch(url, { ...options, credentials: "include", cache: "no-store" });
+  if (res.status === 401 || res.status === 403) {
+    // 之前这里会把 {"code":403,"message":"forbidden"} 原样弹出来，
+    // 看起来就像"点了没反应"，改成明确的中文提示。
+    throw new Error("管理登录已过期，请在后台重新登录");
+  }
   return (await res.json()) as T;
 }
 
@@ -138,6 +148,17 @@ export default function BaoListenerAdmin() {
   const [blockKind, setBlockKind] = useState<"user" | "anchor">("user");
   const [blockUid, setBlockUid] = useState("");
 
+  /**
+   * 记录本机「监听账号」名单（主账号 + 备用）。
+   * 只有名单里的账号 Cookie 允许上报服务器——普通用户永远不会有这份名单，
+   * 因此他们的登录凭证不会出本机（监听账号只有少数几个管理员账号）。
+   */
+  const rememberListeners = useCallback((snap?: BaoListenerAdminSnapshot) => {
+    const cfg = snap?.config;
+    if (!cfg) return;
+    rememberListenerMids([cfg.primary?.uid ?? 0, ...cfg.backups.map((b) => b.uid ?? 0)]);
+  }, []);
+
   const load = useCallback(async (silent = false) => {
     try {
       const res = await adminRequest<{
@@ -151,12 +172,18 @@ export default function BaoListenerAdmin() {
       }
       setError("");
       setData(res.data);
+      rememberListeners(res.data);
+      // 名单刚更新：立刻按名单补传一次最新 Cookie（服务器在匿名时会自行恢复登录态）
+      void syncAllListenerCookies();
     } catch {
       if (!silent) setError("无法连接服务器");
     }
-  }, []);
+  }, [rememberListeners]);
 
   const loadAccounts = useCallback(async () => {
+    // 打开后台时也顺手把所有账号的最新 Cookie 上报一次：
+    // 服务端只有这条更新通道，缺了它监听就会因 Cookie 过期掉成匿名。
+    void syncAllListenerCookies();
     try {
       const platform = await getPlatform();
       const state = await platform.getSessionState();
@@ -213,17 +240,27 @@ export default function BaoListenerAdmin() {
           showToast(res.message || "操作失败", "error");
           return false;
         }
-        if (res.data) setData(res.data);
+        if (res.data) {
+          setData(res.data);
+          rememberListeners(res.data);
+        }
+        // 账号相关操作留痕：记录"什么时候、对哪个账号做了什么"（用于分析有效期/掉线）
+        const cookieText = typeof body.cookie === "string" ? body.cookie : "";
+        clientLog("Listener", `后台操作：${String(body.action ?? "unknown")}`, {
+          mid: Number(cookieText.match(/DedeUserID=(\d+)/i)?.[1] ?? 0) || undefined,
+          backupIndex: body.index,
+          role: body.action,
+        });
         showToast(res.message || "已生效");
         return true;
-      } catch {
-        showToast("无法连接服务器", "error");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "无法连接服务器", "error");
         return false;
       } finally {
         setSaving(false);
       }
     },
-    [],
+    [rememberListeners],
   );
 
   /** 提交补录：只发送两个 UID，昵称/头像/房间号与 id/文案/链接都由服务端生成 */

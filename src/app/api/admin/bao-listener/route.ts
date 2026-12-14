@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
+import { recordCookieImport } from "@/lib/bao/credential-log";
 import { ensureBaoService } from "@/lib/bao/service";
 import {
   addListenerBackup,
@@ -275,6 +276,11 @@ export async function POST(request: Request) {
   }
   if (body.action !== "reconnect") {
     // 账号变更立即生效：放弃旧连接，按新账号池重建
+    // 同时记录凭证生命周期节点（后台设置监听账号 = 一次新凭证引入）
+    if (body.action === "setPrimary" || body.action === "addBackup") {
+      const uid = Number((body.cookie ?? "").match(/DedeUserID=(\d+)/i)?.[1] ?? 0);
+      if (uid) recordCookieImport(uid, body.cookie ?? "", `后台设置监听账号（${body.action}）`);
+    }
     const service = await ensureBaoService();
     service.restartWithLogin(`后台更新监听账号：${result.message}`);
   }

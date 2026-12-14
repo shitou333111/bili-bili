@@ -11,7 +11,7 @@ import QRCode from "qrcode";
 import type { Platform } from "@/lib/platform/types";
 import type { AuthSession } from "./session";
 import { mutateClientSessionState } from "./client-session-store";
-import { clientError } from "@/lib/client-log";
+import { clientError, clientLog } from "@/lib/client-log";
 import { startSessionKeepAlive } from "@/lib/bilibili/cookie-refresh-client";
 
 // ==================== 类型定义 ====================
@@ -187,6 +187,13 @@ export async function clientQRPoll(
         biliCookies,
         source: "qr",
         userToken: platform.randomUUID(),
+      });
+
+      // 账号生命周期留痕：这是"新凭证诞生"的时间点（有效期从这里开始算）
+      clientLog("Account", "扫码登录成功，已保存凭证", {
+        mid: saved.mid,
+        uname: saved.uname,
+        hasRefreshToken: Boolean(data.data.refresh_token),
       });
 
       return { code: 0, message: data.message, data: { ...data.data, sid: saved.sid } };
