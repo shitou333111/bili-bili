@@ -5,6 +5,7 @@ import { fetchRealPayRecordSnapshot } from "@/lib/bilibili/app";
 import { readPayRecords, savePayRecords, getMaxId, type RawGiftRecord } from "@/lib/user-data";
 import { isOffline } from "@/lib/offline";
 import { reportPayRecordProgress, clearPayRecordProgress } from "@/lib/pay-record-progress";
+import { logInfo, logWarn, logError } from "@/lib/server-log";
 import type { ApiResponse } from "@/lib/bilibili/types";
 
 export const dynamic = "force-dynamic";
@@ -52,9 +53,18 @@ export async function GET(request: Request) {
     sid = url.searchParams.get("_sid") ?? null;
   }
   const session = await getActiveSessionFromCookie(sid);
+  const requestStart = Date.now();
+  const progressTicketEarly = url.searchParams.get("_t") ?? "";
+  logInfo("PayRecord", "收到消费记录请求", {
+    mid: session?.mid ?? null,
+    fast: url.searchParams.get("fast") === "1",
+    offline: isOffline(url),
+    ticket: progressTicketEarly,
+  });
 
   if (!session) {
     // 无会话：前端应已拦截跳转登录页，此处兜底返回 needs-relogin
+    logWarn("PayRecord", "无会话，返回 needs-relogin", { ticket: progressTicketEarly });
     return NextResponse.json<ApiResponse<null>>(
       { code: 0, message: "needs-relogin", data: null },
       { status: 200 },
@@ -87,7 +97,7 @@ export async function GET(request: Request) {
   // 验证 B站凭证，失效则尝试刷新，刷新失败则要求重新登录
   const credentialResult = await ensureValidCredential(session);
   if (!credentialResult.valid) {
-    console.log("[PayRecord] B站凭证失效且刷新失败，需要重新登录");
+    logWarn("PayRecord", "B站凭证失效且刷新失败，需要重新登录", { mid: session.mid });
     return NextResponse.json<ApiResponse<null>>(
       { code: 0, message: "needs-relogin", data: null },
       { status: 200 },
@@ -97,7 +107,11 @@ export async function GET(request: Request) {
   // 使用验证后的 session（可能已刷新凭证）
   const validSession = credentialResult.session;
 
-  console.log(`[PayRecord] 拉取B站最新数据（用户: ${validSession.mid} ${validSession.uname}）...`);
+  logInfo("PayRecord", "开始拉取B站最新数据", {
+    mid: validSession.mid,
+    uname: validSession.uname,
+    ticket: progressTicketEarly,
+  });
 
   // WEB 端进度通道：前端带 _t=<ticket>，本路由把每页进度写入服务器内存，
   // 前端轮询 /api/revenue/pay-record/progress 读取（Tauri 端不走这里，直接本地回调）。
@@ -107,7 +121,7 @@ export async function GET(request: Request) {
     // 读取已有记录，获取最大id
     const existingRecords = await readPayRecords(validSession.mid, validSession.uname);
     const existingMaxId = getMaxId(existingRecords);
-    console.log(`[PayRecord] 已有 ${existingRecords.length} 条记录，最新id=${existingMaxId}`);
+    logInfo("PayRecord", "读取本地已有记录", { count: existingRecords.length, maxId: existingMaxId });
 
     // 回溯窗口：活动退款（标记"已退回"）在原时期记录上原地修改，不是新增。
     // 因此增量时先按原方案确定"上次更新点"（本地最大 id 记录），再在更新点基础上额外向前回溯 1 周，
@@ -120,12 +134,19 @@ export async function GET(request: Request) {
     const cutoffTimestamp = updatePointTimestamp > 0 ? updatePointTimestamp - RETROSPECT_SECONDS : 0;
 
     // 从B站获取新数据（增量 + 回溯窗口，按时间窗口停止翻页）
+    const fetchStart = Date.now();
+    logInfo("PayRecord", "开始翻页拉取（增量+回溯）", { cutoffTimestamp, updatePointTimestamp });
     const snapshot = await fetchRealPayRecordSnapshot(
       validSession,
       undefined,
       cutoffTimestamp,
       (p) => reportPayRecordProgress(progressTicket, p),
     );
+    logInfo("PayRecord", "翻页拉取完成", {
+      newRecords: snapshot.records.length,
+      month: snapshot.month,
+      fetchMs: Date.now() - fetchStart,
+    });
 
     // 合并：新记录在前，已有记录在后
     const newRecords = snapshot.records as unknown as RawGiftRecord[];
@@ -143,7 +164,11 @@ export async function GET(request: Request) {
 
     // 保存合并后的记录
     await savePayRecords(validSession.mid, validSession.uname, dedupedRecords);
-    console.log(`[PayRecord] 新增 ${newRecords.length} 条，合并后共 ${dedupedRecords.length} 条`);
+    logInfo("PayRecord", "合并保存完成", {
+      added: newRecords.length,
+      total: dedupedRecords.length,
+      elapsedMs: Date.now() - requestStart,
+    });
 
     // 构建返回的snapshot（使用合并后的全部记录）
     const allRecords = dedupedRecords.map(r => ({
@@ -187,7 +212,11 @@ export async function GET(request: Request) {
       { status: 200 },
     );
   } catch (err) {
-    console.error("[PayRecord] 获取数据失败:", err);
+    logError("PayRecord", "获取数据失败", err, {
+      mid: validSession.mid,
+      ticket: progressTicket,
+      elapsedMs: Date.now() - requestStart,
+    });
     // 降级：尝试返回已有数据
     try {
       const existingRecords = await readPayRecords(validSession.mid, validSession.uname);
@@ -226,10 +255,16 @@ export async function GET(request: Request) {
           { status: 200 },
         );
       }
-    } catch {}
+      logWarn("PayRecord", "拉取失败且本地无缓存可降级", { mid: validSession.mid });
+    } catch (degradeErr) {
+      logError("PayRecord", "降级读取本地缓存也失败", degradeErr, { mid: validSession.mid });
+    }
 
     // 无缓存可降级：这不是凭证问题（凭证已在上面校验过），不能回 needs-relogin 把用户踢下线，
     // 返回 -1 让前端保留现状（大账号拉取偶发失败时还会自动重试）
+    logWarn("PayRecord", "最终返回 code=-1（前端保留现状）", {
+      message: err instanceof Error ? err.message : String(err),
+    });
     return NextResponse.json<ApiResponse<null>>(
       { code: -1, message: err instanceof Error ? err.message : "获取消费记录失败", data: null },
       { status: 200 },

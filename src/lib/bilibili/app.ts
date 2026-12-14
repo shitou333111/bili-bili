@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { fetchBilibiliJson } from "@/lib/bilibili/client";
 import type { AuthSession } from "@/lib/auth/session";
 import type { PayRecordSnapshot } from "@/lib/revenue";
+import { logInfo, logWarn, logError } from "@/lib/server-log";
 
 type PayRecordItem = {
   id: number;
@@ -140,9 +141,12 @@ async function fetchPayRecordPageWithRetry(
       RATE_LIMIT_COOLDOWN_MS * Math.pow(2, rateLimitHits - 1),
       RATE_LIMIT_MAX_COOLDOWN_MS,
     );
-    console.warn(
-      `[PayRecord] ${reason}（第 ${rateLimitHits}/${RATE_LIMIT_RETRY_COUNT} 次），冷却 ${Math.round(cooldown / 1000)}s 后重试`,
-    );
+    logWarn("PayRecord", `${reason}，冷却 ${Math.round(cooldown / 1000)}s 后重试`, {
+      attempt: rateLimitHits,
+      max: RATE_LIMIT_RETRY_COUNT,
+      cooldownMs: cooldown,
+      url,
+    });
     await sleep(cooldown);
     return true;
   };
@@ -164,10 +168,20 @@ async function fetchPayRecordPageWithRetry(
       networkAttempt++;
       if (networkAttempt > REQUEST_RETRY_COUNT) break;
       const delay = REQUEST_BACKOFF_MS * Math.pow(2, networkAttempt - 1);
-      console.warn(`[PayRecord] 请求失败，等待 ${delay}ms 后重试 ${networkAttempt}/${REQUEST_RETRY_COUNT}：${message}`);
+      logWarn("PayRecord", `请求失败，等待 ${delay}ms 后重试 ${networkAttempt}/${REQUEST_RETRY_COUNT}：${message}`, {
+        attempt: networkAttempt,
+        max: REQUEST_RETRY_COUNT,
+        delayMs: delay,
+        url,
+      });
       await sleep(delay);
     }
   }
+  logError("PayRecord", `单页请求最终失败（网络重试 ${networkAttempt} 次 / 限流 ${rateLimitHits} 次）`, lastErr, {
+    url,
+    networkAttempt,
+    rateLimitHits,
+  });
   throw lastErr;
 }
 
@@ -180,6 +194,13 @@ export async function fetchRealPayRecordSnapshot(
   if (!session.biliSessdata) {
     throw new Error("SESSDATA 不能为空");
   }
+
+  const startedAt = Date.now();
+  logInfo("PayRecord", "开始拉取消费记录", {
+    mid: session.mid,
+    startNextId: _nextId ?? null,
+    cutoffTimestamp: cutoffTimestamp ?? null,
+  });
 
   // 页数上限仅防 next_id 异常打转的死循环，不是数据量上限（10000 页 × 50 条 = 50 万条）
   const MAX_PAGES = 10_000;
@@ -199,22 +220,30 @@ export async function fetchRealPayRecordSnapshot(
 
     // 安全检查：超过最大页数
     if (pageCount > MAX_PAGES) {
-      console.log(`[PayRecord] 已达到最大页数限制 ${MAX_PAGES}，停止翻页`);
+      logWarn("PayRecord", `已达到最大页数限制 ${MAX_PAGES}，停止翻页`, { total: allRecords.length });
       break;
     }
 
     const { url, cookie } = buildPayRecordUrl(session, nextId);
+    const pageStart = Date.now();
     const response = await fetchPayRecordPageWithRetry(url, cookie, () => {
       sawRateLimit = true;
     });
 
     if (response.code !== 0 || !response.data?.list) {
+      logError("PayRecord", `第${pageCount}页返回业务错误`, undefined, {
+        page: pageCount,
+        code: response.code,
+        message: response.message || "",
+        nextId: nextId ?? null,
+        url,
+      });
       throw new Error(response.message || "payRecord request failed");
     }
 
     const list = response.data.list;
     if (list.length === 0) {
-      console.log(`[PayRecord] 第${pageCount}页返回空列表，停止翻页`);
+      logInfo("PayRecord", `第${pageCount}页返回空列表，停止翻页`, { page: pageCount, total: allRecords.length });
       break;
     }
 
@@ -238,7 +267,10 @@ export async function fetchRealPayRecordSnapshot(
     }
     // Stop if we reached the retrospective cutoff
     if (reachedCutoff) {
-      console.log(`[PayRecord] 已回溯超过回溯窗口，停止翻页（增量+回溯完成）`);
+      logInfo("PayRecord", "已回溯超过回溯窗口，停止翻页（增量+回溯完成）", {
+        page: pageCount,
+        total: allRecords.length,
+      });
       break;
     }
 
@@ -246,7 +278,16 @@ export async function fetchRealPayRecordSnapshot(
     prevNextId = nextId;
     nextId = response.data.params?.next_id;
 
-    console.log(`[PayRecord] 第${pageCount}页获取完成，本页${list.length}条（新增${newCount}条），累计${allRecords.length}条，nextId=${nextId ?? "无"}`);
+    logInfo("PayRecord", `第${pageCount}页获取完成`, {
+      page: pageCount,
+      pageSize: list.length,
+      newCount,
+      total: allRecords.length,
+      nextId: nextId ?? null,
+      month,
+      rateLimited: sawRateLimit,
+      ms: Date.now() - pageStart,
+    });
 
     // 上报页级进度（WEB 端经 pay-record-progress 内存表 + 轮询抵达前端）
     // 只上报结构化字段，文案由前端遮罩统一拼「已下载m页（n条）」
@@ -257,19 +298,19 @@ export async function fetchRealPayRecordSnapshot(
 
     // 如果没有新记录，说明已经获取完所有数据
     if (newCount === 0) {
-      console.log(`[PayRecord] 无新增记录，停止翻页`);
+      logInfo("PayRecord", "无新增记录，停止翻页", { page: pageCount, total: allRecords.length });
       break;
     }
 
     // 如果 next_id 不再变化，说明已到末尾
     if (nextId === prevNextId) {
-      console.log(`[PayRecord] next_id 未变化，停止翻页`);
+      logWarn("PayRecord", "next_id 未变化，停止翻页", { page: pageCount, nextId: nextId ?? null });
       break;
     }
 
     // 如果返回记录数少于每页实际容量，说明是最后一页
     if (list.length < actualPageSize) {
-      console.log(`[PayRecord] 本页不足${actualPageSize}条，已到最后一页`);
+      logInfo("PayRecord", `本页不足${actualPageSize}条，已到最后一页`, { page: pageCount, pageSize: list.length });
       break;
     }
 
@@ -303,7 +344,13 @@ export async function fetchRealPayRecordSnapshot(
 
   const totalCoins = records.reduce((sum, record) => sum + record.totalCoins, 0);
 
-  console.log(`[PayRecord] 全部获取完成，共${pageCount}页，${records.length}条记录，${totalCoins}电池`);
+  logInfo("PayRecord", "全部获取完成", {
+    pages: pageCount,
+    records: records.length,
+    totalCoins,
+    rateLimited: sawRateLimit,
+    elapsedMs: Date.now() - startedAt,
+  });
 
   return {
     source: "real",

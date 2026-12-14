@@ -12,6 +12,7 @@
 import { getPlatform } from "./platform";
 import type { Platform } from "./platform/types";
 import { serverApiUrl } from "./server-api";
+import { clientError, clientLog } from "./client-log";
 
 function jsonResponse(data: unknown): Response {
   return new Response(JSON.stringify(data), {
@@ -73,7 +74,7 @@ export type FetchProgress = {
   probe?: boolean;
 };
 
-async function dispatchNative(
+async function dispatchNativeInner(
   platform: Platform,
   path: string,
   init?: RequestInit,
@@ -235,6 +236,30 @@ async function dispatchNative(
       } finally {
         clearTimeout(timer);
       }
+  }
+}
+
+/**
+ * 本地请求日志包装：桌面端整条数据链路都在客户端执行，服务端日志看不到，
+ * 这里把每次本地请求的开始/耗时/异常上报到服务端日志文件，
+ * 排查「重建数据后到底有没有发起拉取、卡在哪一步」时有据可查。
+ */
+async function dispatchNative(
+  platform: Platform,
+  path: string,
+  init?: RequestInit,
+  onProgress?: (p: FetchProgress) => void,
+): Promise<Response> {
+  const startedAt = Date.now();
+  const pathname = path.split("?")[0];
+  clientLog("Native", `请求开始 ${pathname}`, { path });
+  try {
+    const res = await dispatchNativeInner(platform, path, init, onProgress);
+    clientLog("Native", `请求结束 ${pathname}`, { ms: Date.now() - startedAt });
+    return res;
+  } catch (err) {
+    clientError("Native", `请求异常 ${pathname}`, err, { ms: Date.now() - startedAt });
+    throw err;
   }
 }
 

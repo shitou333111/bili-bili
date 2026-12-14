@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { validateAdminSession, getAdminSid } from "@/lib/auth/admin";
-import { readAdminConfig, writeAdminConfig, normalizeBlindBoxItem, normalizeOfficialEntryStyle, normalizeSpecialGiftItem, normalizeFirstScreenNotice, type AdminConfig, type SpecialGiftItem } from "@/lib/admin-config";
+import { readAdminConfig, writeAdminConfig, normalizeBlindBoxItem, normalizeOfficialEntryStyle, normalizeSpecialGiftItem, normalizeFirstScreenNotice, normalizeVoteConfig, type AdminConfig, type SpecialGiftItem } from "@/lib/admin-config";
 import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
 import { invalidateSynthTargets } from "@/lib/synth/targets";
 import { finalizeSynthActivities } from "@/lib/synth/hall";
@@ -34,6 +34,7 @@ export async function GET(request: Request) {
         simulator_activities: [],
         first_screen_notice: { enabled: false, title: "", content: "", revision: 0 },
         announcement: "",
+        vote: normalizeVoteConfig(undefined),
         faq: [],
         anchor_activity_materials: [],
         wechat_qr_url: "",
@@ -55,6 +56,7 @@ export async function GET(request: Request) {
       simulator_activities: adminConfig.simulator_activities ?? [],
       first_screen_notice: normalizeFirstScreenNotice(adminConfig.first_screen_notice),
       announcement: adminConfig.announcement ?? "",
+      vote: normalizeVoteConfig(adminConfig.vote),
       faq: adminConfig.faq ?? [],
       anchor_activity_materials: adminConfig.anchor_activity_materials ?? [],
       wechat_qr_url: adminConfig.wechat_qr_url ?? "",
@@ -122,6 +124,8 @@ export async function POST(request: Request) {
     real_activity_url: typeof body.real_activity_url === "string" ? body.real_activity_url : "",
     first_screen_notice: normalizeFirstScreenNotice(body.first_screen_notice),
     announcement: typeof body.announcement === "string" ? body.announcement : "",
+    // 帮助页投票卡片：显示开关 / 开启开关 / 主题 / 说明 / 按钮文字
+    vote: normalizeVoteConfig(body.vote),
     faq: Array.isArray(body.faq)
       ? body.faq
           .map((f: any) => ({ q: String(f?.q || ""), a: String(f?.a || "") }))

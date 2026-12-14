@@ -149,6 +149,10 @@ async function readLegacyAccount(): Promise<StoredBaoAccount | null> {
 /**
  * 监听账号池（按优先级：主账号 → 备用账号）。
  * 环境变量 BAO_COOKIE 优先级最高，设置后后台选择的账号不生效。
+ *
+ * 凭证来源：后台保存的 Cookie 快照（由客户端续期后主动上传，见 listener-credential.ts）。
+ * 服务端**不自行续期**——双端各持一个 refresh_token 同时刷新会互相轮换、把对方踢掉，
+ * 所以续期只由客户端负责，服务端只接收最新 Cookie。
  */
 export async function loadListenerAccountPool(): Promise<ListenerPoolEntry[]> {
   if (poolCache && Date.now() - poolCache.at < CACHE_MS) return poolCache.entries;
@@ -163,11 +167,15 @@ export async function loadListenerAccountPool(): Promise<ListenerPoolEntry[]> {
     (a): a is StoredBaoAccount => !!a,
   );
   if (stored.length) {
-    const entries = stored.map((a) => ({
-      cookie: a.cookie,
-      label: a.uname || `UID${a.uid || "?"}`,
-      source: a.source as BaoAccountSource,
-    }));
+    const entries = stored
+      .map((a) => ({
+        cookie: a.cookie,
+        label: a.uname || `UID${a.uid || "?"}`,
+        source: a.source as BaoAccountSource,
+      }))
+      // 同一账号可能既被配成主账号又有备用副本（去重后「切到备用账号」才有意义，
+      // 否则一份凭证失效就会被判"全部失效"而回退匿名）
+      .filter((e, i, arr) => arr.findIndex((x) => x.cookie === e.cookie) === i);
     poolCache = { at: Date.now(), entries };
     return entries;
   }

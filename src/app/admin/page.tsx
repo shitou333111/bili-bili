@@ -249,6 +249,8 @@ type AdminConfigData = {
   first_screen_notice: FirstScreenNoticeData;
   announcement: string;
   faq: FaqItemData[];
+  /** 帮助页投票卡片（显示开关 / 开启开关 / 主题 / 说明 / 按钮文字） */
+  vote: VoteConfigData;
   /** 主播活动素材（名字 + 链接地址），显示在「主播」页「其他」tab 顶部供预览/下载 */
   anchor_activity_materials: AnchorMaterialItemData[];
   /** 帮助页「扫码加入微信群」二维码图片链接（留空则回退 /feedback.jpg） */
@@ -263,6 +265,22 @@ type AdminConfigData = {
 type RedPocketGiftItemData = {
   id: number;
   name: string;
+};
+
+/** 帮助页投票卡片配置（管理员在 admin 页维护） */
+type VoteConfigData = {
+  /** 是否在帮助页显示投票卡片（不勾选则整卡不渲染） */
+  visible: boolean;
+  /** 是否开启投票（关闭后页面只显示「不可参加」） */
+  enabled: boolean;
+  /** 投票主题 */
+  title: string;
+  /** 主题说明 */
+  description: string;
+  /** 「赞成」按钮文字 */
+  yesText: string;
+  /** 「反对」按钮文字 */
+  noText: string;
 };
 
 /** admin「官方入场提示」条目：B站官方入场动画（视频 + 配套 JSON） */
@@ -509,6 +527,8 @@ export default function AdminPage() {
   const [simulatorCollapsed, setSimulatorCollapsed] = useState(true);
   const [synthesisCollapsed, setSynthesisCollapsed] = useState(true);
   const [faqCollapsed, setFaqCollapsed] = useState(true);
+  // 帮助页投票卡片配置：默认收起
+  const [voteCollapsed, setVoteCollapsed] = useState(true);
   const [materialsCollapsed, setMaterialsCollapsed] = useState(true);
   // 官方入场提示列表（名称/视频地址/JSON 地址）：默认收起
   const [officialEntryCollapsed, setOfficialEntryCollapsed] = useState(true);
@@ -738,6 +758,14 @@ export default function AdminPage() {
             revision: Math.max(0, Math.floor(Number(data.first_screen_notice?.revision) || 0)),
           },
           announcement: typeof data.announcement === "string" ? data.announcement : "",
+          vote: {
+            visible: data.vote?.visible === true,
+            enabled: data.vote?.enabled === true,
+            title: String(data.vote?.title ?? ""),
+            description: String(data.vote?.description ?? ""),
+            yesText: String(data.vote?.yesText ?? "") || "赞成",
+            noText: String(data.vote?.noText ?? "") || "反对",
+          },
           faq: Array.isArray(data.faq)
             ? data.faq.map((f: any) => ({ q: String(f?.q ?? ""), a: String(f?.a ?? "") }))
             : [],
@@ -2863,6 +2891,68 @@ export default function AdminPage() {
                 rows={3}
                 className="w-full resize-y rounded border border-black/10 px-2 py-1.5 text-xs focus:outline-none focus:border-black/30"
               />
+            </ConfigCard>
+
+            {/* 帮助页投票卡片（显示开关 / 开启开关 / 主题 / 说明 / 按钮文字） */}
+            <ConfigCard
+              title="帮助页投票"
+              collapsed={voteCollapsed}
+              onToggle={() => setVoteCollapsed((v) => !v)}
+              onSave={() => saveSection("vote", ["vote"])}
+              saved={savedSection === "vote"}
+            >
+              <p className="text-[10px] text-black/40">
+                显示在“帮助”页面公告下方的投票卡片。“显示”不勾选时整卡不显示；“开启”关闭后按钮区只显示“不可参加”。仅登录用户可参与，每个账号只能投一次、可随时更改选项。
+              </p>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                <label className="flex items-center gap-1.5 text-[11px] text-black/70">
+                  <input
+                    type="checkbox"
+                    checked={config.vote.visible}
+                    onChange={(e) => setConfig({ ...config, vote: { ...config.vote, visible: e.target.checked } })}
+                  />
+                  显示
+                </label>
+                <label className="flex items-center gap-1.5 text-[11px] text-black/70">
+                  <input
+                    type="checkbox"
+                    checked={config.vote.enabled}
+                    onChange={(e) => setConfig({ ...config, vote: { ...config.vote, enabled: e.target.checked } })}
+                  />
+                  开启（关闭后页面显示“不可参加”）
+                </label>
+              </div>
+              <input
+                value={config.vote.title}
+                onChange={(e) => setConfig({ ...config, vote: { ...config.vote, title: e.target.value } })}
+                maxLength={60}
+                placeholder="投票主题，例如：下期活动想看什么？"
+                className="w-full rounded border border-black/10 px-2 py-1.5 text-xs focus:outline-none focus:border-black/30"
+              />
+              <textarea
+                value={config.vote.description}
+                onChange={(e) => setConfig({ ...config, vote: { ...config.vote, description: e.target.value } })}
+                maxLength={500}
+                placeholder="主题说明（支持换行）"
+                rows={2}
+                className="w-full resize-y rounded border border-black/10 px-2 py-1.5 text-xs focus:outline-none focus:border-black/30"
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  value={config.vote.yesText}
+                  onChange={(e) => setConfig({ ...config, vote: { ...config.vote, yesText: e.target.value } })}
+                  maxLength={10}
+                  placeholder="“赞成”按钮文字"
+                  className="min-w-0 flex-1 rounded border border-black/10 px-2 py-1.5 text-xs focus:outline-none focus:border-black/30"
+                />
+                <input
+                  value={config.vote.noText}
+                  onChange={(e) => setConfig({ ...config, vote: { ...config.vote, noText: e.target.value } })}
+                  maxLength={10}
+                  placeholder="“反对”按钮文字"
+                  className="min-w-0 flex-1 rounded border border-black/10 px-2 py-1.5 text-xs focus:outline-none focus:border-black/30"
+                />
+              </div>
             </ConfigCard>
 
             {/* 帮助页常见问题（可折叠，默认折叠） */}

@@ -276,6 +276,35 @@ export type AnchorActivityMaterial = {
   url: string;
 };
 
+/** 帮助页投票卡片配置（管理员在 admin 页维护） */
+export type VoteConfig = {
+  /** 是否在帮助页显示投票卡片（不勾选则整卡不渲染） */
+  visible?: boolean;
+  /** 是否开启投票（关闭后页面只显示「不可参加」） */
+  enabled?: boolean;
+  /** 投票主题 */
+  title?: string;
+  /** 主题说明 */
+  description?: string;
+  /** 「赞成」按钮文字 */
+  yesText?: string;
+  /** 「反对」按钮文字 */
+  noText?: string;
+};
+
+/** 归一化投票配置（容错任意输入；幂等、不抛错） */
+export function normalizeVoteConfig(raw: unknown): VoteConfig {
+  const v = (raw ?? {}) as Record<string, unknown>;
+  return {
+    visible: v.visible === true,
+    enabled: v.enabled === true,
+    title: String(v.title ?? "").slice(0, 60),
+    description: String(v.description ?? "").slice(0, 500),
+    yesText: String(v.yesText ?? "").trim().slice(0, 10) || "赞成",
+    noText: String(v.noText ?? "").trim().slice(0, 10) || "反对",
+  };
+}
+
 export type AdminConfig = {
   current_activity_blind_box_ids: number[];
   blind_boxes: BlindBoxItem[];
@@ -290,6 +319,8 @@ export type AdminConfig = {
   simulator_activities?: SimulatorActivityConfig[];
   /** 帮助页顶部公告内容（管理员在 admin 页编辑，为空则不显示公告卡片） */
   announcement?: string;
+  /** 帮助页投票卡片（管理员在 admin 页编辑；visible=false 时整卡不显示） */
+  vote?: VoteConfig;
   /** 帮助页「常见问题」列表（管理员在 admin 页编辑，为空则不显示该卡片） */
   faq?: FaqItem[];
   /** 主播活动素材列表（管理员在 admin 页编辑，显示在「主播」页「其他」tab 顶部供预览/下载） */

@@ -10,6 +10,7 @@
 import { getPlatform } from "./platform";
 import type { Platform } from "./platform/types";
 import { serverApiUrl } from "./server-api";
+import { clientLog } from "./client-log";
 
 // ==================== 内部工具 ====================
 
@@ -186,7 +187,9 @@ export const accountApi = {
         return { code: -1, message: "未登录" };
       }
       const dataDir = `${await platform.getDataDir()}/uid_${session.mid}`;
+      clientLog("Rebuild", "开始重建（本地模式）", { mid: session.mid, dataDir });
       if (!(await platform.exists(dataDir))) {
+        clientLog("Rebuild", "数据目录不存在，无需清理", { mid: session.mid });
         return { code: 0, message: "数据目录不存在，无需清理" };
       }
       // 列出目录下文件，保留 account-info.json（含头像/昵称等元数据）
@@ -196,10 +199,15 @@ export const accountApi = {
       for (const f of toRemove) {
         await platform.unlink(`${dataDir}/${f}`);
       }
-      console.log(`[rebuildDatabase] 已删除 ${toRemove.length}/${allFiles.length} 个文件: ${toRemove.join(", ")}`);
+      clientLog("Rebuild", `本地已删除 ${toRemove.length}/${allFiles.length} 个数据文件`, {
+        mid: session.mid,
+        dir: dataDir,
+        removed: toRemove.join(","),
+      });
       return { code: 0, message: `已删除 ${toRemove.length} 个数据文件` };
     }
     // Web 模式：调用服务器 API 删除服务器上的用户数据文件
+    clientLog("Rebuild", "开始重建（服务器模式）");
     return webPost<{ code: number; message: string }>("/api/rebuild-database");
   },
 };

@@ -13,6 +13,7 @@ import { dateKeyForRange } from "@/lib/leaderboard-time";
 import { normalizeGiftRecord } from "@/lib/anchor-gifts-record";
 import { promises as fs } from "fs";
 import path from "path";
+import { logInfo, logWarn, logError } from "@/lib/server-log";
 
 export const dynamic = "force-dynamic";
 
@@ -86,7 +87,7 @@ async function checkAnchorHasRoom(mid: number): Promise<boolean> {
     if (!ok) return true;
     return !!room && room.roomId > 0;
   } catch (err) {
-    console.error(`[AnchorGifts] 检查房间失败，默认视为有房:`, err);
+    logError("AnchorGifts", "检查房间失败，默认视为有房", err, { mid });
     return true;
   }
 }
@@ -381,7 +382,12 @@ async function fetchGiftStreamPage(
     await paceRequest();
 
     if (page === 0) {
-      console.log(`[AnchorGifts][API] 请求 page=0 begin=${beginDate} end=${endDate} csrf=${csrf ? "***" : "(空)"} buvid=${buvidCookie ? "有" : "无"}`);
+      logInfo("AnchorGifts", "API 请求 page=0", {
+        begin: beginDate,
+        end: endDate,
+        csrf: csrf ? "***" : "(空)",
+        buvid: !!buvidCookie,
+      });
     }
 
     const response = await fetch(GIFT_STREAM_API, {
@@ -393,7 +399,12 @@ async function fetchGiftStreamPage(
 
     if (!response.ok) {
       const text = await response.text().catch(() => "");
-      console.error(`[AnchorGifts][API] HTTP ${response.status}: ${text.slice(0, 500)}`);
+      logError("AnchorGifts", `API HTTP ${response.status}`, undefined, {
+        page,
+        begin: beginDate,
+        end: endDate,
+        body: text.slice(0, 500),
+      });
       // 412 = 撞到出口 IP 的 WAF 配额（与凭证、通道无关）：按退避梯度重试同一请求
       if (response.status === 412) {
         if (attempt >= QUOTA_BACKOFF_MS.length) {
@@ -401,10 +412,14 @@ async function fetchGiftStreamPage(
           throw new Error(`412 限流：已退避重试 ${attempt} 次仍被拦截`);
         }
         const wait = QUOTA_BACKOFF_MS[attempt];
-        console.warn(
-          `[AnchorGifts] 撞到 B站 412 限流，退避 ${Math.round(wait / 1000)}s 后重试`
-          + `（第 ${attempt + 1}/${QUOTA_BACKOFF_MS.length} 次）：page=${page} begin=${beginDate}`,
-        );
+        logWarn("AnchorGifts", `撞到 B站 412 限流，退避 ${Math.round(wait / 1000)}s 后重试（第 ${attempt + 1}/${QUOTA_BACKOFF_MS.length} 次）`, {
+          page,
+          begin: beginDate,
+          end: endDate,
+          waitMs: wait,
+          attempt: attempt + 1,
+          maxBackoffs: QUOTA_BACKOFF_MS.length,
+        });
         await new Promise((r) => setTimeout(r, wait));
         continue;
       }
@@ -417,7 +432,17 @@ async function fetchGiftStreamPage(
       const listLen = result.data?.list?.length ?? 0;
       const totalPage = result.data?.total_page ?? -1;
       const totalCount = result.data?.total_count ?? -1;
-      console.log(`[AnchorGifts][API] 响应 page=0: code=${result.code} ready=${result.data?.ready ?? -1} message="${result.message}" total_page=${totalPage} total_count=${totalCount} list_len=${listLen} total_hamster=${result.data?.total_hamster ?? "?"}`);
+      logInfo("AnchorGifts", "API 响应 page=0", {
+        begin: beginDate,
+        end: endDate,
+        code: result.code,
+        ready: result.data?.ready ?? -1,
+        message: result.message,
+        totalPage,
+        totalCount,
+        listLen,
+        totalHamster: result.data?.total_hamster ?? null,
+      });
     }
     return result;
   }
@@ -772,22 +797,33 @@ async function confirmProbeNoRevenue(
 // ==================== GET Handler ====================
 
 export async function GET(request: Request) {
+  // 本轮开始时间戳：供收尾/异常日志计算已耗时
+  const startedAt = Date.now();
   // 认证：优先 cookie，fallback 到 query 参数（Tauri WebView 可能不发送 cookie）
   const url = new URL(request.url);
   const cookieHeader = request.headers.get("cookie") ?? "";
-  console.log(`[AnchorGifts] 收到请求, cookie header 长度: ${cookieHeader.length}`);
+  logInfo("AnchorGifts", "收到请求", {
+    cookieLen: cookieHeader.length,
+    probe: url.searchParams.get("probe") === "true",
+    refresh: url.searchParams.get("refresh") === "true",
+    fast: url.searchParams.get("fast") === "1",
+    offline: isOffline(url),
+    mid: url.searchParams.get("mid"),
+    ticket: url.searchParams.get("_t"),
+    startedAt,
+  });
   let sidMatch = cookieHeader.match(new RegExp(`${getSessionCookieName()}=([^;]+)`));
   let sid = sidMatch?.[1] ?? null;
   // fallback: query 参数 _sid
   if (!sid) {
     sid = url.searchParams.get("_sid") ?? null;
-    if (sid) console.log(`[AnchorGifts] 从 query 参数获取 sid: ${sid.substring(0, 8)}...`);
+    if (sid) logInfo("AnchorGifts", "从 query 参数获取 sid", { sid: `${sid.substring(0, 8)}...` });
   }
-  console.log(`[AnchorGifts] sid 匹配: ${sid ? sid.substring(0, 8) + "..." : "(null)"}`);
+  logInfo("AnchorGifts", "sid 匹配", { sid: sid ? `${sid.substring(0, 8)}...` : "(null)" });
   const session = await getActiveSessionFromCookie(sid);
 
   if (!session) {
-    console.log(`[AnchorGifts] 未找到 session，需要重新登录`);
+    logInfo("AnchorGifts", "未找到 session，需要重新登录");
     return NextResponse.json(
       { code: 0, message: "needs-relogin", data: null },
       { status: 200 },
@@ -814,7 +850,7 @@ export async function GET(request: Request) {
   if (!localOnly && !isServerAccount) {
     const credentialResult = await ensureValidCredential(session);
     if (!credentialResult.valid) {
-      console.log(`[AnchorGifts] B站凭证失效，需要重新登录`);
+      logWarn("AnchorGifts", "B站凭证失效，需要重新登录", { mid: session.mid });
       return NextResponse.json(
         { code: 0, message: "needs-relogin", data: null },
         { status: 200 },
@@ -825,7 +861,19 @@ export async function GET(request: Request) {
   const validSession = session;
   const biliCookie = localOnly || isServerAccount ? "" : buildCookieHeader(session);
   const csrf = biliCookie.match(/bili_jct=([a-f0-9]+)/)?.[1] || "";
-  console.log(`[AnchorGifts] 认证通过${offline ? " (离线模式，使用本地缓存)" : ""}: mid=${validSession.mid} uname=${validSession.uname} csrf=${csrf ? "***" : "(空)"} cookie_len=${biliCookie.length}`);
+  logInfo("AnchorGifts", `认证通过${offline ? " (离线模式，使用本地缓存)" : ""}`, {
+    mid: validSession.mid,
+    uname: validSession.uname,
+    csrf: csrf ? "***" : "(空)",
+    cookieLen: biliCookie.length,
+    offline,
+    localOnly,
+    probe,
+  });
+
+  // 记录/页数计数放在 try 外：最外层 catch 也能输出"已拉到多少条"的上下文（仅日志用途，不参与业务）
+  let allRecords: GiftRecord[] = [];
+  let fetchedNewPages = 0;
 
   try {
     // 每轮开始清空"限流"标记，只反映本轮是否撞到 412（与客户端 anchor-gifts-client 一致）
@@ -835,8 +883,8 @@ export async function GET(request: Request) {
     // 读取已有记录和元数据（合并存储）
     const { records: existingRecords, meta } = await readRecordsWithMeta(validSession.mid, validSession.uname);
 
-    let allRecords = existingRecords;
-    let fetchedNewPages = 0;
+    allRecords = existingRecords;
+    fetchedNewPages = 0;
     // 本次探测是否判定该账号无收益（置位后随响应带回，前端据此立即隐藏主播页）
     let markedNoRevenue = false;
     // 本轮结束时生效的 noRevenue 结论：以本轮首探结果覆盖历史标记。
@@ -880,22 +928,43 @@ export async function GET(request: Request) {
             if (result.code === 0) return result;
             // code=1301000 实测语义是"参数/时间窗错误"（如超过 31 天窗口），并非"数据已过期"——直接返回，不重试
             if (result.code === 1301000) {
-              console.log(`[AnchorGifts] ${begin}~${end} 第${page}页 code=1301000 参数/时间窗错误，跳过该月`);
+              logInfo("AnchorGifts", "code=1301000 参数/时间窗错误，跳过该月", { begin, end, page });
               return result;
             }
             // 其他API错误：指数退避（减半基础，避免等待过久）
             const delay = 500 * Math.pow(2, attempt);
-            console.error(`[AnchorGifts] ${begin}~${end} 第${page}页 API错误 code=${result.code}，等待${delay}ms后重试${attempt + 1}/${totalAttempts}`);
+            logError("AnchorGifts", `第${page}页 API错误，等待${delay}ms后重试${attempt + 1}/${totalAttempts}`, undefined, {
+              begin,
+              end,
+              page,
+              code: result.code,
+              delayMs: delay,
+              attempt: attempt + 1,
+              totalAttempts,
+            });
             if (attempt < maxRetries) await new Promise(r => setTimeout(r, delay));
           } catch (err: any) {
             // 412 → 配额窗口已满：同窗口内重试必定继续 412，立即跳出（不再冷却等待），交上层收尾
             if (err?.message?.includes("412") || _quotaHitThisRun) {
               _quotaHitThisRun = true;
-              console.warn(`[AnchorGifts] ${begin}~${end} 第${page}页 触发412配额窗口已满，立即放弃重试${attempt + 1}/${totalAttempts}`);
+              logWarn("AnchorGifts", `第${page}页 触发412配额窗口已满，立即放弃重试${attempt + 1}/${totalAttempts}`, {
+                begin,
+                end,
+                page,
+                attempt: attempt + 1,
+                totalAttempts,
+              });
               break;
             }
             const delay = 500 * Math.pow(2, attempt);
-            console.error(`[AnchorGifts] ${begin}~${end} 第${page}页请求失败，等待${delay}ms后重试${attempt + 1}/${totalAttempts}:`, err);
+            logError("AnchorGifts", `第${page}页请求失败，等待${delay}ms后重试${attempt + 1}/${totalAttempts}`, err, {
+              begin,
+              end,
+              page,
+              delayMs: delay,
+              attempt: attempt + 1,
+              totalAttempts,
+            });
             if (attempt < maxRetries) await new Promise(r => setTimeout(r, delay));
           }
         }
@@ -905,14 +974,22 @@ export async function GET(request: Request) {
       // 第0页：total_page 有意义，total_page=0 需结合 ready 区分"可信空"与"未就绪伪空"（见下）
       // page=0 使用更多重试次数（5次），避免因网络波动丢失整个月份
       // 探测阶段（首探/历史尽头探测）已拿到该月 page0 时直接复用，跳过请求与重试，避免重复请求
+      const page0Start = Date.now();
       let firstPage = cachedFirstPage ?? await fetchPageWithRetry(0, PAGE0_RETRY_COUNT);
+      const page0Ms = cachedFirstPage ? 0 : Date.now() - page0Start;
       if (!firstPage) {
+        logWarn("AnchorGifts", "第0页获取失败（已重试），抛出 MonthFetchError 终止该月", {
+          begin,
+          end,
+          page: 0,
+          retries: PAGE0_RETRY_COUNT,
+        });
         throw new MonthFetchError(begin, end, "第0页获取失败（已重试），终止以避免数据缺失");
       }
 
       // code=1301000（参数/时间窗错误，如超过 31 天窗口）：按既有行为跳过该月
       if (firstPage.code === 1301000) {
-        console.log(`[AnchorGifts] ${begin}~${end} code=1301000 message="${firstPage.message}"（参数/时间窗错误），跳过该月`);
+        logInfo("AnchorGifts", `code=1301000 message="${firstPage.message}"（参数/时间窗错误），跳过该月`, { begin, end, code: 1301000 });
         return { records, pages: 0 };
       }
 
@@ -935,7 +1012,12 @@ export async function GET(request: Request) {
             firstPage = retried;
             totalPages = firstPage.data?.total_page ?? 0;
             if (totalPages > 0) {
-              console.log(`[AnchorGifts] ${begin}~${end} 伪空重试恢复：total_page=${totalPages} total_hamster=${firstPage.data?.total_hamster ?? "?"}，继续`);
+              logInfo("AnchorGifts", "伪空重试恢复，继续", {
+                begin,
+                end,
+                totalPages,
+                totalHamster: firstPage.data?.total_hamster ?? null,
+              });
             }
             break;
           }
@@ -944,18 +1026,38 @@ export async function GET(request: Request) {
       if (totalPages === 0) {
         if (firstPage.data?.ready === 1) {
           // ready=1 的可信空：这才可以判定"可疑空月份"（empty=true，交给上层用 empty_counts 决定是否补拉）
-          console.log(`[AnchorGifts] ${begin}~${end} 空月份：${retryEmpty ? "复查后仍 total_page=0 且 ready=1" : "ready=1 可信空（不在伪空复查范围内）"}（标记 empty，交由上层判定）`);
+          logInfo("AnchorGifts", `空月份：${retryEmpty ? "复查后仍 total_page=0 且 ready=1" : "ready=1 可信空（不在伪空复查范围内）"}（标记 empty，交由上层判定）`, {
+            begin,
+            end,
+            retryEmpty,
+            ready: firstPage.data?.ready,
+          });
           return { records: [], pages: 0, ready: firstPage.data?.ready, empty: true };
         }
         // 等待 300 秒后数据仍未就绪（ready≠1）：没有任何可信结论，绝不可当空。
         // 抛 MonthFetchError（非 partial）→ 上层记 unknownStarts / empty_counts 钉住 end_date，下轮补拉。
-        console.warn(`[AnchorGifts] ${begin}~${end} ready=0 未就绪：等待 300 秒后仍未就绪，本轮不判空，留待下轮补拉`);
+        logWarn("AnchorGifts", "ready=0 未就绪：等待 300 秒后仍未就绪，抛出 MonthFetchError，本轮不判空留待下轮补拉", {
+          begin,
+          end,
+          page: 0,
+          readyChecks: READY_RETRY_AT_SEC.length,
+        });
         throw new MonthFetchError(begin, end, "ready=0 未就绪（等待 300 秒后仍未就绪）");
       }
 
       const listLen = firstPage.data?.list?.length ?? 0;
       const ready = firstPage.data?.ready;
-      console.log(`[AnchorGifts] ${begin}~${end} 第0页: total_pages=${totalPages} total_hamster=${totalHamster} list_len=${listLen}`);
+      logInfo("AnchorGifts", "第0页获取成功", {
+        begin,
+        end,
+        page: 0,
+        totalPages,
+        totalHamster,
+        listLen,
+        ready,
+        ms: page0Ms,
+        cached: !!cachedFirstPage,
+      });
 
       // 第0页的数据
       if (listLen > 0) {
@@ -974,7 +1076,14 @@ export async function GET(request: Request) {
         for (const r of existingRecords) if (r.time.startsWith(ym)) haveThisMonth++;
         if (haveThisMonth > 0) {
           startPage = Math.max(1, Math.floor(haveThisMonth / API_PAGE_SIZE) - 2);
-          console.log(`[AnchorGifts] ${begin}~${end} 断点续拉：本地已有 ${haveThisMonth} 条（约 ${Math.ceil(haveThisMonth / API_PAGE_SIZE)} 页），从第 ${startPage} 页继续（共 ${totalPages} 页）`);
+          logInfo("AnchorGifts", "断点续拉", {
+            begin,
+            end,
+            haveThisMonth,
+            approxPages: Math.ceil(haveThisMonth / API_PAGE_SIZE),
+            startPage,
+            totalPages,
+          });
         }
       }
       let stoppedEarly = false;
@@ -982,6 +1091,14 @@ export async function GET(request: Request) {
         // 已撞到配额窗口（412）：停止剩余翻页（不再发请求空转），按"部分完成"抛出（partial=true）
         // 交给上层记为待补拉月份，下轮由"月份内断点续拉"从缺失页继续
         if (_quotaHitThisRun) {
+          logWarn("AnchorGifts", "412 配额窗口已满（翻页中断），抛出 MonthFetchError（partial）", {
+            begin,
+            end,
+            page: p,
+            backoffs: QUOTA_BACKOFF_MS.length,
+            partial: true,
+            _quotaHitThisRun,
+          });
           throw new MonthFetchError(begin, end, "412 配额窗口已满（翻页中断）", true);
         }
         // 连续匹配检测（有已有数据时启用）
@@ -994,19 +1111,41 @@ export async function GET(request: Request) {
             return (existingKeyCounter.get(key) ?? 0) > 0;
           });
           if (allMatch) {
-            console.log(`[AnchorGifts] ${begin}~${end} 连续 ${CONSECUTIVE_MATCH_THRESHOLD} 条匹配已有数据，停止翻页（已获取 ${records.length} 条）`);
+            logInfo("AnchorGifts", `连续 ${CONSECUTIVE_MATCH_THRESHOLD} 条匹配已有数据，停止翻页`, {
+              begin,
+              end,
+              threshold: CONSECUTIVE_MATCH_THRESHOLD,
+              fetched: records.length,
+            });
             stoppedEarly = true;
             break;
           }
         }
 
         // 请求间隔统一由 fetchGiftStreamPage 内的全局节拍器控制（与并发度解耦），此处不再单独 sleep
+        const pageStart = Date.now();
         const pageResult = await fetchPageWithRetry(p);
+        const pageMs = Date.now() - pageStart;
         if (pageResult?.data?.list) {
+          logInfo("AnchorGifts", "翻页获取成功", {
+            begin,
+            end,
+            page: p,
+            count: pageResult.data.list.length,
+            ms: pageMs,
+          });
           if (pageResult.data.list.length > 0) {
             records.push(...pageResult.data.list);
           }
         } else {
+          logWarn("AnchorGifts", `第${p}页获取失败（已重试），抛出 MonthFetchError（partial）终止以避免数据缺失`, {
+            begin,
+            end,
+            page: p,
+            retries: PAGE_RETRY_COUNT,
+            ms: pageMs,
+            partial: true,
+          });
           throw new MonthFetchError(begin, end, `第${p}页获取失败（已重试），终止以避免数据缺失`, true);
         }
       }
@@ -1063,7 +1202,10 @@ export async function GET(request: Request) {
       // 历史缺失自愈：无论 probe 与否都强制全量重扫一次（否则下一次 end_date 推进会让
       // 更早历史永久不可达）。仅命中旧版损坏特征时触发，scan_from 写入后不再重复。
       if (needsSelfHealFullScan()) {
-        console.warn(`[AnchorGifts] 历史缺失自愈：end_date=${meta?.end_date} 但本地记录仅跨极少月份，改为从保留边界 ${fullBeginDate} 全量重扫`);
+        logWarn("AnchorGifts", "历史缺失自愈：本地记录仅跨极少月份，改为从保留边界全量重扫", {
+          endDate: meta?.end_date ?? "",
+          fullBeginDate,
+        });
         return fullBeginDate;
       }
       if (probe) {
@@ -1081,22 +1223,26 @@ export async function GET(request: Request) {
               const yesD = parseDateStr(yesterdayStr);
               const diffDays = Math.round((yesD.getTime() - endD.getTime()) / 86400000);
               if (diffDays >= 0 && diffDays <= 30) {
-                console.warn(`[AnchorGifts] 保底回退：end_date=${meta.end_date}(距昨天${diffDays}天)但现有0条记录，视为被错误推进，改为从${fullBeginDate}全量拉取`);
+                logWarn("AnchorGifts", "保底回退：end_date 已被错误推进但现有0条记录，改为从保留边界全量拉取", {
+                  endDate: meta.end_date,
+                  diffDays,
+                  fullBeginDate,
+                });
                 forceFullScan = true;
               }
             } catch { /* parseDateStr 异常则不回退，走原逻辑 */ }
           }
           if (!forceFullScan) {
-            console.log(`[AnchorGifts] 起始日期：使用 end_date=${meta.end_date}${refresh ? " (用户手动触发)" : ""}`);
+            logInfo("AnchorGifts", `起始日期：使用 end_date${refresh ? " (用户手动触发)" : ""}`, { startDate: meta.end_date, refresh });
             return meta.end_date;
           }
         }
-        console.log(`[AnchorGifts] 起始日期=${fullBeginDate}（全量扫描）${refresh ? " (用户手动触发)" : ""}`);
+        logInfo("AnchorGifts", `起始日期=${fullBeginDate}（全量扫描）${refresh ? " (用户手动触发)" : ""}`, { startDate: fullBeginDate, refresh });
         return fullBeginDate;
       }
       // 非登录（冷启动/绿色刷新）：仅增量追赶，绝不全量探测
       if (meta?.end_date && existingRecords.length > 0) {
-        console.log(`[AnchorGifts] 起始日期：使用 end_date=${meta.end_date}${refresh ? " (用户手动触发)" : ""}`);
+        logInfo("AnchorGifts", `起始日期：使用 end_date${refresh ? " (用户手动触发)" : ""}`, { startDate: meta.end_date, refresh });
         return meta.end_date;
       }
       if (existingRecords.length > 0) {
@@ -1117,7 +1263,11 @@ export async function GET(request: Request) {
 
     if (localOnly) {
       // 本地直出（fast 或离线模式）：不抓取 B 站，仅使用本地缓存记录
-      console.log(`[AnchorGifts] ${fast ? "fast" : "离线"}模式，使用本地缓存 ${existingRecords.length} 条记录`);
+      logInfo("AnchorGifts", `${fast ? "fast" : "离线"}模式，跳过 B站 抓取，使用本地缓存`, {
+        fast,
+        offline,
+        records: existingRecords.length,
+      });
       allRecords = existingRecords.sort((a, b) => b.time.localeCompare(a.time));
       fetchedNewPages = 0;
     } else if (meta?.noRevenue && !probe) {
@@ -1125,22 +1275,31 @@ export async function GET(request: Request) {
       // 与冷启动、绿色刷新一致：不再重复探测，仅使用本地已有（通常为空）记录计算统计。
       // probe=true（扫码登录/保底重探）时不跳过：历史误判的 noRevenue 需要借重探自愈，
       // 若重探发现数据，下方收尾会以本轮结论覆盖清除该标记。
-      console.log(`[AnchorGifts] ${validSession.mid} 已标记无收益，跳过收益记录拉取（仅用本地 ${existingRecords.length} 条记录）`);
+      logInfo("AnchorGifts", "已标记无收益（noRevenue），跳过收益记录拉取", {
+        mid: validSession.mid,
+        records: existingRecords.length,
+      });
       allRecords = existingRecords.sort((a, b) => b.time.localeCompare(a.time));
       fetchedNewPages = 0;
     } else if (skipFetch) {
       // 非登录（冷启动/绿色刷新）且无数据基线：不做全量探测，仅用本地已有记录计算统计。
       // 该账号的全量探测只在下次扫码登录（probe=true）时触发，或在"重建数据"时重新进行。
-      console.log(`[AnchorGifts] ${validSession.mid} 非登录且无数据基线，跳过收益记录拉取（仅用本地 ${existingRecords.length} 条记录）`);
+      logInfo("AnchorGifts", "非登录且无数据基线，跳过收益记录拉取", {
+        mid: validSession.mid,
+        records: existingRecords.length,
+      });
       allRecords = existingRecords.sort((a, b) => b.time.localeCompare(a.time));
       fetchedNewPages = 0;
     } else if (startDate > yesterdayStr) {
-      console.log(`[AnchorGifts] 无需获取，startDate=${startDate} > yesterdayStr=${yesterdayStr}`);
+      logInfo("AnchorGifts", "无需获取：startDate 晚于昨天", { startDate, yesterdayStr });
       fetchedNewPages = 0;
     } else if (!(await checkAnchorHasRoom(validSession.mid))) {
       // 无直播间（非主播）：跳过整个收益拉取，仅使用本地已有记录计算统计。
       // 大多数用户并非主播，避免为完全无收益数据的账号做几十个月的翻页/重试。
-      console.log(`[AnchorGifts] ${validSession.mid} 无直播间，跳过收益记录拉取（仅用本地 ${existingRecords.length} 条记录）`);
+      logInfo("AnchorGifts", "无直播间（非主播），跳过收益记录拉取", {
+        mid: validSession.mid,
+        records: existingRecords.length,
+      });
       allRecords = existingRecords.sort((a, b) => b.time.localeCompare(a.time));
       fetchedNewPages = 0;
     } else {
@@ -1148,6 +1307,11 @@ export async function GET(request: Request) {
       const buvidCookie = await getBuvidCookie().catch(() => "");
 
       const chunks = generateMonthChunks(startDate, yesterdayStr); // 升序
+      logInfo("AnchorGifts", "月份块生成完成", {
+        startDate,
+        yesterdayStr,
+        chunkCount: chunks.length,
+      });
       /** 单个月的探明结论：data=有数据；empty=已确认无数据；unknown=未得到可信结论。 */
       type MonthStatus = "data" | "empty" | "unknown";
       const monthPlan = new Map<string, MonthStatus>();
@@ -1178,7 +1342,14 @@ export async function GET(request: Request) {
         // 首探压低速率（与客户端一致）：一次探完全部月份是本轮请求最密集的时段，
         // 且跑在最前面——连发极易踩中 B站 软限流（各月份被静默返回伪空），整轮"是否有收益"
         // 的结论就会是错的并被永久写成 noRevenue。探测结束即恢复原速率，不影响后续翻页。
-        console.log(`[AnchorGifts] ${validSession.mid} 首探：一次探测全部 ${chunks.length} 个月（${startDate} ~ ${yesterdayStr}）（全月并行 · 请求受 ${PROBE_MAX_RATE}req/s 节拍限制）`);
+        logInfo("AnchorGifts", "首探开始：一次探测全部月份（全月并行）", {
+          mid: validSession.mid,
+          months: chunks.length,
+          startDate,
+          yesterdayStr,
+          concurrency: chunks.length,
+          rate: PROBE_MAX_RATE,
+        });
         _rateOverride = PROBE_MAX_RATE;
         let probeResults: Array<Awaited<ReturnType<typeof probeMonthOnce>>>;
         try {
@@ -1196,19 +1367,28 @@ export async function GET(request: Request) {
           if (r.firstPage) probedFirstPage.set(chunks[i].start, r.firstPage);
           // 三态区分：探测失败 / 凭证失效 = 未知（既不算有数据、也绝不算空），该月会被翻页阶段重试；
           // 只有"拿到可信响应（code=0 且 ready=1）且 total_page=0"才是空月份。
-          if (r.failed || r.credentialExpired) recordMonth(chunks[i].start, "unknown");
-          else if (r.hasData) recordMonth(chunks[i].start, "data");
-          else recordMonth(chunks[i].start, "empty");
+          const status: MonthStatus = r.failed || r.credentialExpired ? "unknown" : r.hasData ? "data" : "empty";
+          recordMonth(chunks[i].start, status);
+          logInfo("AnchorGifts", "首探月度结论", {
+            month: chunks[i].start,
+            status,
+            totalPage: r.firstPage?.data?.total_page ?? null,
+            totalCount: r.firstPage?.data?.total_count ?? null,
+            failInfo: r.failInfo ?? (r.credentialExpired ? "凭证失效" : undefined),
+          });
         });
         // 有月份探测未得到可信结论（网络/限流持续失败、凭证失效）时不判无收益，继续走正常全量抓取。
         const probeFailedList = probeResults
           .map((r, i) => ({ r, start: chunks[i].start }))
           .filter((x) => x.r.failed || x.r.credentialExpired);
         if (probeFailedList.length > 0) {
-          console.warn(
-            `[AnchorGifts] 首探有 ${probeFailedList.length}/${chunks.length} 个月未得到可信结论，不判无收益，继续全量抓取；失败明细：`
-            + probeFailedList.map((x) => `${x.start}(${x.r.failInfo ?? (x.r.credentialExpired ? "凭证失效" : "未知")})`).join("，"),
-          );
+          logWarn("AnchorGifts", `首探有 ${probeFailedList.length}/${chunks.length} 个月未得到可信结论，不判无收益，继续全量抓取`, {
+            failedCount: probeFailedList.length,
+            totalMonths: chunks.length,
+            details: probeFailedList
+              .map((x) => `${x.start}(${x.r.failInfo ?? (x.r.credentialExpired ? "凭证失效" : "未知")})`)
+              .join("，"),
+          });
         }
         if (probeFailedList.length === 0 && probeResults.every((r) => !r.hasData)) {
           // 不直接判无收益：B站冷缓存/未就绪窗口会把有数据的月份静默返回
@@ -1218,6 +1398,10 @@ export async function GET(request: Request) {
           const confirmSamples = chunks.slice(-Math.min(3, chunks.length));
           const confirm = await confirmProbeNoRevenue(biliCookie, csrf, buvidCookie, confirmSamples);
           if (confirm.credentialExpired) {
+            logWarn("AnchorGifts", "抽样复核期间凭证失效，提前返回 needs-relogin", {
+              mid: validSession.mid,
+              samples: confirmSamples.length,
+            });
             return NextResponse.json({ code: 0, message: "needs-relogin", data: null }, { status: 200 });
           }
           if (confirm.confirmed) {
@@ -1230,19 +1414,40 @@ export async function GET(request: Request) {
               empty_counts: {},
               noRevenue: true,
             });
-            console.log(`[AnchorGifts] ${validSession.mid} 首探短路：抽样二次确认全部 ${chunks.length} 个月均无数据，标记 noRevenue 并终止扫描`);
+            logInfo("AnchorGifts", "首探短路：抽样二次确认全部无数据，标记 noRevenue 并终止扫描", {
+              mid: validSession.mid,
+              months: chunks.length,
+              samples: confirmSamples.length,
+              confirmed: true,
+            });
           } else {
-            console.log(`[AnchorGifts] ${validSession.mid} 首探虽全部为空，但抽样二次确认未通过（疑似未就绪伪空/异常 code），不判无收益，继续全量抓取`);
+            logInfo("AnchorGifts", "首探虽全部为空，但抽样二次确认未通过（疑似未就绪伪空/异常 code），不判无收益，继续全量抓取", {
+              mid: validSession.mid,
+              samples: confirmSamples.length,
+              confirmed: false,
+            });
           }
         }
         // 首探给出了结论（无论是否标记 noRevenue），以本轮结论覆盖历史标记：
         // 发现数据 → 清除历史误判的 noRevenue；确认无收益 → 保持/置位。
         effectiveNoRevenue = markedNoRevenue;
+
+        // 首探后给出的月份三态分布（data/empty/unknown），一眼看出本轮结论是否可信
+        const probePlanStat = { data: 0, empty: 0, unknown: 0 };
+        for (const s of monthPlan.values()) probePlanStat[s]++;
+        logInfo("AnchorGifts", "首探阶段结束，月份结论统计", { ...probePlanStat, total: chunks.length });
       }
 
       // 执行顺序：从旧到新。数据起止范围已由首探实测确定，不再需要"从新到旧 + 连续空月份
       // 提前终止"的启发式；顺序推进更符合"按时间补齐历史"的直觉，日志也更好读。
-      console.log(`[AnchorGifts] 获取数据: ${startDate} ~ ${yesterdayStr}, 共${chunks.length}个月, 速率=${TARGET_RATE}req/s 并发度=${MONTH_CONCURRENCY}（从旧到新）${buvidCookie ? ", buvid=有" : ", buvid=无"}`);
+      logInfo("AnchorGifts", "获取数据", {
+        startDate,
+        yesterdayStr,
+        months: chunks.length,
+        rate: TARGET_RATE,
+        concurrency: MONTH_CONCURRENCY,
+        buvid: !!buvidCookie,
+      });
 
       // 伪空重试（total_page=0 时按递增间隔复查，识别软限流假空）的适用范围：
       // 首探已给出完整的月份分布时，只对"有数据月份之间的空档"复查——中段断档才可疑；
@@ -1277,6 +1482,13 @@ export async function GET(request: Request) {
       // skipFetch 为 true 表示首探已判定该账号无收益并落盘：整个抓取循环跳过（见下方收尾分支）。
       for (let b = 0; b < chunks.length && !aborted && !skipFetch; b += MONTH_CONCURRENCY) {
         const batch = Array.from({ length: Math.min(MONTH_CONCURRENCY, chunks.length - b) }, (_, k) => b + k);
+        const batchNo = Math.floor(b / MONTH_CONCURRENCY) + 1;
+        const batchTotal = Math.ceil(chunks.length / MONTH_CONCURRENCY);
+        logInfo("AnchorGifts", `第 ${batchNo}/${batchTotal} 批抓取开始`, {
+          batchNo,
+          batchTotal,
+          months: batch.map((i) => chunks[i].start),
+        });
         const batchOut = await runWithConcurrency(batch, MONTH_CONCURRENCY, async (idx) => {
           const chunk = chunks[idx];
           // 首探已确认无数据的月份：直接跳过，不再翻页——省掉一次无用请求。
@@ -1284,7 +1496,7 @@ export async function GET(request: Request) {
           if (monthPlan.get(chunk.start) === "empty") {
             return { records: [], pages: 0, empty: true };
           }
-          console.log(`[AnchorGifts] 获取分段: ${chunk.start} ~ ${chunk.end}`);
+          logInfo("AnchorGifts", "获取分段", { begin: chunk.start, end: chunk.end });
           try {
             return await fetchRange(chunk.start, chunk.end, existingKeyCounter, buvidCookie, (meta?.empty_counts?.[chunk.start] ?? 0) < 1, probedFirstPage.get(chunk.start), shouldRetryEmptyMonth(chunk.start));
           } catch (err) {
@@ -1292,7 +1504,12 @@ export async function GET(request: Request) {
             // 而 end_date 一旦被钉在失败月份，那段历史就永久不可达（历史数据缺失的根因）。
             if (err instanceof MonthFetchError) {
               const isPartial = err.partial;
-              console.warn(`[AnchorGifts] ${chunk.start}~${chunk.end} 获取失败（${isPartial ? "翻页中断" : "page0 失败"}，失败原因：${err.message}），${isPartial ? "记为待补拉月份" : "记为未知月份"}，继续扫描更晚月份`);
+              logWarn("AnchorGifts", `获取失败（${isPartial ? "翻页中断" : "page0 失败"}，失败原因：${err.message}），${isPartial ? "记为待补拉月份" : "记为未知月份"}，继续扫描更晚月份`, {
+                begin: chunk.start,
+                end: chunk.end,
+                partial: isPartial,
+                reason: err.message,
+              });
               if (isPartial) {
                 partialStarts.push(chunk.start);
                 // 翻页被打断但 page0 已成功 = 该月确实有数据，要计入"有数据月份"，
@@ -1310,7 +1527,11 @@ export async function GET(request: Request) {
         if (batchOut.firstError) {
           // 非 MonthFetchError 的意外错误：保守中断本轮（end_date 保持本次起始日期）
           firstError = batchOut.firstError;
-          console.error(`[AnchorGifts] 获取出现意外错误: ${firstError.message}，保守中断并保持 end_date=${startDate}`);
+          logError("AnchorGifts", `获取出现意外错误，保守中断并保持 end_date=${startDate}`, firstError, {
+            startDate,
+            batchNo,
+            elapsedMs: Date.now() - startedAt,
+          });
           aborted = true;
           break;
         }
@@ -1342,24 +1563,56 @@ export async function GET(request: Request) {
           }
         }
 
+        // 本批结束：汇总当前 unknownStarts / partialStarts，便于定位是哪一批在失败
+        logInfo("AnchorGifts", `第 ${batchNo}/${batchTotal} 批抓取结束`, {
+          batchNo,
+          batchTotal,
+          unknownCount: unknownStarts.length,
+          partialCount: partialStarts.length,
+          unknownStarts,
+          partialStarts,
+        });
+
         // 412 退避用完仍被拦截：判定出口 IP 被持续限流，本轮收尾。
         // end_date 保持本轮起点，未知/待补拉月份已计入 empty_counts，用户下次刷新可续拉。
         if (_quotaHitThisRun) {
           const pending = countPendingMonths(chunks, [...partialStarts, ...unknownStarts]);
-          console.warn(`[AnchorGifts] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${pending} 个月份，请稍后手动刷新续拉（速率由服务器端固定档位决定，只能等待恢复）`);
+          logWarn("AnchorGifts", "已退避重试仍被 412 限流，本轮收尾，稍后手动刷新续拉（速率由服务器端固定档位决定，只能等待恢复）", {
+            backoffs: QUOTA_BACKOFF_MS.length,
+            records: allRecords.length,
+            pending,
+            startDate,
+          });
           aborted = true;
           break;
         }
 
         // 单轮未知月份过多（连首页都拿不到）→ 保守中断本轮
         if (unknownStarts.length >= MAX_UNKNOWN_MONTHS_PER_RUN) {
-          console.warn(`[AnchorGifts] 本轮已有 ${unknownStarts.length} 个月份获取失败（≥${MAX_UNKNOWN_MONTHS_PER_RUN}），保守中断并保持 end_date=${startDate}`);
+          logWarn("AnchorGifts", "本轮未知月份过多，保守中断并保持 end_date 不推进", {
+            unknownCount: unknownStarts.length,
+            limit: MAX_UNKNOWN_MONTHS_PER_RUN,
+            startDate,
+          });
           aborted = true;
           break;
         }
       }
 
       allRecords = existingRecords.sort((a, b) => b.time.localeCompare(a.time));
+
+      // 本轮月份结论三态统计（data=有数据 / empty=确认无数据 / unknown=未得到结论）
+      const fetchPlanStat = { data: 0, empty: 0, unknown: 0 };
+      for (const s of monthPlan.values()) fetchPlanStat[s]++;
+      logInfo("AnchorGifts", "抓取阶段结束，月份结论统计", {
+        ...fetchPlanStat,
+        total: chunks.length,
+        aborted,
+        skipFetch,
+        unknownStarts,
+        partialStarts,
+        elapsedMs: Date.now() - startedAt,
+      });
 
       const prevTotalPage = meta?.total_page ?? 0;
       // 首个有数据月份下标（取自 monthPlan 的实测结论，而非"本次是否取到新记录"）：
@@ -1416,7 +1669,12 @@ export async function GET(request: Request) {
         // 否则下面的收尾会以 noRevenue=false 覆盖掉刚写入的标记。
         allRecords = existingRecords.sort((a, b) => b.time.localeCompare(a.time));
         fetchedNewPages = 0;
-        console.log(`[AnchorGifts] ${validSession.mid} 首探判定无收益，跳过本轮元数据写入`);
+        logInfo("AnchorGifts", "收尾：首探判定无收益（skipFetch），跳过本轮元数据写入", {
+          mid: validSession.mid,
+          endDateAdvanced: false,
+          records: allRecords.length,
+          elapsedMs: Date.now() - startedAt,
+        });
       } else if (aborted) {
         // 保守中断（未知月份过多 / 意外错误）：end_date 保持本次扫描起点，绝不推进，
         // 下一轮从同一范围重来（已取到的记录照常保存）。
@@ -1432,7 +1690,17 @@ export async function GET(request: Request) {
           noRevenue: effectiveNoRevenue,
           scan_from: meta?.scan_from,
         });
-        console.log(`[AnchorGifts] 保守中断: end_date 保持 ${startDate}（不推进），${fetchedNewPages} 页, 新增 ${hasNewRecords ? "有" : "无"}, 总计 ${allRecords.length} 条${firstError ? `（${firstError.message}）` : ""}`);
+        logInfo("AnchorGifts", "收尾：保守中断（aborted），end_date 保持不推进", {
+          endDate: startDate,
+          endDateAdvanced: false,
+          pages: fetchedNewPages,
+          newRecords: hasNewRecords,
+          records: allRecords.length,
+          unknownCount: unknownStarts.length,
+          partialCount: partialStarts.length,
+          error: firstError?.message,
+          elapsedMs: Date.now() - startedAt,
+        });
       } else {
         // noRevenue 仅由首探短路判定置位（见上文首个 if (probe ...) 分支），此处沿用已持久化的标记。
         // scan_from 语义 = "从该日期起的历史已确认完整"：仅当本轮从 B站 保留边界起步
@@ -1447,10 +1715,26 @@ export async function GET(request: Request) {
           noRevenue: effectiveNoRevenue,
           scan_from: meta?.scan_from ?? (coveredFullHistory ? startDate : undefined),
         });
+        const endDateAdvanced = nextEndDate > startDate;
         if (suspiciousEmptyStarts.length > 0) {
-          console.log(`[AnchorGifts] 获取完成: end_date 保留在最早可疑空月份 ${nextEndDate}（共${suspiciousEmptyStarts.length}个待补拉），${fetchedNewPages} 页, 新增 ${hasNewRecords ? "有" : "无"}, 总计 ${allRecords.length} 条`);
+          logInfo("AnchorGifts", "收尾：正常推进，end_date 保留在最早可疑空月份（待补拉）", {
+            endDate: nextEndDate,
+            endDateAdvanced,
+            pendingEmptyMonths: suspiciousEmptyStarts.length,
+            pages: fetchedNewPages,
+            newRecords: hasNewRecords,
+            records: allRecords.length,
+            elapsedMs: Date.now() - startedAt,
+          });
         } else {
-          console.log(`[AnchorGifts] 获取完成: ${fetchedNewPages} 页, 新增记录 ${hasNewRecords ? "有" : "无"}, 总计 ${allRecords.length} 条`);
+          logInfo("AnchorGifts", "收尾：正常推进", {
+            endDate: nextEndDate,
+            endDateAdvanced,
+            pages: fetchedNewPages,
+            newRecords: hasNewRecords,
+            records: allRecords.length,
+            elapsedMs: Date.now() - startedAt,
+          });
         }
       }
 
@@ -1467,7 +1751,7 @@ export async function GET(request: Request) {
     } else if (allRecords.length > 0) {
       yesterdayAvailable = allRecords.some(r => r.time.startsWith(yesterdayDate));
       if (!yesterdayAvailable) {
-        console.log(`[AnchorGifts] 昨日(${yesterdayStr})无数据，官方可能尚未更新`);
+        logInfo("AnchorGifts", "昨日无数据，官方可能尚未更新", { yesterdayStr });
       }
     }
 
@@ -1541,7 +1825,7 @@ export async function GET(request: Request) {
         const needProbe = !existing || existing.gifts.length === 0;
         if (!localOnly && needProbe) {
           try {
-            console.log(`[AnchorGifts] 盲盒 ${blindBoxId} 的 gift_id=${variantId} 无礼物列表，尝试从B站API获取...`);
+            logInfo("AnchorGifts", "盲盒 gift_id 无礼物列表，尝试从B站API获取", { blindBoxId, variantId });
             const checkResult = await checkBlindBox(variantId, biliCookie);
             if (checkResult) {
               const mergedName = existing?.blind_box_name || checkResult.blindGiftName;
@@ -1561,12 +1845,12 @@ export async function GET(request: Request) {
                 gifts: checkResult.gifts,
                 updated_at: getBeijingTime(),
               };
-              console.log(`[AnchorGifts] gift_id=${variantId}(${mergedName}) 信息获取成功，包含 ${checkResult.gifts.length} 个礼物`);
+              logInfo("AnchorGifts", "gift_id 信息获取成功", { variantId, name: mergedName, gifts: checkResult.gifts.length });
             } else {
-              console.log(`[AnchorGifts] gift_id=${variantId} API返回为空，可能已过期`);
+              logInfo("AnchorGifts", "gift_id API返回为空，可能已过期", { variantId });
             }
           } catch (err) {
-            console.error(`[AnchorGifts] 获取 gift_id=${variantId} 信息失败:`, err);
+            logError("AnchorGifts", "获取 gift_id 信息失败", err, { variantId });
           }
         }
       }
@@ -1962,7 +2246,19 @@ export async function GET(request: Request) {
       pendingMonths,
     };
 
-    console.log(`[AnchorGifts] 返回数据: totalHamster=${totalHamster} totalRmb=${totalHamster/100} totalCount=${filteredRecords.length} giftTypes=${giftMap.size} fanCount=${fanMap.size} dateRange=${dateRange?.start ?? "?"}~${dateRange?.end ?? "?"} otherStats.dayStats.totalDays=${otherStats.dayStats.totalDays} otherStats.fanStats.length=${otherStats.fanStats.length}`);
+    logInfo("AnchorGifts", "返回数据", {
+      totalHamster,
+      totalRmb: totalHamster / 100,
+      totalCount: filteredRecords.length,
+      giftTypes: giftMap.size,
+      fanCount: fanMap.size,
+      dateStart: dateRange?.start ?? null,
+      dateEnd: dateRange?.end ?? null,
+      totalDays: otherStats.dayStats.totalDays,
+      fanStats: otherStats.fanStats.length,
+      fetchedNewPages,
+      elapsedMs: Date.now() - startedAt,
+    });
 
     return NextResponse.json(
       { code: 0, message: "ok", data },
@@ -1970,8 +2266,17 @@ export async function GET(request: Request) {
     );
   } catch (err: any) {
     const errMsg = err?.message || String(err);
-    console.error("[AnchorGifts] 获取礼物流水失败:", errMsg);
-    console.error("[AnchorGifts] 完整错误:", err);
+    // 最外层兜底：err 会自动带上 message+stack，data 补齐本轮关键上下文便于定位
+    logError("AnchorGifts", "获取礼物流水失败", err, {
+      mid: validSession.mid,
+      probe,
+      refresh,
+      fast,
+      offline,
+      elapsedMs: Date.now() - startedAt,
+      fetchedNewPages,
+      recordsSoFar: allRecords.length,
+    });
     return NextResponse.json(
       { code: 500, message: `获取礼物流水失败: ${errMsg}`, data: null },
       { status: 500 },

@@ -54,7 +54,12 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: "cover",
-  themeColor: "#f5f5f5",
+  // 故意不设 themeColor：
+  // 一旦设了（原来是 #f5f5f5），手机浏览器会把状态栏/通知栏统一涂成这个灰色，
+  // 于是 /hbb、/bao、/120、/red、/sing、/sucai、/screenshot 这些带彩色背景的页面
+  // 顶部就出现一条与页面颜色不融合的灰条（即"没有沉浸式通知栏"）。
+  // /moniqi 是独立 HTML（从不带 theme-color），状态栏直接采样页面顶部像素，
+  // 所以它的黄色横幅能自然融进通知栏——这里保持同样行为，由各页面自身背景着色。
 };
 
 export default function RootLayout({

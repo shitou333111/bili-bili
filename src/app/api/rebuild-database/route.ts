@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getActiveSessionFromCookie, getSessionCookieName } from "@/lib/auth/session";
+import { logError, logInfo } from "@/lib/server-log";
 import { promises as fs } from "fs";
 import path from "path";
 
@@ -22,13 +23,16 @@ export async function POST(request: Request) {
   const session = await getActiveSessionFromCookie(sid);
 
   if (!session) {
+    logInfo("Rebuild", "重建被拒：未登录", { hasCookieSid: !!sid });
     return NextResponse.json({ code: -1, message: "未登录" }, { status: 200 });
   }
 
   const userDir = path.join(DATA_DIR, `uid_${session.mid}`);
+  logInfo("Rebuild", "收到重建请求", { mid: session.mid, uname: session.uname, userDir });
   try {
     await fs.access(userDir);
   } catch {
+    logInfo("Rebuild", "数据目录不存在，无需清理", { mid: session.mid, userDir });
     return NextResponse.json({ code: 0, message: "数据目录不存在，无需清理" }, { status: 200 });
   }
 
@@ -42,13 +46,13 @@ export async function POST(request: Request) {
       await fs.unlink(filePath);
       removed.push(entry.name);
     }
-    console.log(`[rebuild-database] mid=${session.mid} uname=${session.uname} 删除 ${removed.length} 个文件: ${removed.join(", ")}`);
+    logInfo("Rebuild", `已删除 ${removed.length} 个数据文件`, { mid: session.mid, removed: removed.join(",") });
     return NextResponse.json(
       { code: 0, message: `已删除 ${removed.length} 个数据文件` },
       { status: 200 },
     );
   } catch (err: any) {
-    console.error(`[rebuild-database] 删除失败:`, err?.message || err);
+    logError("Rebuild", "删除数据文件失败", err, { mid: session.mid });
     return NextResponse.json(
       { code: 500, message: `删除失败: ${err?.message || String(err)}` },
       { status: 200 },

@@ -17,6 +17,7 @@
 import type { Platform } from "@/lib/platform/types";
 import type { AuthSession } from "@/lib/auth/session";
 import { mutateClientSessionState } from "@/lib/auth/client-session-store";
+import { syncListenerCookie } from "@/lib/bao/sync-cookie-client";
 
 // ==================== 公钥与加密 ====================
 
@@ -637,6 +638,10 @@ async function _doEnsureValidCredential(
   _okCache.set(session.sid, Date.now());
   const newCookie = refreshResult.newCookies.join("; ");
   console.log("[CredentialCheck-Client] 凭证刷新成功");
+  // 续期只由客户端负责：刷新成功后把最新 Cookie 推给服务器，让 bao 监听账号池
+  // 始终持有可用凭证（服务端不自行刷新，避免 refresh_token 双端轮换互相作废）。
+  // 服务端仅替换配置、不断连，因此不会产生监听空窗。
+  void syncListenerCookie(updatedSession.mid, newCookie);
   return { valid: true, session: updatedSession, cookie: newCookie };
 }
 

@@ -11,6 +11,7 @@ import QRCode from "qrcode";
 import type { Platform } from "@/lib/platform/types";
 import type { AuthSession } from "./session";
 import { mutateClientSessionState } from "./client-session-store";
+import { clientError } from "@/lib/client-log";
 import { startSessionKeepAlive } from "@/lib/bilibili/cookie-refresh-client";
 
 // ==================== 类型定义 ====================
@@ -193,10 +194,11 @@ export async function clientQRPoll(
 
     return { code: data.code, message: data.message, data: data.data };
   } catch (err) {
+    // 扫码轮询异常：客户端登录链路的最高频故障点，必须留痕
+    clientError("Auth", "二维码轮询失败", err);
     return { code: 1, message: err instanceof Error ? err.message : "二维码轮询失败" };
   }
 }
-
 // ==================== 资料刷新（昵称/头像） ====================
 
 /** nav 失败后的最短重试间隔（失败防抖） */

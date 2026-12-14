@@ -8,6 +8,7 @@ import { toPng } from "html-to-image";
 import { isMobileDevice } from "@/lib/device";
 import { serverApiUrl, serverPost, pageUrl, isTauri } from "@/lib/server-api";
 import { dataFetch, type FetchProgress } from "@/lib/client-fetch";
+import { clientLog } from "@/lib/client-log";
 import { uploadAllUserData } from "@/lib/stats-client";
 import { cacheGet, cacheSet, cacheClearMid, cacheCachedMids, cacheKeys } from "@/lib/idb-cache";
 import { computeBlindBoxFromRecords, type BlindBoxCalcRecord, type BlindBoxGiftMeta, type BlindBoxRewardBagGift } from "@/lib/blind-box-calc";
@@ -1041,8 +1042,11 @@ export default function HomePage() {
       return;
     }
     setRebuildDbLoading(true);
+    const midForLog = currentAccount?.mid ?? currentMidRef.current;
+    clientLog("Rebuild", "用户确认重建数据", { mid: midForLog });
     try {
       const res = await accountApi.rebuildDatabase();
+      clientLog("Rebuild", "重建接口返回", { mid: midForLog, code: res.code, message: res.message });
       if (res.code === 0) {
         showToast(res.message || "数据库已重建，即将重新加载...");
         setShowRebuildDbConfirm(false);
@@ -1062,6 +1066,7 @@ export default function HomePage() {
           /* 隐私模式不可写时忽略 */
         }
         // 稍等片刻让 Toast 显示，然后重新加载页面从空数据启动初始化流程
+        clientLog("Rebuild", "重建成功，1.2 秒后重新加载页面并重新全量拉取", { mid: midForLog });
         setTimeout(() => {
           window.location.reload();
         }, 1200);
@@ -1069,6 +1074,7 @@ export default function HomePage() {
         showToast(res.message || "重建失败", "error");
       }
     } catch (err: any) {
+      clientLog("Rebuild", "重建失败", { mid: midForLog, error: err?.message || String(err) });
       showToast(`重建失败: ${err?.message || String(err)}`, "error");
     } finally {
       setRebuildDbLoading(false);
@@ -1316,6 +1322,23 @@ export default function HomePage() {
   const [versionClickCount, setVersionClickCount] = useState(0);
   // 帮助页顶部公告（管理员在 admin 页编辑；为空则不显示公告卡片）
   const [helpAnnouncement, setHelpAnnouncement] = useState("");
+  // 帮助页投票卡片（管理员在 admin 页编辑；visible=false 整卡不显示，enabled=false 只显示「不可参加」）
+  const [voteCfg, setVoteCfg] = useState<{
+    visible: boolean;
+    enabled: boolean;
+    title: string;
+    description: string;
+    yesText: string;
+    noText: string;
+  } | null>(null);
+  // 当前用户是否已登录（决定投票按钮是否可用）
+  const [voteLoggedIn, setVoteLoggedIn] = useState(false);
+  // 当前用户已投选项（null=未投；重复投票即改票）
+  const [voteMyChoice, setVoteMyChoice] = useState<"yes" | "no" | null>(null);
+  // 赞成 / 反对 票数（服务端统计，投票后按返回值刷新）
+  const [voteCounts, setVoteCounts] = useState<{ yes: number; no: number }>({ yes: 0, no: 0 });
+  // 投票提交中（防重复点击）
+  const [voteSubmitting, setVoteSubmitting] = useState(false);
   // 帮助页「常见问题」（管理员在 admin 页编辑；为空则不显示该卡片）
   const [helpFaq, setHelpFaq] = useState<{ q: string; a: string }[]>([]);
   // 帮助页反馈卡片的微信群二维码图片链接（管理员在 admin 页上传/替换；为空则回退 /feedback.jpg）
@@ -1326,6 +1349,14 @@ export default function HomePage() {
   const [anchorMaterials, setAnchorMaterials] = useState<{ name: string; url: string }[]>([]);
   // 当前展开的常见问题索引（null=全部折叠）
   const [openFaq, setOpenFaq] = useState<number | null>(null);
+  // 帮助页「软件调试日志」卡片：服务端 .data/logs 最新内容（复制上限 5000 字符）
+  const [serverLogOpen, setServerLogOpen] = useState(false);
+  const [serverLogText, setServerLogText] = useState("");
+  // 是否已向服务端拉过日志（首次展开时加载，避免页面启动就读盘）
+  const [serverLogLoaded, setServerLogLoaded] = useState(false);
+  const [serverLogCopied, setServerLogCopied] = useState(false);
+  // 刷新按钮进行中（防止重复点击，按钮显示「刷新中…」）
+  const [serverLogRefreshing, setServerLogRefreshing] = useState(false);
   // 拉取管理者发布的帮助页公告与常见问题（公开配置接口 /api/config，APP 与 WEB 均可读取）
   useEffect(() => {
     let cancelled = false;
@@ -1358,6 +1389,137 @@ export default function HomePage() {
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
+  // 拉取帮助页投票卡片：配置 + 登录状态 + 已投选项 + 票数。
+  // 身份参数：_sid 兜底 cookie；_mid 供 Tauri 端识别（本地登录不经过服务器，
+  // 本地 sid 服务器不认识，跨源请求也不带 cookie），仅在本地已登录时携带。
+  // 返回最新登录/选项快照：登录可能发生在页面挂载之后，投票前必须实时确认，不能只信挂载时的结果。
+  const loadVoteState = useCallback(async (): Promise<{ loggedIn: boolean; myChoice: "yes" | "no" | null } | null> => {
+    try {
+      const params = new URLSearchParams();
+      const sid = typeof window !== "undefined" ? localStorage.getItem("bili_live_sid") : null;
+      if (sid) params.set("_sid", sid);
+      const mid = currentAccountRef.current?.mid;
+      if (mid) params.set("_mid", String(mid));
+      const qs = params.toString();
+      const res = await dataFetch(qs ? `/api/vote?${qs}` : "/api/vote", { cache: "no-store" });
+      const json = await res.json();
+      if (json?.code !== 0) return null;
+      const d = (json.data ?? {}) as Record<string, unknown>;
+      setVoteCfg({
+        visible: d.visible === true,
+        enabled: d.enabled === true,
+        title: String(d.title ?? ""),
+        description: String(d.description ?? ""),
+        yesText: String(d.yesText ?? "") || "赞成",
+        noText: String(d.noText ?? "") || "反对",
+      });
+      setVoteLoggedIn(d.loggedIn === true);
+      const myChoice = d.myChoice === "yes" || d.myChoice === "no" ? d.myChoice : null;
+      setVoteMyChoice(myChoice);
+      setVoteCounts({ yes: Number(d.yesVotes) || 0, no: Number(d.noVotes) || 0 });
+      return { loggedIn: d.loggedIn === true, myChoice };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // 提交投票：先实时确认登录态，再提交；服务端按 mid 覆盖写，同一用户重复提交即改票
+  const submitVote = useCallback(
+    async (choice: "yes" | "no") => {
+      if (!voteCfg || voteSubmitting) return;
+      if (!voteCfg.enabled) {
+        showToast("投票已关闭，不可参加");
+        return;
+      }
+      setVoteSubmitting(true);
+      try {
+        // 投票前实时拉一次：登录可能发生在页面挂载之后，挂载时的快照可能过期
+        const state = await loadVoteState();
+        if (!state) {
+          showToast("网络异常，请稍后重试", "error");
+          return;
+        }
+        if (!state.loggedIn) {
+          showToast("登录后才能参与投票");
+          return;
+        }
+        const params = new URLSearchParams();
+        const sid = typeof window !== "undefined" ? localStorage.getItem("bili_live_sid") : null;
+        if (sid) params.set("_sid", sid);
+        // Tauri 端按 mid 识别身份（本地登录不经过服务器，见 loadVoteState 注释）
+        const mid = currentAccountRef.current?.mid;
+        if (mid) params.set("_mid", String(mid));
+        const qs = params.toString();
+        const res = await dataFetch(qs ? `/api/vote?${qs}` : "/api/vote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ choice }),
+        });
+        const json = await res.json().catch(() => null);
+        if (json?.code === 0) {
+          setVoteMyChoice(choice);
+          const d = (json.data ?? {}) as Record<string, unknown>;
+          setVoteCounts({ yes: Number(d.yesVotes) || 0, no: Number(d.noVotes) || 0 });
+          showToast("投票成功，可随时更改选项");
+        } else {
+          showToast(json?.message || "投票失败", "error");
+        }
+      } catch {
+        showToast("投票失败", "error");
+      } finally {
+        setVoteSubmitting(false);
+      }
+    },
+    [voteCfg, voteSubmitting, loadVoteState],
+  );
+  // 「软件调试日志」：拉取服务端日志文件最新内容（首次展开卡片时加载，「刷新」按钮复用）
+  const loadServerLog = useCallback(async () => {
+    if (serverLogRefreshing) return;
+    setServerLogRefreshing(true);
+    try {
+      const res = await dataFetch("/api/server-log", { cache: "no-store" });
+      const json = await res.json();
+      if (json?.code === 0) {
+        setServerLogText(String(json?.data?.content ?? ""));
+        setServerLogLoaded(true);
+      }
+    } catch {
+      /* 读取失败保持原内容，不打断展示 */
+    } finally {
+      setServerLogRefreshing(false);
+    }
+  }, [serverLogRefreshing]);
+  // 复制日志文件中最新的内容（重新拉取保证是最新，服务端截断到 5000 字符上限）
+  const copyServerLog = useCallback(async () => {
+    let text = serverLogText;
+    try {
+      const res = await dataFetch("/api/server-log", { cache: "no-store" });
+      const json = await res.json();
+      if (json?.code === 0) {
+        text = String(json?.data?.content ?? "");
+        setServerLogText(text);
+        setServerLogLoaded(true);
+      }
+    } catch {
+      /* 拉取失败时退回已展示的内容 */
+    }
+    if (!text) {
+      showToast("暂无可复制的日志");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setServerLogCopied(true);
+    } catch {
+      showToast("复制失败，请手动选择复制", "error");
+    }
+  }, [serverLogText]);
+  // 复制按钮反馈停留 1.5s 后自动复位（与弹幕调试日志卡片一致）
+  useEffect(() => {
+    if (!serverLogCopied) return;
+    const t = setTimeout(() => setServerLogCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [serverLogCopied]);
   const [showAdminPwd, setShowAdminPwd] = useState(false);
   const [adminPwd, setAdminPwd] = useState("");
   const [adminPwdError, setAdminPwdError] = useState<string>("");
@@ -1606,6 +1768,11 @@ export default function HomePage() {
   const currentMidRef = useRef<number | null>(null);
   // 当前账号的同步引用：首次加载/手动刷新时 state 闭包仍是旧值，黑白榜上报必须读 ref
   const currentAccountRef = useRef<Account | null>(null);
+  // 拉取帮助页投票卡片（挂载一次 + 登录态翻转后重拉）：
+  // 挂载时 currentAccount 可能还没就绪，不重拉的话卡片会一直停留在「登录后才能参与投票」
+  useEffect(() => {
+    void loadVoteState();
+  }, [loadVoteState, apiLoggedIn]);
   // 本次启动是否成功用浏览器缓存展示过数据（用于服务器不可达且无任何缓存时给出提示）
   const browserCacheHitRef = useRef(false);
   // 最近一次“无筛选”的盲盒响应（含原始记录与元数据）。
@@ -1799,7 +1966,7 @@ export default function HomePage() {
             : "min-w-0 flex-1 rounded-xl border border-red-200 bg-red-50/80 px-5 py-3 text-base font-bold text-red-700 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur transition hover:border-red-300 hover:shadow-lg"
         }
       >
-        合成黑抽 · 真实消费
+        黑抽 · 真实消费
       </button>
     </div>
   );
@@ -3851,6 +4018,95 @@ export default function HomePage() {
                     <p className="text-xs leading-relaxed text-black/70 whitespace-pre-wrap">{helpAnnouncement}</p>
                   </div>
                 )}
+                {/* 投票卡片：管理员在 admin 页勾选「显示」才渲染；「开启」关闭时按钮区只显示「不可参加」。
+                    仅登录用户可参与，每个账号只能投一次、可点另一选项改票。 */}
+                {voteCfg?.visible && (
+                  <div className="rounded-xl border border-[#00a1d6]/25 bg-[#f2fbff] px-3 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.06)]">
+                    {/* 标记居最左、标题整行水平居中：左右等分轨道（1fr auto 1fr）保证标题居中。
+                        不能给标题加百分比 max-width——中轨是 auto（由标题撑开），百分比相对轨道自身
+                        计算会把标题压到自己宽度的 70%，短标题也显示不下。
+                        防重叠由网格天然保证：左轨下限（1fr 的 auto 最小值）= 标记固有宽度，
+                        标题过长时中轨吃满剩余空间、右轨缩到 0，truncate 截断且不压标记 */}
+                    <div className="mb-1.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                      <span className="flex items-center gap-1.5 justify-self-start whitespace-nowrap text-base font-bold text-[#00a1d6]">
+                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                        投票
+                      </span>
+                      {voteCfg.title.trim() && (
+                        <span className="min-w-0 truncate text-sm font-semibold text-black/80">{voteCfg.title}</span>
+                      )}
+                    </div>
+                    {voteCfg.description.trim() && (
+                      <p className="mt-1 text-center text-xs leading-relaxed text-black/60 whitespace-pre-wrap">{voteCfg.description}</p>
+                    )}
+                    {voteCfg.enabled ? (
+                      <>
+                        <div className="mx-auto mt-2.5 flex max-w-[16rem] gap-6">
+                          <button
+                            type="button"
+                            disabled={voteSubmitting}
+                            onClick={() => submitVote("yes")}
+                            className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60 ${
+                              voteMyChoice === "yes"
+                                ? "border-emerald-500 bg-emerald-500 text-white"
+                                : "border-emerald-500/40 bg-white text-emerald-600 hover:bg-emerald-50"
+                            }`}
+                          >
+                            <span>{voteCfg.yesText}<span className="ml-1.5 font-normal opacity-80">{voteCounts.yes} 票</span></span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={voteSubmitting}
+                            onClick={() => submitVote("no")}
+                            className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60 ${
+                              voteMyChoice === "no"
+                                ? "border-red-500 bg-red-500 text-white"
+                                : "border-red-500/40 bg-white text-red-500 hover:bg-red-50"
+                            }`}
+                          >
+                            <span>{voteCfg.noText}<span className="ml-1.5 font-normal opacity-80">{voteCounts.no} 票</span></span>
+                          </button>
+                        </div>
+                        <p className="mt-1.5 text-center text-[10px] text-black/40">
+                          {voteMyChoice
+                            ? "你已投票，点另一个选项可更改"
+                            : voteLoggedIn
+                              ? "每个账号只能投一次，投票后可更改"
+                              : "登录后才能参与投票"}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        {/* 投票关闭：选项与票数仍展示，但按钮禁用，仅提示「不可参加」 */}
+                        <div className="mx-auto mt-2.5 flex max-w-[16rem] gap-6">
+                          <button
+                            type="button"
+                            disabled
+                            className={`flex-1 cursor-not-allowed rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                              voteMyChoice === "yes"
+                                ? "border-emerald-500/30 bg-emerald-50 text-emerald-700/50"
+                                : "border-black/15 bg-black/5 text-black/40"
+                            }`}
+                          >
+                            <span>{voteCfg.yesText}<span className="ml-1.5 font-normal opacity-80">{voteCounts.yes} 票</span></span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled
+                            className={`flex-1 cursor-not-allowed rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                              voteMyChoice === "no"
+                                ? "border-red-500/30 bg-red-50 text-red-500/50"
+                                : "border-black/15 bg-black/5 text-black/40"
+                            }`}
+                          >
+                            <span>{voteCfg.noText}<span className="ml-1.5 font-normal opacity-80">{voteCounts.no} 票</span></span>
+                          </button>
+                        </div>
+                        <p className="mt-1.5 text-center text-[10px] text-black/40">不可参加</p>
+                      </>
+                    )}
+                  </div>
+                )}
                 {/* 更新状态卡片：冷启动自动检查+自动下载，无需手动点击检查。
                     按钮与卡片颜色随状态变化：绿=已是最新、黄=更新就绪、红=原生更新、灰=检查失败。
                     连续点击卡片 10 次触发显示"管理后台"入口（原版本号卡片连击功能迁移至此）。
@@ -4216,6 +4472,70 @@ export default function HomePage() {
                     </div>
                   </div>
                 )}
+                {/* 软件调试日志卡片（服务端 .data/logs 最新内容，复制上限 5000 字符）：
+                    样式参考「主播」页展示面板的「弹幕调试日志」卡片——折叠展示 + 复制/清空 */}
+                <div className="rounded-xl border border-black/10 bg-white/80 px-3 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
+                  <div
+                    className="flex items-center gap-1.5 cursor-pointer select-none"
+                    onClick={() => {
+                      setServerLogOpen((v) => {
+                        const next = !v;
+                        // 首次展开才去服务端读日志文件
+                        if (next && !serverLogLoaded) void loadServerLog();
+                        return next;
+                      });
+                    }}
+                  >
+                    <span
+                      className={`inline-block text-[10px] text-black/50 transition-transform duration-200 ${
+                        serverLogOpen ? "rotate-90" : ""
+                      }`}
+                    >
+                      ▶
+                    </span>
+                    <h3 className="text-sm font-bold text-black/75">软件调试日志（用户不必关心）</h3>
+                    <div className="ml-auto flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void copyServerLog();
+                        }}
+                        className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+                          serverLogCopied
+                            ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-700"
+                            : "border-black/10 bg-white/70 text-black/55 hover:border-black/25 hover:text-black/80"
+                        }`}
+                      >
+                        {serverLogCopied ? "已复制 ✓" : "复制"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void loadServerLog();
+                        }}
+                        disabled={serverLogRefreshing}
+                        className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+                          serverLogRefreshing
+                            ? "cursor-wait border-black/10 bg-white/70 text-black/40"
+                            : "border-black/10 bg-white/70 text-black/55 hover:border-black/25 hover:text-black/80"
+                        }`}
+                      >
+                        {serverLogRefreshing ? "刷新中…" : "刷新"}
+                      </button>
+                    </div>
+                  </div>
+                  {serverLogOpen && (
+                    <div className="mt-2 max-h-72 overflow-y-auto rounded-xl bg-white/60 p-2 text-[11px] font-mono whitespace-pre-wrap break-all">
+                      {serverLogText ? (
+                        serverLogText
+                      ) : (
+                        <span className="text-black/40">暂无日志</span>
+                      )}
+                    </div>
+                  )}
+                </div>
                 {/* 微信群二维码放大弹窗（点击遮罩关闭） */}
                 {wechatQrZoom &&
                   createPortal(

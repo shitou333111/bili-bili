@@ -201,22 +201,33 @@ type NavUidResult = { uid: number; state: "ok" | "not_login" | "unavailable" };
 /**
  * 登录校验（nav）结果缓存：每个账号每 30 分钟最多检查一次。
  * 重连风暴期间完全走缓存，既不反复打接口，又能及时发现 Cookie 真的过期。
+ * 注意：「未登录」结论只短期缓存——实测 nav 在部分网络/设备下会对**有效** Cookie
+ * 返回 -101，若缓存 30 分钟，等于把一次误判固定住，进而把账号踢出监听池。
  */
 const navUidCache = new Map<string, { result: NavUidResult; at: number }>();
 const NAV_CHECK_TTL_MS = 30 * 60_000;
+const NAV_NEGATIVE_TTL_MS = 2 * 60_000;
 
 function uidFromCookie(cookie: string): number {
   const m = cookie.match(/DedeUserID=(\d+)/i);
   return m ? Number(m[1]) || 0 : 0;
 }
 
-async function fetchNavUid(cookie: string): Promise<NavUidResult> {
-  const key = cookieFingerprint(cookie);
-  const hit = navUidCache.get(key);
-  if (hit && Date.now() - hit.at < NAV_CHECK_TTL_MS) return hit.result;
-  let result: NavUidResult = { uid: 0, state: "unavailable" };
+/**
+ * 登录态以「需要登录的 reward 接口」为准，而不是 nav。
+ *
+ * 根因背景（实测）：nav（x/web-interface/nav）在本机并不可靠——同一份**有效**
+ * Cookie，reward 接口稳定返回 {code:0, data:{login:true}}，nav 却时而 -101、
+ * 时而 isLogin:true；TV 账号尤其反复无常。旧逻辑只看 nav，于是把有效账号判成
+ * 「凭证失效」，连击两次就踢出监听池 → 切备用（备用同样中招）→ 匿名监听。
+ * 手动切号会清空失效标记，且命中 token 缓存（不再调 nav），所以「点一下就恢复」。
+ *
+ * 现在的口径：reward 明确 login=false 或 -101/-111 才判「未登录」；
+ * 拿不到结论（限流、网络、未知 code）一律不判失效，与 cookie-refresh 的策略一致。
+ */
+async function queryLoginState(cookie: string): Promise<"ok" | "not_login" | "unavailable"> {
   try {
-    const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+    const res = await fetch("https://api.bilibili.com/x/member/web/exp/reward", {
       headers: {
         "user-agent": UA,
         referer: "https://www.bilibili.com/",
@@ -224,22 +235,60 @@ async function fetchNavUid(cookie: string): Promise<NavUidResult> {
       },
       signal: AbortSignal.timeout(5000),
     });
-    const nav = (await res.json()) as {
-      code?: number;
-      data?: { isLogin?: boolean; mid?: number };
-    };
-    if (nav?.code === 0 && nav.data?.isLogin) {
-      result = { uid: Number(nav.data.mid) || 0, state: "ok" };
-    } else if (
-      nav?.code === -101 ||
-      nav?.code === -111 ||
-      (nav?.code === 0 && nav.data?.isLogin === false)
+    const json = (await res.json()) as { code?: number; data?: { login?: boolean } };
+    if (json?.code === 0 && json.data?.login === true) return "ok";
+    if (
+      (json?.code === 0 && json.data?.login === false) ||
+      json?.code === -101 ||
+      json?.code === -111
     ) {
-      result = { uid: 0, state: "not_login" };
+      return "not_login";
     }
   } catch {
-    /* 网络异常保持 unavailable，不据此判定失效 */
+    /* 网络异常/被拦截：不下结论 */
   }
+  return "unavailable";
+}
+
+/** nav 只用于补充 uid 与兜底确认「有效」，绝不作为「失效」的依据 */
+async function fetchNavUid(cookie: string): Promise<NavUidResult> {
+  const key = cookieFingerprint(cookie);
+  const hit = navUidCache.get(key);
+  if (hit) {
+    const ttl = hit.result.state === "ok" ? NAV_CHECK_TTL_MS : NAV_NEGATIVE_TTL_MS;
+    if (Date.now() - hit.at < ttl) return hit.result;
+  }
+  let state = await queryLoginState(cookie);
+  let uid = uidFromCookie(cookie);
+  if (state !== "not_login" && !uid) {
+    // Cookie 里没有 DedeUserID 时才向 nav 要 mid；nav 失败不影响登录态判定
+    try {
+      const res = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+        headers: {
+          "user-agent": UA,
+          referer: "https://www.bilibili.com/",
+          cookie,
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      const nav = (await res.json()) as {
+        code?: number;
+        data?: { isLogin?: boolean; mid?: number };
+      };
+      if (nav?.code === 0 && nav.data?.isLogin) {
+        uid = Number(nav.data.mid) || 0;
+        if (state === "unavailable") state = "ok";
+      }
+    } catch {
+      /* 拿不到 mid 就按匿名 uid 连接，不影响监听 */
+    }
+  }
+  const result: NavUidResult =
+    state === "ok"
+      ? { uid, state: "ok" }
+      : state === "not_login"
+        ? { uid: 0, state: "not_login" }
+        : { uid: 0, state: "unavailable" };
   if (result.state !== "unavailable") navUidCache.set(key, { result, at: Date.now() });
   return result;
 }
@@ -271,16 +320,15 @@ async function fetchDanmuAuth(roomId: number, cookie: string): Promise<DanmuAuth
     throw new DanmuAuthError(classifyAuthCode(code), `getConf failed: code=${json?.code}`, code);
   }
 
-  // 登录态校验：每账号最多 30 分钟一次 nav（缓存命中时零开销）。
-  // 明确未登录才判定凭证失效；风控/网络错误不阻断连接。
-  // uid 优先从 Cookie 直接解析（Web/TV Cookie 都带 DedeUserID）。
+  // 登录态校验：以需登录的 reward 接口为准（见 queryLoginState 注释），
+  // nav 只补 uid、不作失效依据；风控/网络错误不阻断连接。
   let uid = useCookie ? uidFromCookie(cookie) : 0;
   if (useCookie) {
-    const nav = await fetchNavUid(cookie);
-    if (nav.state === "not_login") {
-      throw new DanmuAuthError("credential", "nav 未登录: 账号已失效", -101);
+    const state = await fetchNavUid(cookie);
+    if (state.state === "not_login") {
+      throw new DanmuAuthError("credential", "账号未登录（reward 校验失败）", -101);
     }
-    if (!uid) uid = nav.uid;
+    if (!uid) uid = state.uid;
   }
   return { token, uid };
 }
@@ -675,7 +723,9 @@ class RoomConnection {
     for (let i = 0; i < pool.length; i++) {
       const idx = (this.probeIndex + i) % pool.length;
       const entry = pool[idx];
-      if (this.service.isAccountFailed(entry.cookie)) continue;
+      // 注意：这里不再跳过「已被标记失效」的账号。
+      // 失效标记可能是误判（nav 假失效）留下的，而探测正是唯一能纠正它的途径；
+      // 跳过会让主账号在 10 分钟冷却内彻底失去自动恢复机会，只能靠手动切号。
       try {
         // 强制刷新 token：同时验证接口可用性，并把新 token 写回缓存给下一次连接用
         await ensureDanmuAuth(this.roomId, entry.cookie, true);

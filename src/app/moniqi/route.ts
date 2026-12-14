@@ -152,7 +152,7 @@ function renderPage(d: PageData): string {
       )}"${initial === "home" ? ` src="${escapeAttr(homeActs[0].urlTemplate)}"` : ""} ` +
       `title="${escapeAttr(homeActs[0].title || "活动模拟器")}" ` +
       `allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe></div>`
-    : `<div class="home-empty"><p>最新活动暂时还没有模拟器，请耐心等待...<br>点右上角「所有模拟器」看看历史活动吧～</p>` +
+    : `<div class="home-empty"><p>最新活动暂时还没有模拟器，请耐心等待...<br>点击「所有模拟器」看看历史活动吧～</p>` +
       (acts.length
         ? `<button type="button" class="btn all" id="emptyAllBtn">` +
           `<span class="line">所有</span><span class="line">模拟器</span></button>`

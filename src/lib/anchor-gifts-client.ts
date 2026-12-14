@@ -11,6 +11,7 @@
 import type { Platform } from "./platform/types";
 import type { AuthSession } from "./auth/session";
 import { BLIND_BOX_CONFIG } from "./config";
+import { clientError, clientLog, clientWarn } from "./client-log";
 import { beijingDateKey, dateKeyForRange } from "./leaderboard-time";
 import { ensureGiftCatalogLoaded, getGiftImg, getGiftImgByName } from "./gift-catalog-client";
 import { buildGiftSummary } from "./gift-summary";
@@ -937,6 +938,7 @@ export async function fetchAnchorGifts(
     const credResult = await ensureValidCredentialClient(platform, session);
     if (!credResult.valid) {
       console.warn("[AnchorGifts-Tauri] 凭证失效且刷新失败，需重新登录:", credResult.reason);
+      clientWarn("AnchorGifts", "凭证失效且刷新失败，需重新登录", { reason: credResult.reason });
       return { code: 0, message: "needs-relogin", data: null };
     }
     cookie = credResult.cookie;
@@ -1205,7 +1207,7 @@ export async function fetchAnchorGifts(
       // 按用户设置的高速率连发极易踩中 B站 软限流（各月份被静默返回伪空），整轮"是否有收益"
       // 的结论就会是错的并被永久写成 noRevenue。探测结束即恢复原速率，不影响后续翻页。
       const probeRate = Math.min(_fetchRate, PROBE_MAX_RATE);
-      console.log(`[AnchorGifts-Tauri] 首探：一次探测全部 ${chunks.length} 个月（${startDate} ~ ${yesterdayStr}），用于固定进度分母与 ETA（串行 · ${probeRate}req/s）`);
+      clientLog("AnchorGifts", `首探：一次探测全部 ${chunks.length} 个月（${startDate} ~ ${yesterdayStr}），用于固定进度分母与 ETA（串行 · ${probeRate}req/s）`);
       onProgress?.({ anchorGift: true, probe: true });
       const probePrevRate = _fetchRate;
       _fetchRate = probeRate;
@@ -1228,6 +1230,13 @@ export async function fetchAnchorGifts(
         if (r.failed || r.credentialExpired) recordMonth(chunks[i].start, "unknown");
         else if (r.hasData) recordMonth(chunks[i].start, "data", r.firstPage?.data?.total_page ?? 0);
         else recordMonth(chunks[i].start, "empty");
+        // 逐月首探结论进文件日志：失败月份此前完全静默，容易被误判成正式翻页阶段的问题
+        if (r.failed || r.credentialExpired) {
+          clientWarn("AnchorGifts", `首探 ${chunks[i].start} 未得到可信结论`, {
+            reason: r.credentialExpired ? "凭证失效" : r.failInfo ?? "未知",
+            totalPage: r.firstPage?.data?.total_page ?? null,
+          });
+        }
       });
       if (probeResults.some((r) => r.credentialExpired)) {
         return { code: 0, message: "needs-relogin", data: null };
@@ -1289,10 +1298,10 @@ export async function fetchAnchorGifts(
       if (!buvidCookie) buvidCookie = await platform.getBuvidCookie().catch(() => "");
       // buvid 缺失时 B站 live 接口极易直接以 412/风控 拒绝，且 getBuvidCookie 内部 catch 会静默返回空串，
       // 这里显式告警，避免把"缺 buvid 导致的全批失败"误判成账号/数据问题。
-      if (!buvidCookie) console.warn("[AnchorGifts-Tauri] buvid Cookie 获取失败（为空），B站可能以 412/风控 拒绝所有请求");
+      if (!buvidCookie) clientWarn("AnchorGifts", "buvid Cookie 获取失败（为空），B站可能以 412/风控 拒绝所有请求");
       // 执行顺序：从旧到新。数据起止范围已由首探实测确定，不再需要"从新到旧 + 连续空月份
       // 提前终止"的启发式；顺序推进更符合"按时间补齐历史"的直觉，日志与进度也更好读。
-      console.log(`[AnchorGifts-Tauri] 获取数据: ${startDate} ~ ${yesterdayStr}, ${chunks.length}个月, 速率=${_fetchRate}req/s 并发度=${monthConcurrency}（从旧到新）`);
+      clientLog("AnchorGifts", `获取数据: ${startDate} ~ ${yesterdayStr}, ${chunks.length}个月, 速率=${_fetchRate}req/s 并发度=${monthConcurrency}（从旧到新）`);
 
       // 伪空重试（total_page=0 时按递增间隔复查，识别软限流假空）的适用范围：
       // 首探已给出完整的月份分布时，只对"有数据月份之间的空档"复查——中段断档才可疑；
@@ -1572,10 +1581,21 @@ export async function fetchAnchorGifts(
             yesterdayApiReady = result.yesterdayReady;
           }
 
+          // 月度结论进文件日志（不记页级细节，避免刷屏）：成功 / 空月 / 未知月份 / 待补拉
+          clientLog("AnchorGifts", `${chunk.start}~${chunk.end} 月份处理完成`, {
+            records: result.records.length,
+            pages: result.totalPages ?? 0,
+            hasData: result.hasData,
+            page0Failed: !!result.page0Failed,
+            interrupted: !!result.interrupted,
+            failInfo: result.failInfo ?? null,
+          });
+
           // B站凭证失效（code=-101/3）：立即返回 needs-relogin，让上层（page.tsx finishRefresh）
           // 调 handleAuthExpired 跳 /login。不保存任何 end_date，下次重新拉取。
           // 外层 finally 会自动释放 _fetchingGlobal 锁，不需要手动释放
           if (result.credentialExpired) {
+            clientWarn("AnchorGifts", `${chunk.start}~${chunk.end} B站凭证失效，需重新登录`, { mid: session.mid });
             return { code: 0, message: "needs-relogin", data: null };
           }
 
@@ -1620,6 +1640,12 @@ export async function fetchAnchorGifts(
         // end_date 保持本轮起点，未知/待补拉月份已计入 empty_counts，用户下次刷新可续拉。
         if (_quotaHitThisRun) {
           const pending = countPendingMonths(chunks, [...partialStarts, ...unknownStarts]);
+          clientWarn("AnchorGifts", `已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾`, {
+            fetched: allRecords.length,
+            pendingMonths: pending,
+            partial: partialStarts.join(","),
+            unknown: unknownStarts.join(","),
+          });
           console.warn(
             `[AnchorGifts-Tauri] 已退避重试 ${QUOTA_BACKOFF_MS.length} 次仍被 412 限流，本轮收尾：已抓 ${allRecords.length} 条，待补拉 ${pending} 个月份，请稍后手动刷新续拉（或在「重建数据」卡片里把重建速度调低）`,
           );
@@ -1630,6 +1656,10 @@ export async function fetchAnchorGifts(
         // 单轮未知月份过多（连首页都拿不到）→ 保守中断本轮：
         // end_date 保持本次扫描起点（绝不推进），已取到的记录照常保存，下一轮从同一范围重来。
         if (unknownStarts.length >= MAX_UNKNOWN_MONTHS_PER_RUN) {
+          clientWarn("AnchorGifts", `本轮已有 ${unknownStarts.length} 个月份获取失败（≥${MAX_UNKNOWN_MONTHS_PER_RUN}），保守中断`, {
+            startDate,
+            unknown: unknownStarts.join(","),
+          });
           console.warn(
             `[AnchorGifts-Tauri] 本轮已有 ${unknownStarts.length} 个月份获取失败（≥${MAX_UNKNOWN_MONTHS_PER_RUN}），保守中断并保持 end_date=${startDate}`,
           );
@@ -1656,6 +1686,11 @@ export async function fetchAnchorGifts(
           scan_from: meta?.scan_from,
         });
         console.log(`[AnchorGifts-Tauri] 保守中断：end_date 保持 ${startDate}（不推进），总计 ${allRecords.length} 条`);
+        clientWarn("AnchorGifts", `保守中断：end_date 保持 ${startDate}（不推进）`, {
+          total: allRecords.length,
+          unknown: unknownStarts.length,
+          partial: partialStarts.length,
+        });
       } else {
         // empty_counts：有数据的月份清零，可疑空月份累加；只有仍低于上限的空月份才挡住 end_date（供下轮补拉），
         // 达到上限视为真无数据放行，避免 end_date 永不推进导致死循环。
@@ -1734,8 +1769,13 @@ export async function fetchAnchorGifts(
         });
         if (suspiciousEmptyStarts.length > 0) {
           console.log(`[AnchorGifts-Tauri] 获取完成: end_date 保留在最早可疑空月份 ${nextEndDate}（共${suspiciousEmptyStarts.length}个待补拉），总计 ${allRecords.length} 条`);
+          clientLog("AnchorGifts", `获取完成：end_date 保留在最早可疑空月份 ${nextEndDate}`, {
+            total: allRecords.length,
+            pendingMonths: suspiciousEmptyStarts.length,
+          });
         } else {
           console.log(`[AnchorGifts-Tauri] 获取完成: 推进到昨天，总计 ${allRecords.length} 条`);
+          clientLog("AnchorGifts", "获取完成：end_date 推进到昨天", { total: allRecords.length });
         }
       }
 
@@ -2178,6 +2218,7 @@ export async function fetchAnchorGifts(
       return { code: 0, message: "cancelled", data: null };
     }
     console.error("[AnchorGifts-Tauri] 获取礼物流水失败:", err?.message || err);
+    clientError("AnchorGifts", "获取礼物流水失败", err);
     return { code: 500, message: `获取礼物流水失败: ${err?.message || String(err)}`, data: null };
   }
   } finally {

@@ -557,7 +557,13 @@ async function _doEnsureValidCredential(session: AuthSession): Promise<Credentia
 // 只能重新扫码。因此启动时主动校验/刷新一次即可，不做定时轮询。
 let _startupCheckStarted = false;
 
-/** 启动时校验一次（幂等：重复调用不会重复执行） */
+/**
+ * 启动时校验一次（幂等：重复调用不会重复执行）。
+ *
+ * 注意：这里**不做定时续期**。服务端与桌面客户端若同时用同一个 refresh_token
+ * 续期，会互相轮换把对方踢掉；续期统一由「客户端」负责，客户端刷新成功后
+ * 把最新 Cookie 上传给服务器（见 /api/bao/sync-cookie），监听账号池随即热更新。
+ */
 export function startSessionKeepAlive(): void {
   if (_startupCheckStarted) return;
   _startupCheckStarted = true;
@@ -565,9 +571,15 @@ export function startSessionKeepAlive(): void {
   const run = async (): Promise<void> => {
     try {
       const sessions = await getAllSessions();
+      // 监听账号的续期由客户端负责（客户端刷新后把最新 Cookie 上传，服务端只替换）。
+      // 这里跳过它们，避免同一个 refresh_token 在两端轮换、互相把对方作废。
+      // 用动态引入避免与 bao 模块形成循环依赖。
+      const { getListenerMids } = await import("@/lib/bao/listener-credential");
+      const listenerMids = await getListenerMids();
       for (const s of sessions) {
         // source=server 的会话没有 B站 凭证，跳过
         if (!s.biliRefreshToken) continue;
+        if (listenerMids.has(s.mid)) continue;
         try {
           const result = await ensureValidCredential(s);
           if (!result.valid) {

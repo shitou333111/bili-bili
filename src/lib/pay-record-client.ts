@@ -7,6 +7,7 @@
 
 import type { Platform } from "./platform/types";
 import { ensureValidCredentialClient } from "./bilibili/cookie-refresh-client";
+import { clientError, clientLog, clientWarn } from "./client-log";
 import { md5 } from "./md5";
 
 // ==================== 类型定义 ====================
@@ -310,6 +311,7 @@ export async function fetchPayRecords(
     const credResult = await ensureValidCredentialClient(platform, session);
     if (!credResult.valid) {
       console.warn("[PayRecordClient] 凭证失效且刷新失败，需重新登录:", credResult.reason);
+      clientWarn("PayRecord", "凭证失效且刷新失败，需重新登录", { mid: session.mid, reason: credResult.reason });
       return { code: -101, message: "needs-relogin" };
     }
     cookie = credResult.cookie;
@@ -576,9 +578,16 @@ export async function fetchPayRecords(
       mergedRecords,
       month || new Date().toISOString().slice(0, 7).replace("-", ""),
     );
+    clientLog("PayRecord", "消费记录拉取完成", {
+      mid: session.mid,
+      added: allRecords.length,
+      merged: mergedRecords.length,
+      resumeCursor,
+    });
     return { code: 0, message: "real snapshot", data: snapshot };
   } catch (err) {
     console.error("[PayRecordClient] 获取数据失败:", err);
+    clientError("PayRecord", "消费记录拉取失败", err, { mid: session.mid });
 
     // 中断降级：本次已拉到的记录先落盘并返回，绝不因为尾部失败把整批数据丢掉（大账号 400+ 页尤其可惜）
     if (allRecords.length > 0) {
@@ -594,6 +603,11 @@ export async function fetchPayRecords(
             (resumeCursor > 0 ? `，下次从 nextId=${resumeCursor} 续拉` : "") +
             `（原因：${err instanceof Error ? err.message : String(err)}）`,
         );
+        clientWarn("PayRecord", "拉取中断，已保存已拉到部分", {
+          merged: mergedRecords.length,
+          resumeCursor,
+          reason: err instanceof Error ? err.message : String(err),
+        });
         onProgress?.({
           text: `本次中断（${err instanceof Error ? err.message : "未知错误"}），已保存 ${mergedRecords.length} 条，下次刷新自动续拉`,
           current: mergedRecords.length,
@@ -602,6 +616,7 @@ export async function fetchPayRecords(
         return { code: 0, message: "partial snapshot", data: snapshot };
       } catch (saveErr) {
         console.error("[PayRecordClient] 中断记录落盘失败:", saveErr);
+        clientError("PayRecord", "中断记录落盘失败", saveErr, { mid: session.mid });
       }
     }
 
