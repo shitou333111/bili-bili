@@ -110,16 +110,22 @@ export default function DownloadSection() {
     return `V${ver}-${date}`;
   };
 
-  // 上报一次下载并乐观自增计数（Windows 的 zip 与 exe 共用 windows 计数）
-  const reportDownload = (platformId: string) => {
-    setCounts((prev) =>
-      prev === null ? prev : { ...prev, [platformId]: (prev[platformId] || 0) + 1 },
-    );
+  // 上报一次下载并乐观自增计数。Windows 卡片两个按钮分开累计：
+  // windows 保持为总数，压缩包额外记入 windows_zip，EXE 次数 = windows - windows_zip
+  const reportDownload = (platformId: string, kind?: "exe" | "zip") => {
+    setCounts((prev) => {
+      if (prev === null) return prev;
+      const next = { ...prev, [platformId]: (prev[platformId] || 0) + 1 };
+      if (platformId === "windows" && kind === "zip") {
+        next.windows_zip = (prev.windows_zip || 0) + 1;
+      }
+      return next;
+    });
     fetch("/api/downloads", {
       method: "POST",
       keepalive: true,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platform: platformId }),
+      body: JSON.stringify(kind ? { platform: platformId, kind } : { platform: platformId }),
     }).catch(() => {});
   };
 
@@ -167,7 +173,7 @@ export default function DownloadSection() {
               <a
                 href={`${p.href}?fn=${p.asciiName}&filename=${encodeURIComponent(p.fileName)}`}
                 download={p.fileName}
-                onClick={() => reportDownload(p.id)}
+                onClick={() => reportDownload(p.id, "exe")}
                 className="inline-flex items-center justify-center gap-1 rounded-full bg-[#ececec] px-3 py-1.5 text-[11px] font-medium text-[#444] transition-colors hover:bg-[#e0e0e0] active:scale-95 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-[12px]"
               >
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -180,7 +186,7 @@ export default function DownloadSection() {
                 <a
                   href={`${p.zip.href}?fn=${p.zip.asciiName}&filename=${encodeURIComponent(p.zip.fileName)}`}
                   download={p.zip.fileName}
-                  onClick={() => reportDownload(p.id)}
+                  onClick={() => reportDownload(p.id, "zip")}
                   className="inline-flex items-center justify-center gap-1 rounded-full bg-[#ececec] px-3 py-1.5 text-[11px] font-medium text-[#444] transition-colors hover:bg-[#e0e0e0] active:scale-95 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-[12px]"
                 >
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -190,10 +196,12 @@ export default function DownloadSection() {
                 </a>
               )}
             </div>
-            {/* 累计下载次数 */}
+            {/* 累计下载次数：Windows 卡片按 EXE / 压缩包分项相加显示（m+n），其余平台显示单一总数 */}
             {counts !== null && (
               <p className="mt-2 text-[10px] text-[#b0b0b0] sm:text-[11px]">
-                共下载 {counts[p.id] || 0} 次
+                {p.zip
+                  ? `共下载 ${Math.max(0, (counts[p.id] || 0) - (counts.windows_zip || 0))}+${counts.windows_zip || 0} 次`
+                  : `共下载 ${counts[p.id] || 0} 次`}
               </p>
             )}
           </div>

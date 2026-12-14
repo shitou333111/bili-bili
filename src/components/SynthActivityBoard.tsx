@@ -492,17 +492,12 @@ export default function SynthActivityBoard() {
                   />
                 </span>
                 <span
-                  className={`max-w-[76px] truncate text-[10px] transition ${
+                  className={`max-w-[110px] truncate text-[10px] transition ${
                     hall ? "font-semibold text-[#6d3fd0]" : "text-black/45 group-hover:text-black/65"
                   }`}
                 >
-                  名人堂
+                  名人堂{hallEntries.length > 0 ? `（${hallEntries.length}期）` : ""}
                 </span>
-                {hallEntries.length > 0 && (
-                  <span className="text-[9px] leading-none text-black/35">
-                    {hallEntries.length} 期
-                  </span>
-                )}
               </button>
             </div>
           )}

@@ -33,23 +33,31 @@ export async function GET() {
   return NextResponse.json(counts);
 }
 
-// POST /api/downloads — 记录一次下载，body: { platform: "windows"|"android"|"ios" }
+// POST /api/downloads — 记录一次下载，body: { platform: "windows"|"android"|"ios", kind?: "exe"|"zip" }
+// Windows 的 EXE 与压缩包分开累计：windows 保持为该平台总数（含历史），
+// 压缩包额外记入 windows_zip；EXE 次数 = windows - windows_zip（历史数据无法拆分，归入 EXE 侧）。
 export async function POST(req: NextRequest) {
-  let body: { platform?: string };
+  let body: { platform?: string; kind?: string };
   try {
-    body = (await req.json()) as { platform?: string };
+    body = (await req.json()) as { platform?: string; kind?: string };
   } catch {
     return NextResponse.json({ error: "invalid body" }, { status: 400 });
   }
 
-  const { platform } = body;
+  const { platform, kind } = body;
   if (!platform || !["windows", "android", "ios"].includes(platform)) {
     return NextResponse.json({ error: "invalid platform" }, { status: 400 });
+  }
+  if (kind !== undefined && !["exe", "zip"].includes(kind)) {
+    return NextResponse.json({ error: "invalid kind" }, { status: 400 });
   }
 
   const counts = await readCounts();
   counts[platform] = (counts[platform] ?? 0) + 1;
+  if (platform === "windows" && kind === "zip") {
+    counts.windows_zip = (counts.windows_zip ?? 0) + 1;
+  }
   await writeCounts(counts);
 
-  return NextResponse.json({ platform, total: counts[platform] });
+  return NextResponse.json({ platform, kind: kind ?? null, total: counts[platform] });
 }

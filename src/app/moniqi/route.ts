@@ -127,7 +127,9 @@ function renderPage(d: PageData): string {
     })),
   ).replace(/</g, "\\u003c");
 
-  // 首页选项卡：按 admin 列表顺序列出勾选「首页显示」的活动；只有一个时不显示
+  // 首页选项卡：按 admin 列表顺序列出勾选「首页显示」的活动。
+  // 多个时是可切换的按钮组；只有一个时也显示模拟器名称（纯文本、不可点击），
+  // 但只在窄屏横幅内显示，宽屏仍不显示。
   const homeTabs =
     homeActs.length > 1
       ? `<div class="segbar home-seg" id="homeSeg"><div class="seg">` +
@@ -140,14 +142,17 @@ function renderPage(d: PageData): string {
           )
           .join("") +
         `</div></div>`
-      : "";
+      : homeActs.length === 1
+        ? `<div class="segbar home-seg home-seg-single" id="homeSeg">` +
+          `<span class="single">${escapeHtml(homeActs[0].title || "活动")}</span></div>`
+        : "";
   const homeStage = homeActs.length
     ? `<div class="home-stage" id="homeStage"><iframe id="homeFrame" data-key="${escapeAttr(
         activityKey(homeActs[0]),
       )}"${initial === "home" ? ` src="${escapeAttr(homeActs[0].urlTemplate)}"` : ""} ` +
       `title="${escapeAttr(homeActs[0].title || "活动模拟器")}" ` +
       `allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe></div>`
-    : `<div class="home-empty"><p>当前首页暂时还没有模拟活动，点右上角「所有模拟器」看看历史活动吧～</p>` +
+    : `<div class="home-empty"><p>最新活动暂时还没有模拟器，请耐心等待...<br>点右上角「所有模拟器」看看历史活动吧～</p>` +
       (acts.length
         ? `<button type="button" class="btn all" id="emptyAllBtn">` +
           `<span class="line">所有</span><span class="line">模拟器</span></button>`
@@ -307,6 +312,9 @@ function renderPage(d: PageData): string {
     `.topbar .home-seg,.topbar .cat-seg{display:none;min-width:0;padding:0;overflow-x:auto;` +
     `-webkit-overflow-scrolling:touch;white-space:nowrap}` +
     `body[data-view="home"] .home-seg{display:flex;flex:0 0 auto;justify-content:flex-end}` +
+    // 单个模拟器的纯文本名称：只在窄屏横幅内显示，宽屏不显示（多选按钮组行为不变）
+    `@media(min-width:641px){.topbar .home-seg.home-seg-single{display:none}}` +
+    `.home-seg .single{font-size:13px;font-weight:600;color:rgba(0,0,0,.62);white-space:nowrap}` +
     `#viewAll .cat-seg{display:none}` +
     // 宽屏：目录选项卡在主页面内（横幅下方），窄屏时在横幅第一行
     `@media(min-width:641px){#viewAll .cat-seg{display:flex;justify-content:center;padding:8px 12px}}` +

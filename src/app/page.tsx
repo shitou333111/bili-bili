@@ -41,6 +41,7 @@ import SponsorCard from "@/components/SponsorCard";
 import BiliSimulator from "@/components/bili-simulator/BiliSimulator";
 import { getStreamerInfoByUid, getHistory, addHistory, getBadgeColor, type StreamerInfo, type HistoryEntry } from "@/components/bili-simulator/liveStream";
 import RealActivityModal from "@/components/RealActivityModal";
+import InAppWebViewer from "@/components/InAppWebViewer";
 import RecommendedAnchors from "@/components/RecommendedAnchors";
 import LotteryPage from "@/components/LotteryPage";
 import AutoLotteryPage from "@/components/AutoLotteryPage";
@@ -761,6 +762,8 @@ export default function HomePage() {
   }, []);
   const [currentStreamer, setCurrentStreamer] = useState<StreamerInfo | null>(null);
   const [realActivityModalOpen, setRealActivityModalOpen] = useState(false);
+  /** 「合成」tab 的「模拟器」按钮：软件内全屏 iframe 打开 /moniqi */
+  const [moniqiViewerOpen, setMoniqiViewerOpen] = useState(false);
   // 抽奖页面（帮助页入口卡片打开；登录账号可抽，服务器账号置灰）
   const [lotteryOpen, setLotteryOpen] = useState(false);
   // 打开抽奖页的入口来源（help=帮助页；anchor=「主播-其他」页）：仅主播状态下用于区分显示提醒还是抽奖按钮
@@ -1770,43 +1773,35 @@ export default function HomePage() {
     </>
   );
 
-  /** 「粉丝」页「合成」tab 最上方：合成活动"黑抽"卡片（真实活动页面，非模拟；服务器账号无登录凭证不可用）。
-   *  与合成页其他卡片同为 w-full，宽度自动一致。 */
+  /** 「粉丝」页「合成」tab、全站榜卡片下方的按钮行（两按钮平分横向空间）：
+   *  左侧「活动模拟器」在软件内全屏打开 /moniqi（背景黄色与 moniqi 横幅一致）；
+   *  右侧「合成黑抽·真实消费」进入真实活动页面（非模拟；服务器账号无登录凭证不可用）。 */
   const fansSynthesisTools = (
-    <button
-      onClick={() => {
-        if (serverAccount) {
-          showOfflineToast("该功能需要登录凭证，服务器账号无法使用");
-          return;
+    <div className="flex w-full min-w-0 items-stretch gap-3">
+      <button
+        onClick={() => setMoniqiViewerOpen(true)}
+        className="min-w-0 flex-1 rounded-xl border border-[#e8cb45] bg-[#f5d54a] px-5 py-3 text-base font-bold text-black/80 shadow-[0_20px_80px_rgba(31,28,23,0.08)] transition hover:brightness-95 hover:shadow-lg"
+      >
+        活动模拟器
+      </button>
+      <button
+        onClick={() => {
+          if (serverAccount) {
+            showOfflineToast("该功能需要登录凭证，服务器账号无法使用");
+            return;
+          }
+          setRealActivityModalOpen(true);
+        }}
+        disabled={!realActivityUrl}
+        className={
+          !realActivityUrl || serverAccount
+            ? "min-w-0 flex-1 rounded-xl border border-black/10 bg-white/50 px-5 py-3 text-base font-bold text-black/40 shadow-[0_20px_80px_rgba(31,28,23,0.04)] backdrop-blur cursor-not-allowed opacity-50 grayscale"
+            : "min-w-0 flex-1 rounded-xl border border-red-200 bg-red-50/80 px-5 py-3 text-base font-bold text-red-700 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur transition hover:border-red-300 hover:shadow-lg"
         }
-        setRealActivityModalOpen(true);
-      }}
-      disabled={!realActivityUrl}
-      className={
-        !realActivityUrl || serverAccount
-          ? "w-full min-w-0 rounded-xl border border-black/10 bg-white/50 p-5 shadow-[0_20px_80px_rgba(31,28,23,0.04)] backdrop-blur text-left cursor-not-allowed opacity-50 grayscale"
-          : "w-full min-w-0 rounded-xl border border-red-200 bg-red-50/80 p-5 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur text-left transition hover:border-red-300 hover:shadow-lg"
-      }
-    >
-      <div className="flex items-center gap-3">
-        <span className={`text-3xl ${serverAccount ? "grayscale opacity-50" : ""}`}>⚡</span>
-        <div>
-          <h3 className={!realActivityUrl || serverAccount ? "text-base font-bold text-black/40" : "text-base font-bold text-red-700"}>合成活动"黑抽"</h3>
-          <p className={!realActivityUrl || serverAccount ? "mt-0.5 text-xs text-black/30" : "mt-0.5 text-xs text-red-600/60"}>
-            {serverAccount
-              ? "服务器账号无登录凭证，无法使用真实消费功能"
-              : realActivityUrl
-                ? "主播未开播时直接进入真实合成活动页面，真实消费"
-                : "管理员暂未配置黑抽活动地址"}
-          </p>
-        </div>
-        {!realActivityUrl || serverAccount ? (
-          <svg className="w-4 h-4 text-black/20 ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18 10a6 6 0 00-12 0" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 10v6a2 2 0 002 2h8a2 2 0 002-2v-6" /></svg>
-        ) : (
-          <svg className="w-4 h-4 text-red-300 ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
-        )}
-      </div>
-    </button>
+      >
+        合成黑抽 · 真实消费
+      </button>
+    </div>
   );
 
   // 本地优先：返回用户先快速显示本地缓存，再后台同步 B站；首次使用直接扫码登录
@@ -5023,6 +5018,17 @@ export default function HomePage() {
         onClose={() => setRealActivityModalOpen(false)}
         activityUrlTemplate={realActivityUrl}
       />
+
+      {/* 「模拟器」按钮：软件内全屏打开 /moniqi（顶栏样式与「全站榜」一致：链接地址 + 复制分享） */}
+      {moniqiViewerOpen && (
+        <InAppWebViewer
+          path="/moniqi"
+          title="活动模拟器"
+          displayUrl="bili-bili.icu/moniqi"
+          shareUrl="https://bili-bili.icu/moniqi"
+          onBack={() => setMoniqiViewerOpen(false)}
+        />
+      )}
 
       {/* 冷启动自动领取年度大会员 B币 并兑换电池成功的提醒框 */}
       {yearVipAutoNotice && (

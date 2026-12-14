@@ -1576,10 +1576,12 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
 
           {/* Synthesis tab */}
           {activeTab === "synthesis" && (
-            <>
-              {/* 黑抽卡片固定在合成页最上方；即使统计数据还在加载也先展示入口 */}
-              {synthesisToolsExtra}
+            /* 统一纵向间隔：容器 space-y-5，与「盲盒」tab 卡片之间的间隔一致（20px） */
+            <div className="space-y-5">
+              {/* 「全站榜 黑白榜」卡片固定在合成页最上方；即使统计数据还在加载也先展示入口 */}
               <LeaderboardLink mode="user-synthesis" upload={uploadUserLeaderboardNow} uploadKey="user" />
+              {/* 黑抽/模拟器按钮行，位于全站榜卡片之下 */}
+              {synthesisToolsExtra}
               {synthesisStats ? (
                 <>
               {synthesisStats.activities.length > 0 ? (
@@ -1595,7 +1597,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                 </div>
               )}
 
-              <div className={`mt-4 overflow-hidden rounded-xl border border-black/10 ${HISTORICAL_PNL_BG} shadow-[0_20px_80px_rgba(31,28,23,0.08)]`}>
+              <div className={`overflow-hidden rounded-xl border border-black/10 ${HISTORICAL_PNL_BG} shadow-[0_20px_80px_rgba(31,28,23,0.08)]`}>
                 <div className="flex items-center justify-between bg-black px-2 py-2 text-white">
                   <div className="flex items-center gap-1 textsm font-bold uppercase tracking-[0.15em] text-white">历史总盈亏<InfoHint text="最长只有最近1年记录" /></div>
                   {/* 调试按钮已隐藏，保留调试代码 */}
@@ -1729,7 +1731,7 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                   </div>
                 </div>
               )}
-            </>
+            </div>
           )}
 
           {/* 其他数据 tab */}

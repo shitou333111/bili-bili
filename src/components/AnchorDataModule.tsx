@@ -466,6 +466,22 @@ const AnchorDataModule = memo(function AnchorDataModule({
   // 活动素材下载：正在下载的素材索引 / 移动端保存失败时的预览（供长按保存）
   const [downloadingMaterial, setDownloadingMaterial] = useState<number | null>(null);
   const [materialPreview, setMaterialPreview] = useState<{ url: string; name: string } | null>(null);
+  // 素材下载次数（url → 次数）：与 /sucai 公开页共享服务器累计，打开模块时拉取
+  const [materialClicks, setMaterialClicks] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let alive = true;
+    fetch(serverApiUrl("/api/materials/click"), { cache: "no-store" })
+      .then((r) => r.json())
+      .then((json) => {
+        if (alive && json?.code === 0 && json.data && typeof json.data === "object") {
+          setMaterialClicks(json.data as Record<string, number>);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [authError, setAuthError] = useState<string | null>(null);
   // 中止流水获取：Web/服务器模式用 AbortController 掐断请求，桌面端用模块级取消标记
   const abortCtlRef = useRef<AbortController | null>(null);
@@ -1038,6 +1054,23 @@ const AnchorDataModule = memo(function AnchorDataModule({
 
   const pieColors = ["#2563eb", "#dc2626", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d", "#ea580c", "#4f46e5", "#0d9488", "#c026d3", "#f59e0b", "#10b981", "#6366f1", "#ec4899", "#14b8a6", "#f97316", "#8b5cf6", "#e11d48", "#0284c7", "#b91c1c", "#047857", "#b45309", "#6d28d9"];
 
+  /** 上报一次素材下载：本地乐观 +1，服务器返回累计值后校正（与 /sucai 公开页共享同一份计数） */
+  function reportMaterialDownload(url: string) {
+    if (!url) return;
+    setMaterialClicks((c) => ({ ...c, [url]: (c[url] ?? 0) + 1 }));
+    fetch(serverApiUrl("/api/materials/click"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    })
+      .then((r) => r.json())
+      .then((json) => {
+        const n = json?.data?.count;
+        if (typeof n === "number") setMaterialClicks((c) => ({ ...c, [url]: n }));
+      })
+      .catch(() => {});
+  }
+
   /**
    * 下载活动素材：远程链接先经服务器图片代理取回为 dataURL（规避跨域/Referer 限制），
    * 再按平台落盘——Windows 桌面端写入软件所在目录的「B瓜活动素材下载」子文件夹，
@@ -1077,6 +1110,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
         // 移动端插件不可用：弹出预览供长按保存
         setMaterialPreview({ url: dataUrl, name: mat.name || "素材" });
       }
+      reportMaterialDownload(mat.url);
     } catch (err) {
       console.error("[downloadMaterial] 下载失败:", err);
       showToast?.("素材下载失败，请稍后重试");
@@ -2158,7 +2192,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
                               disabled={downloadingMaterial !== null}
                               className="w-full rounded-lg bg-[#1f1c17] py-1.5 text-xs text-white font-medium hover:opacity-90 transition disabled:opacity-50"
                             >
-                              {downloadingMaterial === i ? "下载中…" : "下载"}
+                              {downloadingMaterial === i ? "下载中…" : `下载（${materialClicks[mat.url] ?? 0}）`}
                             </button>
                           </div>
                         ))}

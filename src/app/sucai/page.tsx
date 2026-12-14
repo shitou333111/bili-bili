@@ -53,6 +53,8 @@ export default function SucaiPage() {
   const [loadError, setLoadError] = useState("");
   const [downloading, setDownloading] = useState<number | null>(null);
   const [hint, setHint] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  /** 素材下载次数（url → 次数，与软件内下载模块共享服务器累计） */
+  const [clicks, setClicks] = useState<Record<string, number>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -76,9 +78,35 @@ export default function SucaiPage() {
         if (!cancelled) setLoading(false);
       }
     })();
+    // 下载次数单独拉取：失败静默（按钮退化为显示 0），不阻塞素材列表
+    fetch("/api/materials/click", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((json) => {
+        if (!cancelled && json?.code === 0 && json.data && typeof json.data === "object") {
+          setClicks(json.data as Record<string, number>);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  /** 上报一次下载：本地乐观 +1，服务器返回累计值后校正（与软件内模块共享同一份计数） */
+  const reportDownload = useCallback((url: string) => {
+    if (!url) return;
+    setClicks((c) => ({ ...c, [url]: (c[url] ?? 0) + 1 }));
+    fetch("/api/materials/click", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    })
+      .then((r) => r.json())
+      .then((json) => {
+        const n = json?.data?.count;
+        if (typeof n === "number") setClicks((c) => ({ ...c, [url]: n }));
+      })
+      .catch(() => {});
   }, []);
 
   const downloadMaterial = useCallback(
@@ -105,6 +133,7 @@ export default function SucaiPage() {
         a.click();
         a.remove();
         window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+        reportDownload(mat.url);
         setHint({ kind: "ok", text: `已开始下载「${mat.name || "素材"}」` });
       } catch {
         setHint({ kind: "err", text: "下载失败，请稍后重试" });
@@ -112,7 +141,7 @@ export default function SucaiPage() {
         setDownloading(null);
       }
     },
-    [downloading],
+    [downloading, reportDownload],
   );
 
   return (
@@ -181,7 +210,7 @@ export default function SucaiPage() {
                     disabled={downloading !== null}
                     className="w-full rounded-lg bg-[var(--s-accent)] py-1.5 text-xs font-medium text-white transition hover:bg-[var(--s-accent-strong)] disabled:opacity-50"
                   >
-                    {downloading === i ? "下载中…" : "下载"}
+                    {downloading === i ? "下载中…" : `下载（${clicks[mat.url] ?? 0}）`}
                   </button>
                 </div>
               ))}
