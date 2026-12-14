@@ -54,13 +54,7 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: "cover",
-  // 故意不设全局 themeColor：
-  // 一旦设了（原来是 #f5f5f5），所有页面都会继承这个灰色，/hbb、/bao、/120、/red、
-  // /sing、/sucai、/screenshot 这些彩色页面顶部就会出现与页面不融合的条。
-  // 各独立功能页在自己的 layout 里声明 viewport.themeColor（iOS 15–18 / 安卓 Chrome 生效），
-  // 并由 PageTopTheme 同时改写 html,body 背景（iOS 26+ 改为采样 body / 顶部 fixed·sticky
-  // 元素的实色，不再读 theme-color）。/moniqi 是 route.ts 返回的裸 HTML，靠顶部黄色
-  // sticky 横幅被采样，不经过这套机制。
+  themeColor: "#f5f5f5",
 };
 
 export default function RootLayout({

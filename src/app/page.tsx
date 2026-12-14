@@ -5276,18 +5276,22 @@ export default function HomePage() {
 
       </div> {/* End of scrollable content area */}
 
-      {/* iOS 苹果风格悬浮底部托盘导航栏（fixed 定位相对视口，无需 Portal 绕过 transform） */}
-      <BottomDock
-        tabs={[
-          { key: "fans", label: "粉丝" },
-          // 无论是否主播账号都显示"主播"选项卡：WEB 端/无直播间账号点进去看下载引导提示
-          { key: "anchor" as const, label: "主播" },
-          { key: "pending", label: "模拟" },
-          { key: "help", label: "帮助" },
-        ]}
-        activeKey={dockTab}
-        onChange={handleDockChange}
-      />
+      {/* iOS 苹果风格悬浮底部托盘导航栏（fixed 定位相对视口，无需 Portal 绕过 transform）
+          「粉丝→合成→活动模拟器」的全屏查看器 z-[80] 低于托盘的 9999，
+          打开时若仍渲染托盘，它会浮在模拟器页面之上，因此这里直接隐藏。 */}
+      {!moniqiViewerOpen && (
+        <BottomDock
+          tabs={[
+            { key: "fans", label: "粉丝" },
+            // 无论是否主播账号都显示"主播"选项卡：WEB 端/无直播间账号点进去看下载引导提示
+            { key: "anchor" as const, label: "主播" },
+            { key: "pending", label: "模拟" },
+            { key: "help", label: "帮助" },
+          ]}
+          activeKey={dockTab}
+          onChange={handleDockChange}
+        />
+      )}
 
       {/* 礼物清单保存图片弹窗 */}
       {showGiftSaveModal && monthGiftSummaryNew.length > 0 && (

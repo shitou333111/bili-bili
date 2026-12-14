@@ -23,12 +23,7 @@ export default function manifest(): MetadataRoute.Manifest {
     orientation: "portrait",
     lang: "zh-CN",
     background_color: "#f5f5f5",
-    // 故意不设全局 theme_color：
-    // 清单是全站唯一的，无法逐页区分；若设成 #f5f5f5，会把所有彩色功能页的安装态
-    // 状态栏/标题栏统一压成灰色。浏览器直接打开时，逐页颜色由各页 layout 的
-    // theme-color + PageTopTheme 的 body 背景负责；只有「从主屏图标启动的已安装 PWA」
-    // 才主要受这个全局字段影响（因此这里宁可不设，也不要强制灰色）。
-    // 注意：/moniqi 是 route.ts 返回的裸 HTML，根本不引用本清单。
+    theme_color: "#f5f5f5",
     icons: [
       { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
       { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
