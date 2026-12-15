@@ -113,6 +113,24 @@ function normGift(s: string): string {
     .toLowerCase();
 }
 
+/**
+ * 从「投喂…N个礼物名」里取真正的礼物名；取不到返回空串。
+ *
+ * 昵称可能以数字结尾（「月亮大王0912」+「1个」），也可能自带「N个」字样，
+ * 因此以最后一个「数量个」为界，只取它后面的礼物名。
+ */
+function parseGiftName(text: string): string {
+  const feed = text.lastIndexOf("投喂");
+  if (feed < 0) return "";
+  const tail = text.slice(feed + 2);
+  const re = /\d+\s*个/g;
+  let end = -1;
+  for (let m = re.exec(tail); m; m = re.exec(tail)) end = m.index + m[0].length;
+  if (end < 0) return "";
+  const matched = tail.slice(end).match(/^[^，,。！!\s]+/);
+  return matched ? matched[0].replace(/[<%>]/g, "") : "";
+}
+
 /** 在一条飘屏广播里匹配合成活动礼物：优先 gift_id，其次按礼物名（取最长匹配） */
 export async function matchSynthTarget(
   text: string,
@@ -128,7 +146,11 @@ export async function matchSynthTarget(
     const byId = targets.find((t) => t.giftId && ids.has(t.giftId));
     if (byId) return byId;
   }
-  // 有些活动播报把礼物名放在其它字段/HTML 属性里，整包文本一起参与匹配
+  // 文案里能看清真正送的礼物名时，只按礼物名精确比对：
+  // 昵称/主播名里带目标礼物名（如「琉璃圣殿的猫」送别的礼物）不能算命中。
+  const parsed = normGift(parseGiftName(text));
+  if (parsed.length >= 2) return targets.find((t) => normGift(t.giftName) === parsed) ?? null;
+  // 个别播报把礼物名放在其它字段/HTML 属性里，取不到礼物名时才用整包文本兜底
   const hay = normGift(`${text}\n${extraText}`);
   let hit: SynthTarget | null = null;
   for (const t of targets) {

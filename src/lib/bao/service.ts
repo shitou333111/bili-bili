@@ -107,6 +107,22 @@ function collectGiftIds(value: unknown, depth = 0, out = new Set<number>()): Set
   return out;
 }
 
+/**
+ * 是否是一条浪漫城堡飘屏。
+ *
+ * 不能只看整段文案里有没有「浪漫城堡」：送礼人/主播昵称同样可能带这四个字
+ * （「好运的浪漫城堡」送琉璃圣殿、「椰奶冰_双浪漫城堡版」收梦幻游乐园），
+ * 「浪漫城堡限时解锁」这类活动播报也会命中。
+ * 有礼物 id 时以 id 为准；没有 id 的旧播报才退回文案，且只认「N个浪漫城堡」，
+ * 昵称里的「浪漫城堡」位于「投喂」之前，不会被当成礼物名。
+ */
+function isCastleNotice(giftId: number, giftIds: number[], displayText: string): boolean {
+  const ids = giftIds.filter((id) => id > 0);
+  if (giftId) ids.push(giftId);
+  if (ids.length) return ids.includes(CASTLE_GIFT_ID);
+  return /个\s*浪漫城堡/.test(displayText);
+}
+
 /** 最近一条飘屏广播（调试用：确认合成礼物到底有没有到达承载房间、原始字段长什么样） */
 export type BaoNoticeDebug = {
   ts: number;
@@ -1152,8 +1168,6 @@ class BaoService {
       },
     );
 
-    if (!text.includes("浪漫城堡") && giftId !== CASTLE_GIFT_ID) return;
-
     const marks = [...text.matchAll(/<%([^%]*)%>/g)].map((m) => m[1].trim());
     let sender = marks[0] ?? "";
     let anchor = marks[1] ?? "";
@@ -1165,6 +1179,7 @@ class BaoService {
         anchor = anchor || m[2].trim();
       }
     }
+    if (!isCastleNotice(giftId, giftIds, displayText)) return;
     if (!roomId) roomId = parseLinkRoom(link);
     if (!giftId) giftId = CASTLE_GIFT_ID;
     if (!link && roomId) link = `https://live.bilibili.com/${roomId}`;

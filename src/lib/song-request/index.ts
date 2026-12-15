@@ -30,8 +30,8 @@ export { notifySongRequestGift };
 
 /** 未匹配时通知服务器刷新歌单的全局冷却（避免刷弹幕导致频繁同步） */
 const REFRESH_COOLDOWN_MS = 120_000;
-/** 弹幕长度上限：尽量完整展示歌名（B 站普通上限 20 字，部分账号 30 字） */
-const REPLY_LONG_MAX = 30;
+/** 弹幕长度上限：尽量完整展示歌名与来源标注（B 站单条上限 40 字） */
+const REPLY_LONG_MAX = 40;
 /** 同曲极短去重窗口：60 秒内同一首歌只放行一次（不区分观众） */
 const SONG_DEDUP_TTL_MS = 60_000;
 
@@ -88,11 +88,19 @@ async function drainReplies(): Promise<void> {
   }
 }
 
-function songText(song: SongRef): string {
-  // 歌名最多 20 个字（弹幕本身有长度上限，优先保证歌名完整）
-  const name = clipText(song.name, 20);
+/**
+ * 拼「前缀 + 歌名 - 歌手 + 来源标注」。
+ * 总字数超过弹幕上限时优先保住结尾的（歌单）/（乐库）等标注，截断歌名本身；
+ * 空间仍然不够时再放弃歌手，把字数让给歌名。
+ */
+function songReplyText(prefix: string, song: SongRef, noteText: string): string {
+  const len = (text: string) => Array.from(text).length;
   const artist = song.artists?.filter(Boolean).join("/") || "";
-  return artist ? `${name} - ${artist}` : name;
+  let tail = artist ? ` - ${artist}` : "";
+  const nameMax = (t: string) => REPLY_LONG_MAX - len(prefix) - len(noteText) - len(t);
+  if (nameMax(tail) < 4) tail = "";
+  const name = clipText(song.name, Math.max(2, nameMax(tail)));
+  return `${prefix}${name}${tail}${noteText}`;
 }
 
 /** 记录一条点歌流水（不阻塞主流程），返回本条的 ts 供后续更新状态 */
@@ -385,7 +393,7 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
             detail: pendingError || undefined,
           });
         }
-        reply(roomId, `已排到第${outcome.position}首：${songText(hitSong)}${noteText}`);
+        reply(roomId, songReplyText(`已排到第${outcome.position}首：`, hitSong, noteText));
         return;
       }
       const playDetail = data.switched
@@ -401,7 +409,7 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
         });
       }
       // 来源、换源、试听都合并进一个括号，例如：（乐库 换源QQ音乐 仅试听）
-      reply(roomId, `即将播放：${songText(hitSong)}${noteText}`);
+      reply(roomId, songReplyText("即将播放：", hitSong, noteText));
       return;
     }
     case "unmatched": {
