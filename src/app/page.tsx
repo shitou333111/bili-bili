@@ -30,7 +30,13 @@ import { showToast } from "@/lib/toast";
 import { accountApi } from "@/lib/api";
 import { getFetchRate, setFetchRate, DEFAULT_FETCH_RATE, MIN_FETCH_RATE, MAX_FETCH_RATE } from "@/lib/anchor-gifts-client";
 import { saveMobileOrDownload } from "@/lib/save-image";
-import { downloadJsonFile } from "@/lib/download-json";
+import {
+  downloadBackupFile,
+  getLastBackupSavedAt,
+  setLastBackupSavedAt,
+  formatBackupDate,
+  savedWithinOneYear,
+} from "@/lib/backup/client";
 import Dropdown from "@/components/Dropdown";
 import { RevenueModuleContent } from "@/components/RevenueModuleContent";
 import MedicalFeeSettlement from "@/components/MedicalFeeSettlement";
@@ -1081,6 +1087,41 @@ export default function HomePage() {
     }
   }
 
+  // ==================== 数据备份（消费记录 + 主播流水） ====================
+  // B站只保留最近 1 年消费、3 年主播流水，超期就查不到，所以提供本地保存/导入。
+  const IMPORT_BACKUP_TIP =
+    "暂未开放，如果需要，会和扩展3年消费记录一起开发。你可以暂时先点击“保存备份”备份你的数据，留待以后导入。但是没必要频繁保存，1年保存一次即可。";
+
+  async function runSaveBackup(mid: number) {
+    if (backupBusy) return;
+    setBackupConfirmDate("");
+    setBackupBusy("export");
+    try {
+      const ok = await downloadBackupFile();
+      if (ok) setLastBackupSavedAt(mid);
+    } finally {
+      setBackupBusy("");
+    }
+  }
+
+  function handleSaveBackup() {
+    if (backupBusy || !isLoggedIn) return;
+    const acct = currentAccount;
+    if (!acct) return;
+    const last = getLastBackupSavedAt(acct.mid);
+    if (last && savedWithinOneYear(last)) {
+      setBackupConfirmDate(formatBackupDate(last));
+      return;
+    }
+    void runSaveBackup(acct.mid);
+  }
+
+  function handleConfirmSaveBackup() {
+    const acct = currentAccount;
+    if (!acct) return;
+    void runSaveBackup(acct.mid);
+  }
+
   // ==================== 应用更新 ====================
   // 检查更新（热更新 + 原生更新并行）。点击"检查更新"按钮触发。
   async function handleCheckUpdates() {
@@ -1534,6 +1575,10 @@ export default function HomePage() {
   // 重建数据库确认弹窗
   const [showRebuildDbConfirm, setShowRebuildDbConfirm] = useState(false);
   const [rebuildDbLoading, setRebuildDbLoading] = useState(false);
+  /** 数据备份：保存的忙碌状态 */
+  const [backupBusy, setBackupBusy] = useState<"" | "export">("");
+  /** 距上次保存不足 1 年时的确认弹窗（存上次保存日期文本，空串表示不显示） */
+  const [backupConfirmDate, setBackupConfirmDate] = useState("");
   // 帮助页「分享本软件」：复制成功后的短暂反馈（图标动画 + 文案切换）
   const [shareCopied, setShareCopied] = useState(false);
   // B站 下载速率（req/s）：初值用常量避免 SSR/首帧与持久化值不一致（挂载后再同步真实值）
@@ -3301,10 +3346,10 @@ export default function HomePage() {
       .sort((a, b) => a.month.localeCompare(b.month));
   })() : [];
 
-  // 最近1条记录（用于验证数据是否最新）
+  // 最近10条记录（默认只展示最新1条，可折叠/展开）
   const recentRecords = snapshot ? [...snapshot.records]
     .sort((a, b) => b.timestamp - a.timestamp)
-    .slice(0, 1) : [];
+    .slice(0, 10) : [];
 
   // 礼物图标映射表（从records直接构建，覆盖所有gift_id）
   const giftImgMap = new Map<string, string>();
@@ -3884,7 +3929,6 @@ export default function HomePage() {
           handleAnchorFilter={handleAnchorFilter}
           openAnchorBubbleChart={openAnchorBubbleChartStable}
           showToast={showToast}
-          downloadJsonFile={downloadJsonFile}
           formatTimestamp={formatTimestamp}
           formatDateShort={formatDateShort}
           monthLabel={monthLabel}
@@ -4042,7 +4086,7 @@ export default function HomePage() {
                     <div className="mb-1.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
                       <span className="flex items-center gap-1.5 justify-self-start whitespace-nowrap text-base font-bold text-[#00a1d6]">
                         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                        投票
+                        匿名投票
                       </span>
                       {voteCfg.title.trim() && (
                         <span className="min-w-0 truncate text-sm font-semibold text-black/80">{voteCfg.title}</span>
@@ -4332,23 +4376,45 @@ export default function HomePage() {
                     )}
                   </div>
                 )}
-                {/* 分享本软件：左侧圆形标识（仅展示，不可点击）+ 网站地址 + 复制按钮 */}
+                {/* 数据备份：消费记录 + 主播流水（B站只保留最近 1 年 / 3 年） */}
+                {isLoggedIn && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur">
+                    <div className="flex items-center gap-4">
+                      <button
+                        onClick={handleSaveBackup}
+                        disabled={backupBusy !== ""}
+                        className="shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md transition bg-[#10b981] hover:bg-[#059669] active:scale-95 disabled:opacity-60"
+                      >
+                        {backupBusy === "export" ? (
+                          <span className="animate-spin text-xl">↻</span>
+                        ) : (
+                          <>
+                            <span>保存</span>
+                            <span>备份</span>
+                          </>
+                        )}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-sm font-bold text-emerald-900">备份消费与流水数据</h3>
+                        <p className="mt-0.5 text-xs leading-relaxed text-emerald-800/75">
+                          B站只保留最近 1 年消费记录、3 年主播流水，超期后无法再获取。保存到本地后可随时导入恢复。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-disabled="true"
+                        onClick={() => showToast(IMPORT_BACKUP_TIP)}
+                        className="shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md transition bg-[#60a5fa] opacity-50 cursor-not-allowed"
+                      >
+                        <span>导入</span>
+                        <span>备份</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {/* 分享本软件：左侧圆形按钮点击复制网址，提示切换为「已经复制」 */}
                 <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
                   <div className="flex items-center gap-4">
-                    <div className="shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md select-none bg-gradient-to-br from-[#ff6ec4] to-[#7873f5]">
-                      <span>分享</span>
-                      <span>B瓜</span>
-                    </div>
-                    <div className="min-w-0 flex-1 flex justify-center">
-                      <a
-                        href="https://bili-bili.icu"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex max-w-full items-center justify-center truncate rounded-full border border-[#ece5f8] bg-[#f6f2fc] px-4 py-1 text-lg font-semibold text-[#5b3fa8] shadow-[inset_0_1px_rgba(255,255,255,0.9)] transition hover:bg-[#efe8fa] active:scale-95"
-                      >
-                        bili-bili.icu
-                      </a>
-                    </div>
                     <button
                       type="button"
                       onClick={async () => {
@@ -4377,28 +4443,33 @@ export default function HomePage() {
                           return;
                         }
                         setShareCopied(true);
-                        window.setTimeout(() => setShareCopied(false), 1600);
+                        window.setTimeout(() => setShareCopied(false), 2500);
                       }}
                       aria-live="polite"
-                      className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-white transition ${shareCopied ? "bg-emerald-500" : "bg-[#1f1c17] hover:bg-black active:scale-95"}`}
+                      className={`shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md transition select-none active:scale-95 bg-gradient-to-br from-[#ff6ec4] to-[#7873f5] ${shareCopied ? "share-copied-pop" : ""}`}
                     >
                       {shareCopied ? (
                         <>
-                          <svg className="share-copied-pop h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M20 6 9 17l-5-5" />
-                          </svg>
-                          已复制
+                          <span>已经</span>
+                          <span>复制</span>
                         </>
                       ) : (
                         <>
-                          <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="9" y="9" width="11" height="11" rx="2.5" />
-                            <path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" />
-                          </svg>
-                          复制
+                          <span>分享</span>
+                          <span>B瓜</span>
                         </>
                       )}
                     </button>
+                    <div className="min-w-0 flex-1 flex justify-center">
+                      <a
+                        href="https://bili-bili.icu"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex max-w-full items-center justify-center truncate rounded-full border border-[#ece5f8] bg-[#f6f2fc] px-4 py-1 text-lg font-semibold text-[#5b3fa8] shadow-[inset_0_1px_rgba(255,255,255,0.9)] transition hover:bg-[#efe8fa] active:scale-95"
+                      >
+                        bili-bili.icu
+                      </a>
+                    </div>
                   </div>
                 </div>
                 {/* 赞助作者：位于「分享B瓜」卡片下方 */}
@@ -4437,7 +4508,7 @@ export default function HomePage() {
                 {/* 反馈卡片（微信群二维码，位于常见问题上方） */}
                 <div className="rounded-xl border border-black/10 bg-white/80 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur flex items-center justify-between gap-4">
                   <p className="text-base text-black/75 leading-relaxed">
-                    有问题，反馈BUG，提需求，扫码加入微信群。但请先看下面的常见问题，能解决大部分的疑问。
+                    有问题/反馈BUG/提需求，扫码入群。但请先看下面的常见问题，能解决大部分的疑问。
                   </p>
                   <button
                     type="button"
@@ -4486,7 +4557,7 @@ export default function HomePage() {
                 )}
                 {/* 软件调试日志卡片：仅桌面客户端展示（读本机 data/logs/client-*.log）。
                     Web 端没有本机日志，且服务端日志属于全站内容，不在网页上展示。 */}
-                {isTauri() && (
+                {mounted && isTauri() && (
                 <div className="rounded-xl border border-black/10 bg-white/80 px-3 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.08)] backdrop-blur">
                   <div
                     className="flex items-center gap-1.5 cursor-pointer select-none"
@@ -4730,6 +4801,37 @@ export default function HomePage() {
                     <button
                       onClick={() => setShowRebuildDbConfirm(false)}
                       disabled={rebuildDbLoading}
+                      className="flex-1 rounded-lg border border-black/10 py-2.5 text-sm text-black/60 hover:bg-gray-50 transition disabled:opacity-50"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
+
+            {/* 备份频率确认弹窗：距上次保存不足 1 年时提示 */}
+            {backupConfirmDate && createPortal(
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => !backupBusy && setBackupConfirmDate("")}>
+                <div className="rounded-xl border border-black/10 bg-white p-5 shadow-xl w-[320px] mx-4" onClick={(e) => e.stopPropagation()}>
+                  <div className="mb-4">
+                    <h3 className="text-base font-semibold text-emerald-900 text-center">⚠️ 确认保存备份？</h3>
+                    <p className="mt-3 text-sm text-black/70 leading-relaxed">
+                      官方会保留最近1年的记录，所以本地保存1年做一次就够了，你上次保存是{backupConfirmDate}，没必要频繁保存。
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleConfirmSaveBackup}
+                      disabled={backupBusy !== ""}
+                      className="flex-1 rounded-lg bg-[#10b981] py-2.5 text-sm text-white font-semibold hover:bg-[#059669] transition disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {backupBusy === "export" ? "保存中..." : "仍然保存"}
+                    </button>
+                    <button
+                      onClick={() => setBackupConfirmDate("")}
+                      disabled={backupBusy !== ""}
                       className="flex-1 rounded-lg border border-black/10 py-2.5 text-sm text-black/60 hover:bg-gray-50 transition disabled:opacity-50"
                     >
                       取消

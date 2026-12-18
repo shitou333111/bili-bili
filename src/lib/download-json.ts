@@ -8,8 +8,8 @@
  *   - Web：通过 fetch 从真实服务器（serverApiUrl）拉取 JSON；
  *   - Tauri：直接从本地 uid_<mid>/pay-records.json 读取并本地生成 JSON，
  *     避免依赖服务器会话；
- *   - 桌面/Web：用 Blob + <a download> 触发真正的 .json 文件下载；
- *   - 移动端 Tauri：用 pldownloader 插件保存到系统存储（Android→Downloads/相册，iOS→"文件"App/相册）。
+ *   - 保存：见 saveBlobFile()——移动端写系统存储，桌面客户端写应用数据目录
+ *     backups/ 并定位文件，桌面 Web 走系统保存框/下载。
  */
 
 import { showToast } from "@/lib/toast";
@@ -72,6 +72,146 @@ async function buildLocalExport(): Promise<{ blob: Blob; filename: string } | nu
   }
 }
 
+/** 当前是否为 Tauri 桌面端（有原生能力且不是移动 UA） */
+function isTauriDesktop(): boolean {
+  try {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return false;
+    return !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  } catch {
+    return false;
+  }
+}
+
+/** 是否移动端浏览器（Web/PWA，非 Tauri） */
+function isMobileWeb(): boolean {
+  if (typeof window === "undefined" || "__TAURI_INTERNALS__" in window) return false;
+  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+}
+
+/** File System Access API 的最小类型（lib.dom 里没有 showSaveFilePicker） */
+type SaveFileHandle = {
+  name: string;
+  createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
+};
+type SaveFilePickerWindow = Window & {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+  }) => Promise<SaveFileHandle>;
+};
+
+/**
+ * 把 Blob 保存成本地文件（跨平台，只有真正写盘成功才提示成功）：
+ *   - 移动端 Tauri：pldownloader 写入系统存储（Android→Downloads/相册，iOS→"文件"App/相册）；
+ *   - 桌面 Tauri：写入应用数据目录 backups/ 并用文件管理器定位（WebView2 不支持 <a download>，
+ *     之前只弹提示不落盘）；
+ *   - 桌面 Web：优先系统保存框（可确认写入），不支持时退回 <a download>；
+ *   - 移动端 Web/PWA：优先系统分享面板（iOS 独立窗口会忽略 download 属性，把文件当页面打开）；
+ *   - 其余：<a download>，并延迟回收 Blob URL（立即回收会取消下载）。
+ */
+export async function saveBlobFile(
+  blob: Blob,
+  filename: string,
+  mimeType = "application/json",
+): Promise<boolean> {
+  if (isTauriMobile()) {
+    try {
+      const data = await blob.arrayBuffer();
+      const res = await saveFilePublicFromBuffer({
+        data,
+        fileName: filename,
+        mimeType,
+      });
+      if (res && (res.uri || res.path)) {
+        const loc = res.path || res.uri || "";
+        showToast(`JSON 已保存到 ${loc}`);
+        return true;
+      }
+    } catch (err) {
+      console.error("[downloadJson] 插件保存失败:", err);
+      showToast("JSON 保存失败，请检查网络与存储权限", "error");
+      return false;
+    }
+    showToast("JSON 保存失败，请重试", "error");
+    return false;
+  }
+
+  // 桌面客户端：落到应用数据目录 backups/，并直接在文件管理器里定位到文件
+  if (isTauriDesktop()) {
+    try {
+      const { appDataDir, join } = await import("@tauri-apps/api/path");
+      const { writeFile, mkdir } = await import("@tauri-apps/plugin-fs");
+      const dir = await join(await appDataDir(), "backups");
+      await mkdir(dir, { recursive: true });
+      const target = await join(dir, filename);
+      await writeFile(target, new Uint8Array(await blob.arrayBuffer()));
+      showToast(`已保存到 ${target}`);
+      try {
+        const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+        await revealItemInDir(target);
+      } catch {
+        // 定位失败不影响保存结果
+      }
+      return true;
+    } catch (err) {
+      console.error("[downloadJson] 桌面保存失败:", err);
+      showToast("保存失败，请检查磁盘空间与权限", "error");
+      return false;
+    }
+  }
+
+  // 桌面 Web：优先系统保存框，能确认文件真的写入了磁盘
+  const picker = (window as SaveFilePickerWindow).showSaveFilePicker;
+  if (typeof picker === "function") {
+    try {
+      const ext = `.${filename.split(".").pop() || "json"}`;
+      const handle = await picker.call(window, {
+        suggestedName: filename,
+        types: [{ description: "数据文件", accept: { [mimeType]: [ext] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      showToast(`已保存：${handle.name}`);
+      return true;
+    } catch (err) {
+      // 用户取消：不提示、也不再自动下载
+      if ((err as DOMException)?.name === "AbortError") return false;
+      console.warn("[downloadJson] 保存框不可用，改用下载:", err);
+    }
+  }
+
+  // 移动端 Web/PWA：系统分享面板（可"存储到文件"）
+  if (
+    isMobileWeb() &&
+    typeof navigator.canShare === "function" &&
+    typeof navigator.share === "function"
+  ) {
+    try {
+      const file = new File([blob], filename, { type: mimeType });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file] });
+        showToast("已选择保存位置");
+        return true;
+      }
+    } catch (err) {
+      if ((err as DOMException)?.name === "AbortError") return false;
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // 立即回收 Blob URL 会让部分浏览器/WebView 读不到内容而取消下载
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
+  showToast(`已开始下载：${filename}`);
+  return true;
+}
+
 /** 下载当前账号的 JSON 数据 */
 export async function downloadJsonFile() {
   let blob: Blob;
@@ -110,37 +250,6 @@ export async function downloadJsonFile() {
     }
   }
 
-  // 移动端 Tauri：通过 pldownloader 插件保存到系统存储（Android→Downloads/相册，iOS→"文件"App/相册）
-  if (isTauriMobile()) {
-    try {
-      const data = await blob.arrayBuffer();
-      const res = await saveFilePublicFromBuffer({
-        data,
-        fileName: filename,
-        mimeType: "application/json",
-      });
-      if (res && (res.uri || res.path)) {
-        const loc = res.path || res.uri || "";
-        showToast(`JSON 已保存到 ${loc}`);
-        return;
-      }
-    } catch (err) {
-      console.error("[downloadJson] 插件保存失败:", err);
-      showToast("JSON 保存失败，请检查网络与存储权限", "error");
-      return;
-    }
-    showToast("JSON 保存失败，请重试", "error");
-    return;
-  }
-
-  // 桌面/Web：Blob 下载，确保得到真正的 .json 文件
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(objectUrl);
-  showToast("JSON 已下载到浏览器默认下载文件夹");
+  // 保存到本地：移动端走系统存储，桌面/Web 走浏览器下载
+  await saveBlobFile(blob, filename, "application/json");
 }

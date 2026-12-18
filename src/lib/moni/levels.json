@@ -1,0 +1,51 @@
+{
+  "updatedAt": "2026-12-18T20:30:47.000Z",
+  "source": "https://api.live.bilibili.com/xlive/custom-activity-interface/activities2026/LanternGameInfo?act_id=111204&ruid=3546967191849918",
+  "levels": [
+    {
+      "level": 1,
+      "price": 106,
+      "reward": {
+        "name": "糖霜铃铛",
+        "image": "https://i0.hdslb.com/bfs/live/3c9b939e031942eae8296ee45d6ab976d4c688d9.png",
+        "value": 350
+      }
+    },
+    {
+      "level": 2,
+      "price": 167,
+      "reward": {
+        "name": "姜饼小人",
+        "image": "https://i0.hdslb.com/bfs/live/714fb7cf03c8a25f1bc3341afba93d7d248949f4.png",
+        "value": 1000
+      }
+    },
+    {
+      "level": 3,
+      "price": 448,
+      "reward": {
+        "name": "蜜饯纸鸢",
+        "image": "https://i0.hdslb.com/bfs/live/7e2c1cf28134afcd14aacc2b386386a10e9b905b.png",
+        "value": 3000
+      }
+    },
+    {
+      "level": 4,
+      "price": 1390,
+      "reward": {
+        "name": "琥珀怀表",
+        "image": "https://i0.hdslb.com/bfs/live/4575e263854e50135bf14ee83cd59168916c02a1.png",
+        "value": 10000
+      }
+    },
+    {
+      "level": 5,
+      "price": 3544,
+      "reward": {
+        "name": "甜梦成真",
+        "image": "https://i0.hdslb.com/bfs/live/ef497888569c21e4bf5f56432a5939530ac69e18.png",
+        "value": 30000
+      }
+    }
+  ]
+}

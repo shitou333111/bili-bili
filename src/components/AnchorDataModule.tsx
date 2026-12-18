@@ -457,6 +457,8 @@ const AnchorDataModule = memo(function AnchorDataModule({
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   // 月度统计柱状图全屏模态框
   const [monthlyChartFullscreen, setMonthlyChartFullscreen] = useState(false);
+  // 最新记录折叠状态：默认只显示最新 1 条
+  const [recentExpanded, setRecentExpanded] = useState(false);
   const [selectedFan, setSelectedFan] = useState<string>("");
   const [showGiftSaveModal, setShowGiftSaveModal] = useState(false);
   // 礼物清单搜索：选中的礼物名称（null=未选中，按粉丝/月份/日期筛选显示）
@@ -1241,16 +1243,48 @@ const AnchorDataModule = memo(function AnchorDataModule({
                     </div>
                   </div>
 
-                  {/* 最新记录 */}
+                  {/* 最新记录（默认折叠，只显示最新 1 条；最多展示最近 10 条） */}
                   {stats.records.length > 0 && (() => {
-                    const latest = stats.records[0];
+                    const recent = [...stats.records]
+                      .sort((a, b) => String(b.time).localeCompare(String(a.time)))
+                      .slice(0, 10);
+                    const visible = recentExpanded ? recent : recent.slice(0, 1);
                     return (
                       <div className="rounded-lg border border-black/10 bg-[#f9f4ea] p-3 mb-3">
-                        <span className="text-sm font-medium text-black/65">最新记录（只能到昨日）</span>
-                        <div className="flex items-center justify-between text-sm mt-1">
-                          <span className="font-medium">{latest.name}×{latest.num}</span>
-                          <span className="text-black">{latest.uname}</span>
-                          <span className="text-black/55">{latest.time}</span>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-sm font-medium text-black/65">最新记录（只能到昨日）</span>
+                          {recent.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setRecentExpanded((v) => !v)}
+                              aria-expanded={recentExpanded}
+                              aria-label={recentExpanded ? "收起记录" : "展开最近10条记录"}
+                              title={recentExpanded ? "收起" : "展开最近10条"}
+                              className="flex h-6 w-6 items-center justify-center rounded-full border border-black/10 bg-white/70 text-black/55 transition hover:border-black/25 hover:text-black/80 active:scale-95"
+                            >
+                              <svg
+                                className={`h-3.5 w-3.5 transition-transform ${recentExpanded ? "rotate-180" : ""}`}
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={2}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="m6 9 6 6 6-6" />
+                              </svg>
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-2">
+                          {visible.map((record, idx) => (
+                            <div key={`${record.time}-${record.uid}-${record.gift_id}-${idx}`} className="flex items-center justify-between text-sm">
+                              <span className="font-medium">{record.name}×{record.num}</span>
+                              <span className="text-black">{record.uname}</span>
+                              <span className="text-black/55">{record.time.replace(/^\d{4}-/, "")}</span>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     );

@@ -299,7 +299,6 @@ interface RevenueModuleContentProps {
 
   // Utility functions
   showToast: (msg: string, kind?: ToastKind) => void;
-  downloadJsonFile: () => void;
   formatTimestamp: (ts: number) => string;
   formatDateShort: (dateStr: string) => string;
   monthLabel: (ym: string) => string;
@@ -598,7 +597,6 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
     giftTypeCount,
     overviewAnchors,
     recentRecords,
-    isRealSnapshot,
     monthlyData,
     selectedMonth,
     selectedDay,
@@ -643,7 +641,6 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
     handleAnchorFilter,
     openAnchorBubbleChart,
     showToast,
-    downloadJsonFile,
     formatTimestamp,
     formatDateShort,
     monthLabel,
@@ -668,6 +665,8 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
   }, [giftSearchText, giftSearchCandidates]);
   // 月度统计柱状图全屏模态框
   const [monthlyChartFullscreen, setMonthlyChartFullscreen] = React.useState(false);
+  // 最新记录折叠状态：默认只显示最新 1 条
+  const [recentExpanded, setRecentExpanded] = React.useState(false);
   // 切换盲盒时间段/主播后重算时，只在该卡片标题旁显示转圈提示
   const [refreshingBoxIds, setRefreshingBoxIds] = React.useState<Set<number>>(() => new Set());
 
@@ -888,30 +887,49 @@ function RevenueModuleContentInner(props: RevenueModuleContentProps) {
                 </div>
               </div>
 
-              {/* Row 2: Latest record */}
-              {recentRecords.length > 0 && recentRecords.map((record) => (
-                <div key={record.id} className="rounded-lg border border-black/10 bg-[#f9f4ea] p-3 mb-3">
+              {/* Row 2: Latest records（默认折叠，只显示最新 1 条；最多展示最近 10 条） */}
+              {recentRecords.length > 0 && (
+                <div className="rounded-lg border border-black/10 bg-[#f9f4ea] p-3 mb-3">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-sm font-medium text-black/65">最新记录（验证是否最新）</span>
-                    {isRealSnapshot && (
+                    {recentRecords.length > 1 && (
                       <button
-                        onClick={() => downloadJsonFile()}
-                        className="rounded-full border border-[#1f1c17] px-3 py-0.5 text-xs font-medium text-[#1f1c17] transition hover:bg-black/5 active:scale-95"
+                        type="button"
+                        onClick={() => setRecentExpanded((v) => !v)}
+                        aria-expanded={recentExpanded}
+                        aria-label={recentExpanded ? "收起记录" : "展开最近10条记录"}
+                        title={recentExpanded ? "收起" : "展开最近10条"}
+                        className="flex h-6 w-6 items-center justify-center rounded-full border border-black/10 bg-white/70 text-black/55 transition hover:border-black/25 hover:text-black/80 active:scale-95"
                       >
-                        下载全部数据
+                        <svg
+                          className={`h-3.5 w-3.5 transition-transform ${recentExpanded ? "rotate-180" : ""}`}
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="m6 9 6 6 6-6" />
+                        </svg>
                       </button>
                     )}
                   </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <div className="flex items-center gap-2">
-                      {record.gift_img && <img src={fixImageUrl(record.gift_img)} alt="" className="w-5 h-5 rounded" />}
-                      <span className="font-medium">{record.gift_name}×{record.gift_num}</span>
-                    </div>
-                    <span className="text-black">{record.r_uname}</span>
-                    <span className="text-black/55">{formatTimestamp(record.timestamp)}</span>
+                  <div className="space-y-2">
+                    {(recentExpanded ? recentRecords.slice(0, 10) : recentRecords.slice(0, 1)).map((record) => (
+                      <div key={record.id} className="flex items-center justify-between text-sm">
+                        <div className="flex items-center gap-2">
+                          {record.gift_img && <img src={fixImageUrl(record.gift_img)} alt="" className="w-5 h-5 rounded" />}
+                          <span className="font-medium">{record.gift_name}×{record.gift_num}</span>
+                        </div>
+                        <span className="text-black">{record.r_uname}</span>
+                        <span className="text-black/55">{formatTimestamp(record.timestamp).replace(/^\d{4}-/, "")}</span>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              ))}
+              )}
 
               <hr className="border-t border-black/10 my-2" />
 

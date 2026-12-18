@@ -69,6 +69,26 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_BUILD_DATE: process.env.NEXT_PUBLIC_BUILD_DATE || "",
     NEXT_PUBLIC_APP_VERSION: appVersion,
   },
+  // /moni 模拟器：官方页面副本（public/moni/official/index.html）里把静态资源前缀改写为
+  // /moni/official/，这里反向代理到官方 CDN，使 iframe 内全部同源加载（避免第三方域名被拦截）。
+  // Tauri 静态导出（output: export）不支持 rewrites，因此仅在 Web 构建时启用。
+  ...(isTauri
+    ? {}
+    : {
+        async rewrites() {
+          return [
+            {
+              source: "/moni/bfs/:path*",
+              destination: "https://s1.hdslb.com/bfs/:path*",
+            },
+            {
+              source: "/moni/official/static/:path*",
+              destination:
+                "https://s1.hdslb.com/bfs/static/live-activity-battle/static/:path*",
+            },
+          ];
+        },
+      }),
 };
 
 export default nextConfig;
