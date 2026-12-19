@@ -27,6 +27,7 @@ function render(initialClicks: number): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
+<link rel="icon" href="/orig_icon.png">
 <title>糖果奇灯 · 模拟器</title>
 <style>
 :root{--bg:#120f19;--panel:#1c1826;--line:#2e2840;--gold:#ffc84a;--text:#f1ecff;--dim:#9c94b8;--ok:#63d68a}
@@ -130,7 +131,7 @@ main{flex:1;min-height:0;overflow:hidden;position:relative}
 <p class="credit" id="credit"><a class="mlink" href="/moniqi" target="_blank" rel="noopener noreferrer">moniqi</a><span> 页面收录了另一位合作者的全部模拟器，全面又稳定。偶尔遇到有意思的活动，B瓜会在这里模拟，特点是：像，和官方一模一样；快，活动前一天就会放出。但不全面，也不长期保留</span></p>
 <div class="seg" id="tabs">
 <button type="button" data-tab="play" aria-selected="true">糖果奇灯</button>
-<button type="button" data-tab="advice" aria-selected="false">游戏建议</button>
+<button type="button" data-tab="advice" aria-selected="false">游戏攻略</button>
 </div>
 <div class="actions">
 <button type="button" class="btn ghost" id="anchorBtn">更改直播间</button>
@@ -145,7 +146,7 @@ main{flex:1;min-height:0;overflow:hidden;position:relative}
 </section>
 <section class="view" id="viewAdvice" hidden>
   <div class="advice">
-    <div class="adviceStage"><iframe id="advFrame" title="游戏建议"></iframe></div>
+    <div class="adviceStage"><iframe id="advFrame" title="游戏攻略"></iframe></div>
     <aside class="adviceSide">
       <div class="card" id="advResult"></div>
       <div class="card theory" id="advTheory"></div>
@@ -336,7 +337,7 @@ main{flex:1;min-height:0;overflow:hidden;position:relative}
      与已投入的沉没成本无关；期望点击次数由理论精确解给出。 */
   function renderAdvice(){
     var head = '<h3>局面盈亏计算</h3>' +
-      '<p class="desc">根据你真实合成游戏中的布局，依次点击图中的灯，点成你真实游戏的布局，就会给出下一步的建议。建议不考虑沉没成本，只关注之后的盈亏。</p>';
+      '<p class="desc">根据你真实合成游戏中的布局，一个一个点亮灯的位置，点成你真实游戏的布局，就会给出下一步的建议。建议不考虑沉没成本，只关注之后的盈亏。</p>';
     if (!adviceState) {
       $('advResult').innerHTML = head +
         '<div class="kv"><span>当前关卡</span><b>' + levelButtons(1) + '</b></div>' +

@@ -8,7 +8,7 @@
  *      并把 playState.currentPlay 切到第 4 期（lantern），组件随之挂载；
  *   3. fetch 拦截：LanternGameInfo / LightLantern / SettleLantern / LanternRecords、
  *      myWallet、GetTodayCostTotal、nav 全部本地合成响应；
- *   4. 电池钱包：默认 10 万，按当前关 price_gold 逐次点灯扣费。
+ *   4. 电池钱包：默认 100 万，按当前关 price_gold 逐次点灯扣费；余额不足提示「刷新页面重新开始」（刷新重置全部状态）。
  *
  * 契约来源（组件源码 + 规则文档，非猜测）：
  *   - 接口模块 95638：LanternGameInfo(GET) / LightLantern(POST) / SettleLantern(POST) /
@@ -217,7 +217,7 @@
       } catch (e) {}
     }
 
-    var gold = 10000000;              // 10 万电池
+    var gold = 100000000;             // 100 万电池
 
     // 网格 [列, 行]，与常量模块 bL 一致
     var GRID = { 1: [3, 3], 2: [4, 3], 3: [4, 4], 4: [5, 4], 5: [5, 5] };
@@ -261,6 +261,112 @@
     function litCount() { return litList().length; }
     function totalCells(lv) { var g = gridOf(lv); return g[0] * g[1]; }
     function resetLit() { sim.lit = {}; }
+
+    // ===== 盈亏统计（按轮）：金额统一用 gold（1/100 电池）累计，展示时换算为电池 =====
+    var RECORD_STORAGE_KEY = 'moni-s4-record-stats-v1';
+    var currentRound = newRoundStats();
+    var lastRound = null;             // 刚结束的上一轮
+    var historyStats = newRoundStats(); // 所有已结束轮次累计
+    var statsVersion = 0;
+
+    function newRoundStats() { return { spendGold: 0, rewardGold: 0, gifts: {} }; }
+    function addRoundGift(bucket, lv, count) {
+      var cfg = levelConfig(lv);
+      var reward = (cfg && cfg.reward) || {};
+      var name = reward.name || ('礼物' + lv);
+      var valueGold = Number(reward.reward_price_gold) || 0;
+      var item = bucket.gifts[name];
+      if (!item) item = bucket.gifts[name] = { name: name, count: 0, valueGold: 0 };
+      item.count += count;
+      item.valueGold += valueGold * count;
+      bucket.rewardGold += valueGold * count;
+    }
+    function snapshotRound(round) {
+      var gifts = {};
+      for (var k in round.gifts) {
+        if (!Object.prototype.hasOwnProperty.call(round.gifts, k)) continue;
+        var g = round.gifts[k];
+        gifts[k] = { name: g.name, count: g.count, valueGold: g.valueGold };
+      }
+      return { spendGold: round.spendGold, rewardGold: round.rewardGold, gifts: gifts };
+    }
+    // 玩法记录持久化到浏览器本地数据，刷新页面后上轮/历史统计不丢失
+    function sanitizeGiftMap(raw) {
+      var gifts = {};
+      if (!raw || typeof raw !== 'object') return gifts;
+      for (var k in raw) {
+        if (!Object.prototype.hasOwnProperty.call(raw, k)) continue;
+        var g = raw[k];
+        if (!g || typeof g !== 'object') continue;
+        var name = (typeof g.name === 'string' && g.name) ? g.name : String(k);
+        var count = Math.trunc(Number(g.count));
+        if (!isFinite(count) || count <= 0) continue;
+        var valueGold = Number(g.valueGold);
+        if (!isFinite(valueGold) || valueGold < 0) valueGold = 0;
+        gifts[name] = { name: name, count: count, valueGold: valueGold };
+      }
+      return gifts;
+    }
+    function sanitizeSavedRound(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      var spendGold = Number(raw.spendGold);
+      var rewardGold = Number(raw.rewardGold);
+      return {
+        spendGold: isFinite(spendGold) && spendGold > 0 ? spendGold : 0,
+        rewardGold: isFinite(rewardGold) && rewardGold > 0 ? rewardGold : 0,
+        gifts: sanitizeGiftMap(raw.gifts)
+      };
+    }
+    function loadSavedRecordStats() {
+      try {
+        var raw = localStorage.getItem(RECORD_STORAGE_KEY);
+        if (!raw) return null;
+        var data = JSON.parse(raw);
+        if (!data || typeof data !== 'object') return null;
+        var history = sanitizeSavedRound(data.history);
+        return {
+          last: sanitizeSavedRound(data.last),
+          history: history || newRoundStats()
+        };
+      } catch (e) {
+        return null;
+      }
+    }
+    function saveRecordStats() {
+      try {
+        localStorage.setItem(RECORD_STORAGE_KEY, JSON.stringify({
+          last: lastRound ? snapshotRound(lastRound) : null,
+          history: snapshotRound(historyStats)
+        }));
+      } catch (e) {}
+    }
+    var savedRecordStats = loadSavedRecordStats();
+    if (savedRecordStats) {
+      lastRound = savedRecordStats.last;
+      historyStats = savedRecordStats.history || newRoundStats();
+    }
+    // 一轮结束（主动结算或第 5 关自动结算）：奖励为结算关卡的礼物，归入上轮/历史
+    function finishRound(rewardLevel) {
+      currentRound.rewardGold = 0;
+      currentRound.gifts = {};
+      addRoundGift(currentRound, rewardLevel, 1);
+      lastRound = snapshotRound(currentRound);
+      historyStats.spendGold += currentRound.spendGold;
+      historyStats.rewardGold += currentRound.rewardGold;
+      for (var k in currentRound.gifts) {
+        if (!Object.prototype.hasOwnProperty.call(currentRound.gifts, k)) continue;
+        var g = currentRound.gifts[k];
+        var h = historyStats.gifts[k];
+        if (!h) h = historyStats.gifts[k] = { name: g.name, count: 0, valueGold: 0 };
+        h.count += g.count;
+        h.valueGold += g.valueGold;
+      }
+      log.push('ROUND done reward=L' + rewardLevel + ' spend=' + Math.trunc(currentRound.spendGold / 100) + ' profit=' + Math.trunc((currentRound.rewardGold - currentRound.spendGold) / 100));
+      saveRecordStats();
+      currentRound = newRoundStats();
+      statsVersion += 1;
+      renderRecordUI();
+    }
 
     // ===== 游戏建议模式：灯盘只做“亮/灭”手动输入 =====
     // 用途：让用户把他真实页面当前的亮灯分布在这个盘上点出来作为输入。
@@ -501,9 +607,10 @@
       if (MONI_MODE !== 'advice') {
         if (gold < price) {
           // status 3 => 余额不足（码 1300012），组件据此弹充值引导
-          return { code: 0, data: { status: 3, msg: '电池余额不足~', achievements: [], newly_lit_cells_json: '[]', level_passed: false, level: lv, game_id: sim.gameId, round_num: sim.round } };
+          return { code: 0, data: { status: 3, msg: '电池余额不足~，刷新页面重新开始', achievements: [], newly_lit_cells_json: '[]', level_passed: false, level: lv, game_id: sim.gameId, round_num: sim.round } };
         }
         gold -= price;
+        currentRound.spendGold += price;
       }
       var newly = ignite(lv, [row, col]);
       var passed = litCount() >= totalCells(lv);
@@ -512,6 +619,7 @@
         if (lv >= LEVEL_COUNT) {
           // 通过第 5 关：服务端自动结算本局，直接开新一局
           var doneLevel = lv;
+          finishRound(doneLevel);
           sim.level = 1;
           sim.round += 1;
           sim.gameId = 'mock-s4-' + Date.now();
@@ -536,6 +644,7 @@
         return { code: 0, data: { status: 1, msg: '至少通过第1关后才可结算奖励', achievements: [], level: 1, ruid: String(b.ruid || '') } };
       }
       var rewardLevel = lv - 1;
+      finishRound(rewardLevel);
       sim.level = 1;
       sim.round += 1;
       sim.gameId = 'mock-s4-' + Date.now();
@@ -1227,8 +1336,182 @@
       (document.head || document.documentElement).appendChild(el);
     }
 
+    // ===== 玩法记录：在官方「玩法记录」抽屉的「糖果奇灯」页签内注入盈亏卡片 =====
+    function fmtBattery(goldUnits) {
+      var v = Math.round((Number(goldUnits) || 0)) / 100;
+      return String(Math.round(v * 100) / 100);
+    }
+    function escapeRecordText(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+    function giftEntries(gifts) {
+      var list = [];
+      for (var k in gifts) {
+        if (!Object.prototype.hasOwnProperty.call(gifts, k)) continue;
+        var g = gifts[k];
+        if (!g || !g.count) continue;
+        list.push({
+          name: g.name,
+          count: g.count,
+          valueGold: g.valueGold || 0,
+          unitGold: (g.valueGold || 0) / g.count
+        });
+      }
+      return list;
+    }
+    // 上轮只可能得到一个礼物：不显示数量，显示名称与礼物价值（右对齐）
+    function lastGiftText(gifts) {
+      var list = giftEntries(gifts);
+      if (!list.length) return '暂无';
+      var parts = [];
+      for (var i = 0; i < list.length; i++) {
+        parts.push(escapeRecordText(list[i].name) + ' ' + fmtBattery(list[i].valueGold) + ' 电池');
+      }
+      return parts.join('、');
+    }
+    // 历史礼物：按单个礼物价值从小到大排列，所有礼物种类和数量占据一行
+    function historyGiftText(gifts) {
+      var list = giftEntries(gifts);
+      if (!list.length) return '暂无';
+      list.sort(function (a, b) {
+        if (a.unitGold !== b.unitGold) return a.unitGold - b.unitGold;
+        if (a.valueGold !== b.valueGold) return a.valueGold - b.valueGold;
+        return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+      });
+      var parts = [];
+      for (var i = 0; i < list.length; i++) {
+        parts.push(escapeRecordText(list[i].name) + '*' + list[i].count);
+      }
+      return parts.join('、');
+    }
+    function profitHtml(goldUnits) {
+      var v = Math.round((Number(goldUnits) || 0) / 100);
+      var cls = v > 0 ? ' is-profit' : (v < 0 ? ' is-loss' : '');
+      return '<span class="moni-rec-profit' + cls + '">' + (v > 0 ? '+' : '') + v + ' 电池</span>';
+    }
+    function buildRecordHtml() {
+      var lastBody;
+      if (!lastRound) {
+        lastBody = '<div class="moni-rec-empty">暂无已结束的轮次<br>点击结算或通过第5关自动结算后统计</div>';
+      } else {
+        lastBody =
+          '<div class="moni-rec-row"><span class="moni-rec-label">本轮花费电池</span><span class="moni-rec-value">' + fmtBattery(lastRound.spendGold) + ' 电池</span></div>' +
+          '<div class="moni-rec-row"><span class="moni-rec-label">本轮得到礼物</span><span class="moni-rec-value">' + lastGiftText(lastRound.gifts) + '</span></div>' +
+          '<div class="moni-rec-row"><span class="moni-rec-label">盈亏</span>' + profitHtml(lastRound.rewardGold - lastRound.spendGold) + '</div>';
+      }
+      var historyBody =
+        '<div class="moni-rec-row"><span class="moni-rec-label">总花费电池</span><span class="moni-rec-value">' + fmtBattery(historyStats.spendGold) + ' 电池</span></div>' +
+        '<div class="moni-rec-row"><span class="moni-rec-label">礼物记录</span><span class="moni-rec-value">总价值 ' + fmtBattery(historyStats.rewardGold) + ' 电池</span></div>' +
+        '<div class="moni-rec-gift-list">' + historyGiftText(historyStats.gifts) + '</div>' +
+        '<div class="moni-rec-row"><span class="moni-rec-label">总盈亏</span>' + profitHtml(historyStats.rewardGold - historyStats.spendGold) + '</div>';
+      return '<div class="moni-rec-cards">' +
+        '<section class="moni-rec-card"><div class="moni-rec-title">上轮盈亏</div>' + lastBody + '</section>' +
+        '<section class="moni-rec-card"><div class="moni-rec-title">历史总盈亏</div>' + historyBody + '</section>' +
+        '</div>' +
+        '<button type="button" class="moni-rec-clear">清空记录</button>';
+    }
+    function clearRecordStats() {
+      lastRound = null;
+      historyStats = newRoundStats();
+      try { localStorage.removeItem(RECORD_STORAGE_KEY); } catch (e) {}
+      statsVersion += 1;
+      renderRecordUI();
+    }
+    var recordRenderTimer = 0;
+    function renderRecordUI() {
+      try {
+        var list = document.querySelector('.s4-lantern-record-list');
+        if (!list) return;
+        var host = list.querySelector('.moni-s4-record');
+        var ver = String(statsVersion);
+        if (!host) {
+          host = document.createElement('div');
+          host.className = 'moni-s4-record';
+          // 其他子节点（官方暂无记录/加载中）由样式隐藏，避免 Vue 重渲染时互相干扰
+          host.innerHTML = buildRecordHtml();
+          host.setAttribute('data-ver', ver);
+          host.addEventListener('click', function (ev) {
+            var btn = ev.target && ev.target.closest ? ev.target.closest('.moni-rec-clear') : null;
+            if (!btn) return;
+            clearRecordStats();
+          });
+          list.appendChild(host);
+        } else if (host.getAttribute('data-ver') !== ver) {
+          host.innerHTML = buildRecordHtml();
+          host.setAttribute('data-ver', ver);
+        }
+      } catch (e) {}
+    }
+    function scheduleRecordUI() {
+      if (recordRenderTimer) return;
+      recordRenderTimer = setTimeout(function () {
+        recordRenderTimer = 0;
+        renderRecordUI();
+      }, 60);
+    }
+    // 官方付费校验会先弹「电池余额不足~」并拦截请求，这里统一补齐“刷新页面重新开始”提示
+    var BALANCE_TOAST_TEXT = '电池余额不足~，刷新页面重新开始';
+    function patchBalanceToastEl(el) {
+      if (!el || el.nodeType !== 1 || !el.classList) return;
+      if (!el.classList.contains('agile-toast-wrap-new')) return;
+      var text = el.textContent || '';
+      if (text.indexOf('电池余额不足') < 0 || text.indexOf('刷新页面重新开始') >= 0) return;
+      el.textContent = BALANCE_TOAST_TEXT;
+    }
+    function patchBalanceToasts(node) {
+      if (!node || node.nodeType !== 1) return;
+      patchBalanceToastEl(node);
+      if (!node.querySelectorAll) return;
+      var list = node.querySelectorAll('.agile-toast-wrap-new');
+      for (var i = 0; i < list.length; i++) patchBalanceToastEl(list[i]);
+    }
+    function installRecordHook() {
+      if (document.getElementById('__moni_record_style')) return;
+      try {
+        var st = document.createElement('style');
+        st.id = '__moni_record_style';
+        st.textContent =
+          '.s4-lantern-record-list>:not(.moni-s4-record){display:none!important}' +
+          '.moni-s4-record{flex:1;min-width:0;width:100%;height:100%;overflow-y:auto;box-sizing:border-box;padding:.32rem .3rem .56rem;display:flex;flex-direction:column;color:#b6c5ff;font-family:-apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif}' +
+          '.moni-rec-cards{display:flex;flex-direction:column;gap:.28rem;width:100%}' +
+          '.moni-rec-card{width:100%;box-sizing:border-box;border-radius:.2rem;padding:.28rem .32rem;background:linear-gradient(180deg,rgba(84,60,190,.55),rgba(50,31,130,.55));border:1px solid rgba(150,130,255,.28)}' +
+          '.moni-rec-title{font-size:.4rem;line-height:1.3;font-weight:700;color:#ffd86b;margin-bottom:.18rem;letter-spacing:.02rem}' +
+          '.moni-rec-row{display:flex;align-items:flex-start;justify-content:space-between;gap:.2rem;padding:.14rem 0;font-size:.32rem;line-height:1.45;border-top:1px solid rgba(150,130,255,.14)}' +
+          '.moni-rec-title+.moni-rec-row{border-top:0}' +
+          '.moni-rec-label{flex:0 0 auto;color:#9fa9e8}' +
+          '.moni-rec-value{flex:1;text-align:right;color:#eef1ff;word-break:break-word}' +
+          '.moni-rec-profit{font-weight:700}' +
+          '.moni-rec-profit.is-profit{color:#6fe39b}' +
+          '.moni-rec-profit.is-loss{color:#ff8b8b}' +
+          '.moni-rec-gift-list{padding:.1rem 0 .04rem;font-size:.3rem;line-height:1.5;color:#eef1ff;word-break:break-word}' +
+          '.moni-rec-empty{font-size:.3rem;line-height:1.6;color:#8f98cf;text-align:center;padding:.32rem 0 .12rem}' +
+          '.moni-rec-clear{flex:0 0 auto;width:100%;margin-top:.3rem;padding:.22rem 0;border-radius:.16rem;border:1px solid rgba(255,139,139,.45);background:rgba(255,120,120,.14);color:#ffb3b3;font-size:.34rem;line-height:1.4;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent}' +
+          '.moni-rec-clear:active{background:rgba(255,120,120,.26)}';
+        (document.head || document.documentElement).appendChild(st);
+      } catch (e) {}
+      try {
+        var mo = new MutationObserver(function (mutations) {
+          scheduleRecordUI();
+          for (var i = 0; i < mutations.length; i++) {
+            var mu = mutations[i];
+            if (mu.type === 'childList') {
+              for (var j = 0; j < mu.addedNodes.length; j++) patchBalanceToasts(mu.addedNodes[j]);
+            } else if (mu.type === 'characterData' && mu.target.parentElement) {
+              patchBalanceToastEl(mu.target.parentElement);
+            }
+          }
+        });
+        mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      } catch (e) {}
+      renderRecordUI();
+      patchBalanceToasts(document.body || document.documentElement);
+    }
+
     function startAnchorHook() {
       applyFocusMode();
+      installRecordHook();
       var rounds = 0;
       var fixTimer = setInterval(function () {
         fixImages();
@@ -1272,7 +1555,14 @@
       sync: syncState,
       resync: function () { syncState.done = false; syncState.error = null; syncLevels(true); },
       mode: MONI_MODE,
-      clickCount: function () { return clickCount; }
+      clickCount: function () { return clickCount; },
+      stats: function () {
+        return {
+          current: snapshotRound(currentRound),
+          last: lastRound,
+          history: snapshotRound(historyStats)
+        };
+      }
     };
     // 注入后立即尝试拉一次官方配置（只读 GET，失败则保留本地兜底）；
     // 本地 localhost 跨域必失败，跳过以免每次加载都报 Failed to fetch
