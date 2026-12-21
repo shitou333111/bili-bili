@@ -193,7 +193,8 @@ export const accountApi = {
         return { code: 0, message: "数据目录不存在，无需清理" };
       }
       // 列出目录下文件，保留 account-info.json（含头像/昵称等元数据）
-      const keepFiles = new Set(["account-info.json"]);
+      // 与已导入的 3 年历史消费记录（客服导出的 Excel 解析结果，不属于在线 1 年数据）
+      const keepFiles = new Set(["account-info.json", "pay-records-history.json"]);
       const allFiles = await platform.readdir(dataDir);
       const toRemove = allFiles.filter((f) => !keepFiles.has(f));
       for (const f of toRemove) {

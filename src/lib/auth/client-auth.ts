@@ -10,7 +10,7 @@
 import QRCode from "qrcode";
 import type { Platform } from "@/lib/platform/types";
 import type { AuthSession } from "./session";
-import { mutateClientSessionState } from "./client-session-store";
+import { mutateClientSessionState, resolveClientActiveSession } from "./client-session-store";
 import { clientError, clientLog } from "@/lib/client-log";
 import { startSessionKeepAlive } from "@/lib/bilibili/cookie-refresh-client";
 
@@ -374,8 +374,7 @@ export async function clientGetStatus(platform: Platform): Promise<{
 }> {
   // 启动后台会话保活（幂等）
   startSessionKeepAlive(platform);
-  const state = await platform.getSessionState();
-  const found = state.sessions.find((s) => s.sid === state.currentSid);
+  const { session: found } = await resolveClientActiveSession(platform);
   if (!found) {
     return { code: 0, message: "no active site session", data: { loggedIn: false, reason: "no session" } };
   }

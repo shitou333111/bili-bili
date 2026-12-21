@@ -21,6 +21,7 @@ import { refreshGiftData } from "@/lib/gift-local-store";
 import SynthesisActivityCard from "@/components/SynthesisActivityCard";
 import AnchorDataModule from "@/components/AnchorDataModule";
 import DataInitOverlay from "@/components/DataInitOverlay";
+import PayHistoryGuideModal from "@/components/PayHistoryGuideModal";
 import AutostartCard from "@/components/AutostartCard";
 import AvatarBubbleChart, { type BubbleItem } from "@/components/AvatarBubbleChart";
 import BottomDock, { type DockTabKey } from "@/components/BottomDock";
@@ -32,6 +33,7 @@ import { getFetchRate, setFetchRate, DEFAULT_FETCH_RATE, MIN_FETCH_RATE, MAX_FET
 import { saveMobileOrDownload } from "@/lib/save-image";
 import {
   downloadBackupFile,
+  importBackupFile,
   getLastBackupSavedAt,
   setLastBackupSavedAt,
   formatBackupDate,
@@ -584,6 +586,8 @@ const FANS_CLEAN_TOOL: ToolDef = { icon: "🧹", title: "粉丝清理", desc: "�
 const MEDAL_CLEAN_TOOL: ToolDef = { icon: "/fans-icon.png", title: "粉丝牌清理", desc: "管理粉丝勋章，批量清理粉丝牌，不用读秒等待", needsLogin: true };
 /** 粉丝牌「按等级选择」全量拉分页的安全上限（接口每页 10 条，即最多 1000 个粉丝牌） */
 const MEDALS_MAX_PAGES = 100;
+/** 帮助页「数据补全丨数据备份丨数据导入」卡片暂时屏蔽（后续开放改回 false 即可恢复） */
+const DATA_BACKUP_IMPORT_DISABLED = true;
 const REVIVE_SHOT_TOOL: ToolDef = { icon: "📸", title: "复活曲截图", desc: "复活曲倒计时投屏 + 自动截图，直播多人局必备工具", needsLogin: false };
 const MEDICAL_TOOL: ToolDef = { icon: "💊", title: "多人接力PK医药费", desc: "多人接力PK结算医药费，自动检测、发收与归档", needsLogin: false };
 const YEAR_VIP_TOOL: ToolDef = { icon: "🎁", title: "年度大会员领B币换电池", desc: "领取年度会员每月赠送的5个B币，可分别开启自动领取与自动兑换。注意，兑换的是全部B币余额", needsLogin: true };
@@ -1087,10 +1091,58 @@ export default function HomePage() {
     }
   }
 
-  // ==================== 数据备份（消费记录 + 主播流水） ====================
+  // ==================== 数据备份（消费记录 + 主播流水 + 3 年消费记录 Excel） ====================
   // B站只保留最近 1 年消费、3 年主播流水，超期就查不到，所以提供本地保存/导入。
-  const IMPORT_BACKUP_TIP =
-    "暂未开放，如果需要，会和扩展3年消费记录一起开发。你可以暂时先点击“保存备份”备份你的数据，留待以后导入。但是没必要频繁保存，1年保存一次即可。";
+  // 导入支持：JSON 备份文件；客服导出的最近 3 年消费记录 Excel（.xlsx）。
+  function handleImportBackup() {
+    if (backupBusy || !isLoggedIn) return;
+    const acct = currentAccount;
+    if (!acct) return;
+    backupFileInputRef.current?.click();
+  }
+
+  /** 左侧提示面板第 5 步「导入」：打开本地文件选择框，选择客服导出的 .xlsx 消费记录 */
+  function handleImportExcel() {
+    if (backupBusy || !isLoggedIn) return;
+    if (!currentAccount) return;
+    excelFileInputRef.current?.click();
+  }
+
+  async function handleImportBackupFile(file: File) {
+    if (backupBusy || !isLoggedIn) return;
+    const acct = currentAccount;
+    if (!acct) return;
+    setBackupBusy("import");
+    setBackupImportText("");
+    try {
+      const res = await importBackupFile(file, { mid: acct.mid, uname: acct.uname }, (text) =>
+        setBackupImportText(text),
+      );
+      if (!res) return;
+      if (res.history) {
+        const h = res.history;
+        showToast(
+          h.added > 0
+            ? `历史消费记录导入完成：新增 ${h.added} 条（共 ${h.totalRecords} 条，正常 ${h.normalRecords} / 合成过程 ${h.processRecords}）`
+            : `历史消费记录已存在，本次没有新增（共 ${h.totalRecords} 条）`,
+        );
+      } else {
+        showToast(
+          `导入完成：消费记录新增 ${res.payAdded} 条（共 ${res.payTotal} 条），主播流水新增 ${res.giftAdded} 条（共 ${res.giftTotal} 条）`,
+        );
+      }
+      try {
+        await loadCachedQuick();
+        await Promise.all([fetchStats(), fetchOtherStats()]);
+        if (anchorRefreshRef.current) await anchorRefreshRef.current();
+      } catch {
+        // 刷新失败不影响导入结果
+      }
+    } finally {
+      setBackupBusy("");
+      setBackupImportText("");
+    }
+  }
 
   async function runSaveBackup(mid: number) {
     if (backupBusy) return;
@@ -1575,8 +1627,16 @@ export default function HomePage() {
   // 重建数据库确认弹窗
   const [showRebuildDbConfirm, setShowRebuildDbConfirm] = useState(false);
   const [rebuildDbLoading, setRebuildDbLoading] = useState(false);
-  /** 数据备份：保存的忙碌状态 */
-  const [backupBusy, setBackupBusy] = useState<"" | "export">("");
+  /** 数据备份：保存/导入的忙碌状态 */
+  const [backupBusy, setBackupBusy] = useState<"" | "export" | "import">("");
+  /** 导入 Excel 历史消费记录时的进度提示文本 */
+  const [backupImportText, setBackupImportText] = useState("");
+  /** 隐藏的文件选择框（右侧「导入上面备份的数据」：JSON 备份文件） */
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
+  /** 隐藏的文件选择框（左侧提示面板第 5 步：客服导出的消费记录 Excel） */
+  const excelFileInputRef = useRef<HTMLInputElement>(null);
+  /** 是否显示「补全消费」5 步提示面板 */
+  const [showPayHistoryGuide, setShowPayHistoryGuide] = useState(false);
   /** 距上次保存不足 1 年时的确认弹窗（存上次保存日期文本，空串表示不显示） */
   const [backupConfirmDate, setBackupConfirmDate] = useState("");
   // 帮助页「分享本软件」：复制成功后的短暂反馈（图标动画 + 文案切换）
@@ -2088,8 +2148,10 @@ export default function HomePage() {
       return;
     }
     // 返回用户：先快速显示本地数据（不发 B站），再后台静默同步（不阻塞界面）
-    // 扫码登录 / 重建数据后，本地必然为空：直接进入初始化全屏遮罩，
-    // 不再先经过 RevenueModuleContent 的"加载中..."中间态
+    // 扫码登录 / 重建数据后需要重新全量拉取：直接进入初始化全屏遮罩，
+    // 不再先经过 RevenueModuleContent 的"加载中..."中间态。
+    // 注意：重建会保留已导入的 3 年历史消费记录，因此本地可能已有历史快照，
+    // 需在 loadCachedQuick 之后重新置位遮罩，保证全量在线数据拉取完成前不提前显示。
     let initOverlayPending = false;
     try {
       initOverlayPending = sessionStorage.getItem("bili_live_init_overlay") === "1";
@@ -2103,6 +2165,9 @@ export default function HomePage() {
       // WEB 端：先用浏览器缓存秒显，避免服务器不可达时白屏（客户端本地文件即数据源，无需此步）
       await showBrowserCache();
       const hasActiveSession = await loadCachedQuick();
+      // loadCachedQuick 可能因保留了历史消费记录而把 isFirstTime 置为 false，
+      // 初始化/重建流程下重新置位，直到 fetchData 全量拉取完成后在 finally 中关闭
+      if (initOverlayPending) setIsFirstTime(true);
       // 本地有 sid 残留但实际会话已不存在（如用户删除/清空了数据文件夹后重启）：
       // 视为首次使用，清除残留 sid 并跳转扫码登录页，避免一直卡在"加载中"
       if (!hasActiveSession) {
@@ -4376,40 +4441,91 @@ export default function HomePage() {
                     )}
                   </div>
                 )}
-                {/* 数据备份：消费记录 + 主播流水（B站只保留最近 1 年 / 3 年） */}
+                {/* 数据补全 / 数据备份 / 数据导入：左侧补全 3 年消费记录，右侧本地备份与导入 */}
                 {isLoggedIn && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur">
-                    <div className="flex items-center gap-4">
-                      <button
-                        onClick={handleSaveBackup}
-                        disabled={backupBusy !== ""}
-                        className="shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md transition bg-[#10b981] hover:bg-[#059669] active:scale-95 disabled:opacity-60"
-                      >
-                        {backupBusy === "export" ? (
-                          <span className="animate-spin text-xl">↻</span>
-                        ) : (
-                          <>
-                            <span>保存</span>
-                            <span>备份</span>
-                          </>
-                        )}
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <h3 className="text-sm font-bold text-emerald-900">备份消费与流水数据</h3>
-                        <p className="mt-0.5 text-xs leading-relaxed text-emerald-800/75">
-                          B站只保留最近 1 年消费记录、3 年主播流水，超期后无法再获取。保存到本地后可随时导入恢复。
-                        </p>
-                      </div>
+                  <div
+                    className={`relative rounded-xl border px-3 py-3 shadow-[0_20px_80px_rgba(31,28,23,0.06)] backdrop-blur ${
+                      DATA_BACKUP_IMPORT_DISABLED
+                        ? "border-black/10 bg-gray-50/60"
+                        : "border-emerald-200 bg-emerald-50/70"
+                    }`}
+                  >
+                    <div className={`flex items-center gap-2.5 sm:gap-3 ${DATA_BACKUP_IMPORT_DISABLED ? "opacity-80" : ""}`}>
                       <button
                         type="button"
-                        aria-disabled="true"
-                        onClick={() => showToast(IMPORT_BACKUP_TIP)}
-                        className="shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md transition bg-[#60a5fa] opacity-50 cursor-not-allowed"
+                        onClick={() => setShowPayHistoryGuide(true)}
+                        disabled={DATA_BACKUP_IMPORT_DISABLED || backupBusy !== ""}
+                        title={DATA_BACKUP_IMPORT_DISABLED ? "计划开发中，暂时未开放" : "补全消费"}
+                        className="shrink-0 w-12 h-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white shadow-md transition bg-[#f59e0b] hover:bg-[#d97706] active:scale-95 disabled:opacity-60"
                       >
-                        <span>导入</span>
-                        <span>备份</span>
+                        <span>补全</span>
+                        <span>消费</span>
                       </button>
+                      <div className="min-w-0 flex-1 text-center">
+                        <h3 className="text-[12px] font-bold leading-snug text-emerald-900 sm:text-[13px]">
+                          数据补全丨数据备份丨数据导入
+                        </h3>
+                        <p className="mt-0.5 text-left text-[11px] leading-relaxed text-emerald-800/75">
+                          B站只显示1年消费/3年流水，导入客服的Excel补齐消费记录，备份和导入所有数据
+                        </p>
+                        {backupBusy === "import" && backupImportText && (
+                          <p className="mt-0.5 break-words text-[11px] leading-snug text-emerald-700">
+                            {backupImportText}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 flex-col items-stretch gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleSaveBackup}
+                          disabled={DATA_BACKUP_IMPORT_DISABLED || backupBusy !== ""}
+                          className="whitespace-nowrap rounded-full bg-[#10b981] px-3 py-1.5 text-[11px] font-semibold leading-none text-white shadow-sm transition hover:bg-[#059669] active:scale-95 disabled:opacity-60"
+                        >
+                          {backupBusy === "export" ? "保存中..." : "备份数据"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleImportBackup}
+                          disabled={DATA_BACKUP_IMPORT_DISABLED || backupBusy !== ""}
+                          className="whitespace-nowrap rounded-full bg-[#60a5fa] px-3 py-1.5 text-[11px] font-semibold leading-none text-white shadow-sm transition hover:bg-[#3b82f6] active:scale-95 disabled:opacity-60"
+                        >
+                          {backupBusy === "import" ? "导入中..." : "导入数据"}
+                        </button>
+                      </div>
+                      <input
+                        ref={backupFileInputRef}
+                        type="file"
+                        accept=".json"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (file) void handleImportBackupFile(file);
+                        }}
+                      />
+                      <input
+                        ref={excelFileInputRef}
+                        type="file"
+                        accept=".xlsx,.xlsm"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (file) {
+                            setShowPayHistoryGuide(false);
+                            void handleImportBackupFile(file);
+                          }
+                        }}
+                      />
                     </div>
+                    {DATA_BACKUP_IMPORT_DISABLED && (
+                      <div
+                        className="absolute inset-0 z-10 cursor-not-allowed rounded-xl"
+                        title="计划开发中，暂时未开放"
+                        aria-label="计划开发中，暂时未开放"
+                        aria-disabled="true"
+                      />
+                    )}
                   </div>
                 )}
                 {/* 分享本软件：左侧圆形按钮点击复制网址，提示切换为「已经复制」 */}
@@ -4787,7 +4903,8 @@ export default function HomePage() {
                   <div className="mb-4">
                     <h3 className="text-base font-semibold text-indigo-900 text-center">⚠️ 确认重建数据库？</h3>
                     <p className="mt-3 text-sm text-black/70 leading-relaxed">
-                      删除本地保存的数据，重新从 B 站拉取全部数据，耗时较长。
+                      删除本地保存的在线数据（最近 1 年消费记录、主播流水等），重新从 B 站拉取全部数据，耗时较长。
+                      已导入的 3 年历史消费记录会保留。
                     </p>
                   </div>
                   <div className="flex gap-2">
@@ -4810,6 +4927,14 @@ export default function HomePage() {
               </div>,
               document.body
             )}
+
+            {/* 补全消费：客服导出 3 年消费记录 Excel 的 5 步提示面板 */}
+            <PayHistoryGuideModal
+              open={showPayHistoryGuide}
+              importBusy={backupBusy === "import"}
+              onClose={() => setShowPayHistoryGuide(false)}
+              onImport={handleImportExcel}
+            />
 
             {/* 备份频率确认弹窗：距上次保存不足 1 年时提示 */}
             {backupConfirmDate && createPortal(
@@ -5381,7 +5506,7 @@ export default function HomePage() {
       {/* iOS 苹果风格悬浮底部托盘导航栏（fixed 定位相对视口，无需 Portal 绕过 transform）
           「粉丝→合成→活动模拟器」的全屏查看器 z-[80] 低于托盘的 9999，
           打开时若仍渲染托盘，它会浮在模拟器页面之上，因此这里直接隐藏。 */}
-      {!moniqiViewerOpen && (
+      {!moniqiViewerOpen && !showPayHistoryGuide && (
         <BottomDock
           tabs={[
             { key: "fans", label: "粉丝" },

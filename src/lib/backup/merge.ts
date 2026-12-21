@@ -9,7 +9,11 @@
  *
  * 合并原则：以本地现有数据为准（在线数据更新，可能带有退款后的最新状态），
  * 导入记录只填补缺失部分；重合日期不会覆盖、也不会重复累加。
+ *
+ * 另可附带 pay-records-history.json（客服导出的 3 年消费记录 Excel 转换后的历史数据）。
  */
+
+import { normalizeHistoryPayload, type HistoryImportStats, type PayHistoryPayload } from "@/lib/pay-history";
 
 export const BACKUP_FORMAT = "bili-live-backup";
 export const BACKUP_VERSION = 1;
@@ -46,6 +50,8 @@ export type BackupBundle = {
   account: BackupAccount;
   payRecords: PayPayload;
   anchorGifts: AnchorPayload;
+  /** 历史消费记录（可选，旧备份文件没有该字段） */
+  payHistory?: PayHistoryPayload;
 };
 
 export type ImportSummary = {
@@ -57,6 +63,8 @@ export type ImportSummary = {
   giftAdded: number;
   /** 合并后流水总条数 */
   giftTotal: number;
+  /** 本次导入历史消费记录（Excel）的统计，仅在包含历史记录时返回 */
+  history?: HistoryImportStats;
 };
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -232,5 +240,6 @@ export function parseBackupBundle(value: unknown): BackupBundle {
     account: { mid, uname: String(account.uname ?? "") },
     payRecords: normalizePayPayload(raw.payRecords),
     anchorGifts: normalizeAnchorPayload(raw.anchorGifts),
+    payHistory: raw.payHistory ? normalizeHistoryPayload(raw.payHistory) : undefined,
   };
 }

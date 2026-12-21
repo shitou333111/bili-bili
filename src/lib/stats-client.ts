@@ -15,6 +15,8 @@ import type { AuthSession } from "./auth/session";
 import type { RawGiftRecord } from "./revenue";
 import { ensureGiftCatalogLoaded, getGiftImg as getCatalogGiftImg, getGiftName as getCatalogGiftName, getGiftPrice as getCatalogGiftPrice, getGiftList as getCatalogGiftList } from "./gift-catalog-client";
 import { collectRewardGifts, computeBlindBoxFromRecords, type BlindBoxCalcRecord, type BlindBoxGiftMeta, type BlindBoxRewardBagGift } from "./blind-box-calc";
+import { normalizeHistoryPayload, combineHistoryWithOnline, type PayHistoryRecord } from "./pay-history";
+import { loadBuiltInGiftMapClient } from "./gift-id-map-client";
 import { buildEffectiveBlindBoxBoxes, type EffectiveBlindBoxBoxes } from "./blind-box-config";
 import {
   BLIND_BOX_CONFIG,
@@ -104,6 +106,27 @@ async function readPayRecords(platform: Platform, mid: number, uname: string): P
   if (!parsed) return [];
   if (Array.isArray(parsed)) return parsed as RawGiftRecord[];
   return (parsed as { records?: RawGiftRecord[] }).records ?? [];
+}
+
+/** 读取历史消费记录（客服导出的 Excel 转换后的 JSON） */
+async function readPayHistory(platform: Platform, mid: number): Promise<PayHistoryRecord[]> {
+  const dir = await userDataDir(platform, mid);
+  const parsed = await readJson<unknown>(platform, `${dir}/pay-records-history.json`);
+  return normalizeHistoryPayload(parsed).records;
+}
+
+/** 在线消费记录 + 历史消费记录（仅在线最早时间之前的非过程记录），按时间倒序 */
+async function readAllPayRecords(platform: Platform, mid: number, uname: string): Promise<RawGiftRecord[]> {
+  const [online, history] = await Promise.all([
+    readPayRecords(platform, mid, uname),
+    readPayHistory(platform, mid),
+  ]);
+  if (history.length === 0 && online.length === 0) return [];
+  await loadBuiltInGiftMapClient();
+  return combineHistoryWithOnline(
+    online as unknown as Record<string, unknown>[],
+    history,
+  ) as unknown as RawGiftRecord[];
 }
 
 // ==================== 合成活动记录（按用户，uid_<mid>/synthesis-*） ====================
@@ -313,7 +336,7 @@ async function getCardFlipGiftImage(
 ): Promise<string> {
   const cache = await readCardFlipGiftImageCache(platform);
   if (cache[giftName]) return cache[giftName];
-  const records = await readPayRecords(platform, mid, uname);
+  const records = await readAllPayRecords(platform, mid, uname);
   const matched = records.find((r) => r.gift_name === giftName && r.gift_img);
   if (matched) {
     cache[giftName] = matched.gift_img;
@@ -1844,7 +1867,14 @@ export async function fetchOtherStats(
       console.error("[OtherStats] 读取红包礼物列表失败:", err);
     }
 
-    const records = await readPayRecords(platform, session.mid, session.uname || "");
+    const onlineRecords = await readPayRecords(platform, session.mid, session.uname || "");
+    await loadBuiltInGiftMapClient();
+    const historyRecords = await readPayHistory(platform, session.mid);
+    // 在线记录（近1年，权威口径）+ 历史记录（仅在线最早时间之前的非合成过程记录）
+    const records = combineHistoryWithOnline(
+      onlineRecords as unknown as Record<string, unknown>[],
+      historyRecords,
+    ) as unknown as RawGiftRecord[];
 
     if (records.length === 0) {
       const empty: OtherStatsResponse = {
@@ -1870,11 +1900,12 @@ export async function fetchOtherStats(
     // 同名礼物可能对应多个 gift_id（如「小花花」在天选/红包里存在多个 id），按 id 分组会被拆成多行；
     // 这里按名称合并为一行：数量与小计相加。单价取该名称下的最高档，保证「天选之子」判定
     // （是否有单价 ≥ 水晶球 的礼物）与原「按 id 逐一判断」的口径一致。
+    // 历史 Excel 记录没有「包裹道具」标记，无法区分天选/红包礼物，因此只统计在线记录。
     const giftMap = new Map<
       string,
       { gift_id: number; gift_name: string; gift_img: string; totalNum: number; totalValue: number; unitPrice: number }
     >();
-    for (const r of records) {
+    for (const r of onlineRecords) {
       if (r.status_msg === "已退回") continue;
       if (!luckyGiftIds.has(r.gift_id)) continue;
       const coins = Number((r.pay_coin || r.coin || "0").replace(/,/g, "")) || 0;

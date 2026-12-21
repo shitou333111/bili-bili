@@ -1,5 +1,11 @@
 import { promises as fs } from "fs";
 import path from "path";
+import { ensureBuiltInGiftMapServer } from "@/lib/gift-id-map-server";
+import {
+  combineHistoryWithOnline,
+  normalizeHistoryPayload,
+  type PayHistoryPayload,
+} from "@/lib/pay-history";
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 
@@ -146,6 +152,31 @@ export async function readPayRecords(mid: number, uname: string): Promise<RawGif
   } catch {
     return [];
   }
+}
+
+/** 读取历史消费记录（客服导出的 Excel 转换后的 JSON），不存在返回空 payload */
+export async function readPayHistory(mid: number, uname: string): Promise<PayHistoryPayload> {
+  const dir = await ensureUserDataDir(mid, uname);
+  const filePath = path.join(dir, "pay-records-history.json");
+  try {
+    const parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
+    return normalizeHistoryPayload(parsed);
+  } catch {
+    return normalizeHistoryPayload(null);
+  }
+}
+
+/**
+ * 读取用于展示/统计的全部消费记录：在线记录（最近 1 年）+ 历史 Excel 记录（1 年之前）。
+ * 在线同步/写盘仍只读写 pay-records.json（readPayRecords），不受历史记录影响。
+ */
+export async function readAllPayRecords(mid: number, uname: string): Promise<RawGiftRecord[]> {
+  ensureBuiltInGiftMapServer();
+  const [online, history] = await Promise.all([
+    readPayRecords(mid, uname),
+    readPayHistory(mid, uname),
+  ]);
+  return combineHistoryWithOnline(online, history.records) as unknown as RawGiftRecord[];
 }
 
 /** Save pay records (newest first) */

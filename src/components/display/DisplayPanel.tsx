@@ -49,6 +49,7 @@ import {
   type GiftFlipOption,
   type GiftFlipPhase,
   type GiftHighlight,
+  type GiftRange,
   type InfoPanelConfig,
   type InfoPanelRankKey,
   type ScreenOrientation,
@@ -1761,6 +1762,17 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
     [update, mid, refreshGifts],
   );
 
+  const updateGiftRange = useCallback(
+    async (v: GiftRange) => {
+      await update({ giftRange: v });
+      if (mid) {
+        refreshGifts();
+        void displayDanmaku.pushGiftUpdate(mid);
+      }
+    },
+    [update, mid, refreshGifts],
+  );
+
   useEffect(() => {
     if (loaded && mid) refreshGifts();
   }, [loaded, mid, refreshGifts]);
@@ -2288,11 +2300,44 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
           onToggle={(v) => void toggleModule({ gift: v })}
         />
         <Card bg="bg-amber-200" border="border-amber-400">
-          {/* 第一行：说明文字 + 显示单价大于（从第二行移上来，置于本行右侧） */}
+          {/* 第一行：日期范围按钮组（最左）+ 说明文字 + 显示单价大于（最右） */}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <p className="text-xs text-black/45 leading-relaxed">
-              最近一周收到的礼物，滚动显示，默认不区分谁送的
-            </p>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {/* 日期范围：今天（当日 0 点起）/ 一周（最近 7 个自然日），兼作范围选择与显示 */}
+              <div
+                className="flex shrink-0 items-center gap-0.5 rounded-full bg-white/50 p-0.5 shadow-sm"
+                role="radiogroup"
+                aria-label="礼物展示时间范围"
+              >
+                {(
+                  [
+                    ["today", "今天"],
+                    ["week", "一周"],
+                  ] as Array<[GiftRange, string]>
+                ).map(([key, label]) => {
+                  const active = config.giftRange === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => void updateGiftRange(key)}
+                      className={`rounded-full px-1.5 py-0.5 text-xs leading-none transition cursor-pointer ${
+                        active
+                          ? "bg-amber-600 text-white shadow"
+                          : "text-black/55 hover:bg-white/80"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-black/45 leading-relaxed">
+                收到的礼物，滚动显示，默认不区分谁送
+              </p>
+            </div>
             {/* 单价大于：单位电池（输入框去掉上下箭头，节省空间） */}
             <div className="flex items-center gap-1.5">
               <span className="shrink-0 text-xs text-black/55">显示单价大于</span>
@@ -2415,7 +2460,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
             </div>
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-black/60">
-            <span className="text-black/35">点击下方礼物突出显示</span>
+            <span className="text-black/35">点击下方礼物突出显示（显示用户）</span>
             <button
               type="button"
               onClick={selectAllGifts}
@@ -2721,7 +2766,12 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
                 <path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               </svg>
             </span>
-            <span className="shrink-0">粉丝灯牌等级 ≥</span>
+            <span
+              className="shrink-0"
+              title="只有当前佩戴了本直播间灯牌才可以"
+            >
+              粉丝灯牌等级 ≥
+            </span>
             <input
               type="number"
               min={0}

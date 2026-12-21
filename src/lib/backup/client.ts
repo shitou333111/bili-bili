@@ -27,9 +27,20 @@ import {
   type BackupBundle,
   type ImportSummary,
 } from "@/lib/backup/merge";
+import {
+  buildHistoryStats,
+  mergeHistoryPayloads,
+  normalizeHistoryPayload,
+  parseAndProcessHistoryExcel,
+  buildKnownAnchorRoomsFromOnline,
+  type AnchorRoomResult,
+} from "@/lib/pay-history";
+import { fetchMedicalRoomId } from "@/lib/medical-client";
+import { loadBuiltInGiftMapClient } from "@/lib/gift-id-map-client";
 
 const PAY_FILE = "pay-records.json";
 const ANCHOR_FILE = "anchor-gifts-records.json";
+const PAY_HISTORY_FILE = "pay-records-history.json";
 
 /** 记录日期范围：最久 ~ 最新（YYYY.MM.DD）；没有记录返回 null */
 function rangeOf(days: string[]): [string, string] | null {
@@ -91,7 +102,12 @@ async function buildNativeBundle(platform: Platform): Promise<BackupBundle | nul
   const dir = `${await platform.getDataDir()}/uid_${session.mid}`;
   const payRecords = normalizePayPayload(await readLocalJson(platform, `${dir}/${PAY_FILE}`));
   const anchorGifts = normalizeAnchorPayload(await readLocalJson(platform, `${dir}/${ANCHOR_FILE}`));
-  if (payRecords.records.length === 0 && anchorGifts.records.length === 0) {
+  const payHistory = normalizeHistoryPayload(await readLocalJson(platform, `${dir}/${PAY_HISTORY_FILE}`));
+  if (
+    payRecords.records.length === 0 &&
+    anchorGifts.records.length === 0 &&
+    payHistory.records.length === 0
+  ) {
     showToast("本地还没有可保存的数据");
     return null;
   }
@@ -102,6 +118,7 @@ async function buildNativeBundle(platform: Platform): Promise<BackupBundle | nul
     account: { mid: session.mid, uname: session.uname },
     payRecords,
     anchorGifts,
+    ...(payHistory.records.length > 0 ? { payHistory } : {}),
   };
 }
 
@@ -195,15 +212,24 @@ async function importNative(
   await platform.writeFile(`${dir}/${PAY_FILE}`, JSON.stringify(pay.payload, null, 2));
   await platform.writeFile(`${dir}/${ANCHOR_FILE}`, JSON.stringify(gifts.payload, null, 2));
 
-  // 后台同步到云端：与刷新后的统一上传同一机制，只上传内容有变化的文件
-  void uploadAllUserData(platform);
-
-  return {
+  const summary: ImportSummary = {
     payAdded: pay.added,
     payTotal: pay.payload.records.length,
     giftAdded: gifts.added,
     giftTotal: gifts.payload.records.length,
   };
+
+  if (bundle.payHistory && bundle.payHistory.records.length > 0) {
+    const currentHistory = normalizeHistoryPayload(await readLocalJson(platform, `${dir}/${PAY_HISTORY_FILE}`));
+    const merged = mergeHistoryPayloads(currentHistory, bundle.payHistory);
+    await platform.writeFile(`${dir}/${PAY_HISTORY_FILE}`, JSON.stringify(merged.payload, null, 2));
+    summary.history = buildHistoryStats(merged.payload, merged.added, 0);
+  }
+
+  // 后台同步到云端：与刷新后的统一上传同一机制，只上传内容有变化的文件
+  void uploadAllUserData(platform);
+
+  return summary;
 }
 
 async function importWeb(bundle: BackupBundle): Promise<ImportSummary | null> {
@@ -226,11 +252,137 @@ async function importWeb(bundle: BackupBundle): Promise<ImportSummary | null> {
   }
 }
 
-/** 导入备份文件；合并进本地数据，返回导入结果（失败返回 null） */
+/** 通过主播 uid 查询真实直播间房号（供历史 Excel 判定合成过程消费） */
+async function resolveAnchorRoomByApi(uid: number): Promise<AnchorRoomResult> {
+  try {
+    const res = await fetchMedicalRoomId(uid);
+    if (res.code === 0 && res.data) return { ok: true, roomId: Number(res.data.roomid) || 0 };
+    return { ok: false, roomId: 0 };
+  } catch {
+    return { ok: false, roomId: 0 };
+  }
+}
+
+/** 读取在线消费记录，用于建立 主播→真实房号 的已知映射，避免重复请求 B站接口 */
+async function readOnlineRecordsForRooms(
+  platform: Platform | null,
+  account: BackupAccount,
+): Promise<Array<Record<string, unknown>>> {
+  let list: unknown[] = [];
+  if (platform?.isNative) {
+    const dir = `${await platform.getDataDir()}/uid_${account.mid}`;
+    const parsed = await readLocalJson(platform, `${dir}/${PAY_FILE}`);
+    const raw = Array.isArray(parsed) ? parsed : (parsed as { records?: unknown[] } | null)?.records;
+    list = Array.isArray(raw) ? raw : [];
+  } else {
+    try {
+      const sid = readSid();
+      const res = await fetch(`/api/revenue/pay-record?fast=1${sid ? `&_sid=${encodeURIComponent(sid)}` : ""}`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      const raw = data?.data?.records;
+      if (res.ok && data?.code === 0 && Array.isArray(raw)) list = raw;
+    } catch {
+      // 获取失败时退化为逐个查询主播房号
+    }
+  }
+  // 只取在线记录（id 为正）；历史记录里的合成过程消费房号不是真实房号，不能作为已知映射
+  return list
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && Number((r as { id?: unknown }).id) > 0);
+}
+
+/** 导入客服导出的消费记录 Excel（.xlsx），转换为历史记录 JSON 并合并 */
+async function importExcelFile(
+  file: File,
+  account: BackupAccount,
+  onProgress?: (text: string) => void,
+): Promise<ImportSummary | null> {
+  const platform = await getPlatform().catch(() => null);
+  try {
+    onProgress?.("正在读取 Excel...");
+    await loadBuiltInGiftMapClient();
+    const data = new Uint8Array(await file.arrayBuffer());
+    const knownAnchorRooms = buildKnownAnchorRoomsFromOnline(
+      await readOnlineRecordsForRooms(platform, account),
+    );
+    const { payload, stats } = await parseAndProcessHistoryExcel(data, {
+      accountMid: account.mid,
+      fileName: file.name,
+      knownAnchorRooms,
+      resolveAnchorRoom: resolveAnchorRoomByApi,
+      onProgress,
+    });
+    if (payload.totalRecords === 0) {
+      showToast("Excel 中没有可导入的消费记录", "error");
+      return null;
+    }
+
+    if (platform?.isNative) {
+      const dir = `${await platform.getDataDir()}/uid_${account.mid}`;
+      const currentHistory = normalizeHistoryPayload(await readLocalJson(platform, `${dir}/${PAY_HISTORY_FILE}`));
+      const currentPay = normalizePayPayload(await readLocalJson(platform, `${dir}/${PAY_FILE}`));
+      const currentAnchor = normalizeAnchorPayload(await readLocalJson(platform, `${dir}/${ANCHOR_FILE}`));
+      const merged = mergeHistoryPayloads(currentHistory, payload);
+      await platform.mkdir(dir);
+      await platform.writeFile(`${dir}/${PAY_HISTORY_FILE}`, JSON.stringify(merged.payload, null, 2));
+      // 等待上传完成，确保随后从服务器刷新统计时能读到刚导入的历史记录
+      try {
+        await uploadAllUserData(platform);
+      } catch {
+        // 上传失败不影响本地导入结果
+      }
+      return {
+        payAdded: 0,
+        payTotal: currentPay.records.length,
+        giftAdded: 0,
+        giftTotal: currentAnchor.records.length,
+        history: buildHistoryStats(merged.payload, merged.added, stats.skippedRows),
+      };
+    }
+
+    const res = await fetch("/api/backup/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        _sid: readSid(),
+        history: payload,
+        skippedRows: stats.skippedRows,
+      }),
+    });
+    const result = await res.json();
+    if (!res.ok || result.code !== 0 || !result.data) {
+      showToast(result.message || "导入失败，请稍后再试", "error");
+      return null;
+    }
+    return result.data as ImportSummary;
+  } catch (err) {
+    console.error("[backup] Excel 导入失败:", err);
+    showToast(err instanceof Error ? err.message : "Excel 导入失败，请稍后再试", "error");
+    return null;
+  }
+}
+
+/**
+ * 导入数据：支持
+ * - JSON 备份文件（.json）：消费记录 + 主播流水（+ 历史消费记录）
+ * - 客服导出的 3 年消费记录 Excel（.xlsx）：解析后生成 pay-records-history.json
+ * 合并进本地数据，返回导入结果（失败返回 null）
+ */
 export async function importBackupFile(
   file: File,
   account: BackupAccount,
+  onProgress?: (text: string) => void,
 ): Promise<ImportSummary | null> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
+    return importExcelFile(file, account, onProgress);
+  }
+  if (lower.endsWith(".xls")) {
+    showToast("暂不支持旧版 .xls 格式，请另存为 .xlsx 后再导入", "error");
+    return null;
+  }
+
   let bundle: BackupBundle;
   try {
     bundle = parseBackupBundle(JSON.parse(await file.text()));

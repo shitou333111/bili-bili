@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { getActiveSessionFromCookie, getSessionCookieName } from "@/lib/auth/session";
 import { ensureValidCredential } from "@/lib/bilibili/cookie-refresh";
-import { readPayRecords, getAccumulatedTianxuanGiftIds } from "@/lib/user-data";
+import { readPayRecords, readPayHistory, getAccumulatedTianxuanGiftIds } from "@/lib/user-data";
+import { combineHistoryWithOnline } from "@/lib/pay-history";
+import { ensureBuiltInGiftMapServer } from "@/lib/gift-id-map-server";
 import { fetchTianxuanGiftList } from "@/lib/bilibili/gift-api";
 import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
 import { isOffline } from "@/lib/offline";
@@ -221,7 +223,12 @@ export async function GET(request: Request) {
       console.error("[OtherStats] 读取红包礼物列表失败:", err);
     }
 
-    const records = await readPayRecords(session.mid, session.uname || "");
+    ensureBuiltInGiftMapServer();
+    // 在线记录用于天选/红包礼物统计（旧 Excel 记录无法区分天选/红包，不参与该统计）；
+    // 全部记录（在线 + 1 年之前的历史记录）用于送礼天数 / 主播天数 / 日期范围等统计。
+    const onlineRecords = await readPayRecords(session.mid, session.uname || "");
+    const history = await readPayHistory(session.mid, session.uname || "");
+    const records = combineHistoryWithOnline(onlineRecords, history.records) as unknown as RawGiftRecord[];
 
     if (records.length === 0) {
       const empty: OtherStatsResponse = {
@@ -245,7 +252,7 @@ export async function GET(request: Request) {
     // 这里按名称合并为一行：数量与小计相加。单价取该名称下的最高档，保证「天选之子」判定
     // （是否有单价 ≥ 水晶球 的礼物）与原「按 id 逐一判断」的口径一致。
     const giftMap = new Map<string, { gift_id: number; gift_name: string; gift_img: string; totalNum: number; totalValue: number; unitPrice: number }>();
-    for (const r of records) {
+    for (const r of onlineRecords) {
       if (r.status_msg === "已退回") continue;
       if (!luckyGiftIds.has(r.gift_id)) continue;
 

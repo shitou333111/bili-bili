@@ -18,7 +18,11 @@ export async function GET(request: Request) {
   }
 
   const payloads = await readBackupPayloads(session.mid);
-  if (payloads.payRecords.records.length === 0 && payloads.anchorGifts.records.length === 0) {
+  if (
+    payloads.payRecords.records.length === 0 &&
+    payloads.anchorGifts.records.length === 0 &&
+    payloads.payHistory.records.length === 0
+  ) {
     return NextResponse.json({ code: 1, message: "暂无可保存的数据" }, { status: 404 });
   }
 
@@ -31,6 +35,7 @@ export async function GET(request: Request) {
       account: session,
       payRecords: payloads.payRecords,
       anchorGifts: payloads.anchorGifts,
+      ...(payloads.payHistory.records.length > 0 ? { payHistory: payloads.payHistory } : {}),
     },
   });
 }

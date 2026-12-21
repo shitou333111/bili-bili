@@ -555,6 +555,14 @@ export function isGiftBarWidth(v: unknown): v is GiftBarWidth {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(GIFT_BAR_SLOTS, v);
 }
 
+/** 礼物展示时间范围：今天（当日 0 点起）/ 最近一周（今天 + 前 6 天） */
+export type GiftRange = "today" | "week";
+
+/** 合法时间范围判定 */
+export function isGiftRange(v: unknown): v is GiftRange {
+  return v === "today" || v === "week";
+}
+
 /** 醒目留言（SC）按价位对应的圆形纯色背景色。阈值单位 = 电池。
  *  低于 500 / 500-999 / 1000-4999 / 5000-9999 / 10000-19999 / >=20000。 */
 export function scBackgroundColor(battery: number): string {
@@ -620,6 +628,8 @@ export interface DisplayConfig {
   animeOpening: AnimeOpening;
   /** 礼物单价阈值（元），单价 > 该值的礼物才显示 */
   giftPriceThreshold: number;
+  /** 礼物展示时间范围：今天 / 最近一周 */
+  giftRange: GiftRange;
   /** 礼物展示条方向：横条（礼物从右到左滚动）/ 竖条（礼物从下到上滚动） */
   giftBarOrientation: "horizontal" | "vertical";
   /** 礼物展示条宽度档位（短 3 位 / 中 4 位 / 长 5 位；条厚不变，整体缩放仍在画布中调整） */
@@ -710,6 +720,7 @@ export const DEFAULT_DISPLAY_CONFIG: DisplayConfig = {
   animeEnding: "portal", // 结尾头像昵称默认「奇异博士传送门」
   animeOpening: "fade", // 开场方式默认「渐显」
   giftPriceThreshold: 100, // 电池（默认 100 电池）
+  giftRange: "week", // 默认最近一周
   giftBarOrientation: "horizontal", // 默认横条（礼物从右到左滚动）
   giftBarWidth: "medium", // 默认中（4 个礼物位）
   giftSeparateBar: false, // 默认关闭：突出显示替换常规礼物条内容

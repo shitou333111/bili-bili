@@ -10,6 +10,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { getActiveSessionFromCookie, getSessionCookieName } from "@/lib/auth/session";
 import { normalizeAnchorPayload, normalizePayPayload } from "@/lib/backup/merge";
+import { normalizeHistoryPayload } from "@/lib/pay-history";
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 
@@ -43,6 +44,7 @@ export function backupPaths(mid: number) {
     dir,
     pay: path.join(dir, "pay-records.json"),
     anchor: path.join(dir, "anchor-gifts-records.json"),
+    history: path.join(dir, "pay-records-history.json"),
   };
 }
 
@@ -59,6 +61,7 @@ export async function readBackupPayloads(mid: number) {
   return {
     payRecords: normalizePayPayload(await readJsonFile(paths.pay)),
     anchorGifts: normalizeAnchorPayload(await readJsonFile(paths.anchor)),
+    payHistory: normalizeHistoryPayload(await readJsonFile(paths.history)),
   };
 }
 

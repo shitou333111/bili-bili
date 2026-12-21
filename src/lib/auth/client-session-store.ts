@@ -12,10 +12,19 @@
  */
 
 import type { Platform } from "@/lib/platform/types";
-import type { SessionState } from "@/lib/auth/session";
+import type { AuthSession, SessionState } from "@/lib/auth/session";
 
 /** 全局写入队列：保证任意时刻只有一个"读-改-写"在进行 */
 let writeChain: Promise<unknown> = Promise.resolve();
+
+/** 读取浏览器本地残留的 sid（仅 WebView/浏览器环境有值） */
+function readStoredSid(): string | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage.getItem("bili_live_sid") : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * 串行修改本地会话状态。
@@ -35,4 +44,32 @@ export function mutateClientSessionState<T>(
   // 前一个任务失败不阻断后续写入
   writeChain = task.catch(() => undefined);
   return task;
+}
+
+/**
+ * 解析当前生效会话。
+ * 当本地会话状态里的 currentSid 丢失/悬空（如切换账号后旧进程回写状态、异常退出），
+ * 但浏览器仍残留一个指向现存会话的 sid（bili_live_sid）时自动恢复 currentSid，
+ * 避免"本地还有会话和有效凭证，却被判定未登录"而卡在加载中。
+ */
+export async function resolveClientActiveSession(
+  platform: Platform,
+): Promise<{ state: SessionState; session: AuthSession | undefined }> {
+  const state = await platform.getSessionState();
+  const current = state.sessions.find((s) => s.sid === state.currentSid);
+  if (current) return { state, session: current };
+
+  const storedSid = readStoredSid();
+  if (!storedSid) return { state, session: undefined };
+  const recovered = state.sessions.find((s) => s.sid === storedSid);
+  if (!recovered) return { state, session: undefined };
+
+  const next = await mutateClientSessionState(platform, (s) => {
+    // 锁内重新判断：仅当 currentSid 仍悬空时恢复，避免覆盖刚发生的切号
+    if (!s.sessions.some((x) => x.sid === s.currentSid) && s.sessions.some((x) => x.sid === recovered.sid)) {
+      s.currentSid = recovered.sid;
+    }
+    return s;
+  });
+  return { state: next, session: next.sessions.find((s) => s.sid === next.currentSid) };
 }

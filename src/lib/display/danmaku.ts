@@ -447,7 +447,15 @@ function parseGiftV2Pb(data: any): any[] | null {
  *  当 data 无 pb（JSON 变体）时回退读取明文字段。 */
 function parseInteractWordV2(
   data: any,
-): { uid: number; uname: string; face: string; msgType: number; guardType: number; medalLevel: number } | null {
+): {
+  uid: number;
+  uname: string;
+  face: string;
+  msgType: number;
+  guardType: number;
+  medalLevel: number;
+  medalRuid: number;
+} | null {
   const pbB64 = data?.pb;
   if (typeof pbB64 === "string" && pbB64) {
     let fields: PbField[];
@@ -463,6 +471,7 @@ function parseInteractWordV2(
     const base = uinfo ? pbMsg(uinfo, 2) : null;
     const medal = uinfo ? pbMsg(uinfo, 3) : null;
     const guard = uinfo ? pbMsg(uinfo, 6) : null;
+    const topMedal = pbMsg(fields, 9); // 顶层 fans_medal（与 uinfo.medal 同源的佩戴勋章）
     return {
       uid,
       uname: pbStr(fields, 2),
@@ -470,6 +479,8 @@ function parseInteractWordV2(
       msgType: pbInt(fields, 5),
       guardType: guard ? pbInt(guard, 1) : 0,
       medalLevel: medal ? pbInt(medal, 2) : 0,
+      // medal.ruid（勋章所属直播间主播 uid）= 10，实测与明文 uinfo.medal.ruid 一致
+      medalRuid: (medal ? pbInt(medal, 10) : 0) || (topMedal ? pbInt(topMedal, 1) : 0),
     };
   }
   // 无 pb → JSON 变体，字段与 INTERACT_WORD 同构，复用统一解析
@@ -482,7 +493,15 @@ function parseInteractWordV2(
  *  只退化为 0/空串，不会抛错。 */
 function parseEntryJson(
   data: any,
-): { uid: number; uname: string; face: string; msgType: number; guardType: number; medalLevel: number } | null {
+): {
+  uid: number;
+  uname: string;
+  face: string;
+  msgType: number;
+  guardType: number;
+  medalLevel: number;
+  medalRuid: number;
+} | null {
   if (!data || typeof data !== "object") return null;
   const uid = Number(data.uid) || 0;
   if (!uid) return null;
@@ -497,6 +516,8 @@ function parseEntryJson(
     msgType: Number(data.msg_type) || 0,
     guardType: Number(guard.level ?? data.guard_level ?? data.guard_type) || 0,
     medalLevel: Number(medal.level ?? medal.medal_level) || 0,
+    // 勋章所属直播间主播 uid（仅本直播间灯牌才算本房间粉丝灯牌）
+    medalRuid: Number(medal.ruid ?? medal.target_id) || 0,
   };
 }
 
@@ -1143,7 +1164,7 @@ class DisplayDanmakuService {
     let gifts: DisplayGiftItem[] = [];
     if (cfg.gift && this.mid) {
       try {
-        gifts = await loadRecentQualifyingGifts(this.mid, cfg.giftPriceThreshold);
+        gifts = await loadRecentQualifyingGifts(this.mid, cfg.giftPriceThreshold, cfg.giftRange);
       } catch {
         /* 拉取失败则以空清单下发，画布自行占位 */
       }
@@ -1667,7 +1688,7 @@ class DisplayDanmakuService {
               uname: src.uname,
               face: src.face,
               guardType: src.guardType,
-              fansMedal: src.medalLevel ? { level: src.medalLevel } : undefined,
+              fansMedal: src.medalLevel || src.medalRuid ? { level: src.medalLevel, ruid: src.medalRuid } : undefined,
             },
             // INTERACT_WORD_V2 的 pb 变体已能解析出勋章等级/大航海等级（见
             // parseInteractWordV2），与明文路径同样参与入场筛选，不再绕过。
@@ -1854,7 +1875,11 @@ class DisplayDanmakuService {
         const config = await loadDisplayConfig(mid);
         if (!config.gift) return;
         // 与普通送礼一致：重发达标清单，画布即时更新
-        const qualifying = await loadRecentQualifyingGifts(mid, config.giftPriceThreshold);
+        const qualifying = await loadRecentQualifyingGifts(
+          mid,
+          config.giftPriceThreshold,
+          config.giftRange,
+        );
         this.emitTo({ type: "gift", gifts: qualifying });
       }),
     );
@@ -1979,7 +2004,12 @@ class DisplayDanmakuService {
     if (!this.active || !user || !user.uid) return;
     const config = await loadDisplayConfig(mid);
     const guardType = Number(user.guardType) || 0;
-    const medalLevel = Number(user.fansMedal?.level) || 0;
+    const rawMedalLevel = Number(user.fansMedal?.level) || 0;
+    const medalRuid = Number(user.fansMedal?.ruid) || 0;
+    // 入场包里的 uinfo.medal 是用户当前"佩戴"的粉丝牌，可能属于其他直播间（实测虚拟主播区
+    // 大量用户佩戴其他直播间的 20~44 级灯牌）。粉丝灯牌等级筛选只认本直播间灯牌：
+    // 勋章归属 ruid 与当前主播 uid 不一致时按无灯牌（0 级）处理，不能拿其他直播间的等级顶替。
+    const medalLevel = rawMedalLevel > 0 && medalRuid > 0 && medalRuid !== mid ? 0 : rawMedalLevel;
     const uid = Number(user.uid);
 
     // 先判定两个模块本次是否"本应触发"（都不触发则不记冷却时间）
@@ -1994,6 +2024,8 @@ class DisplayDanmakuService {
         uname: user.uname || "",
         guardType,
         medalLevel,
+        rawMedalLevel,
+        medalRuid,
         entryOn: !!config.entry,
         matched: this.matchesEntryFilter(config, guardType, medalLevel),
       });
@@ -2114,6 +2146,8 @@ class DisplayDanmakuService {
             uname: user.uname || "",
             guardType,
             medalLevel,
+            rawMedalLevel,
+            medalRuid,
             style: official?.style.id ?? "particle",
           });
           this.emitTo({
@@ -2696,6 +2730,7 @@ class DisplayDanmakuService {
     const qualifying: DisplayGiftItem[] = await loadRecentQualifyingGifts(
       mid,
       config.giftPriceThreshold,
+      config.giftRange,
     );
     this.pushDebug("gift", qualifying.length ? "emit" : "未达阈值", {
       threshold: config.giftPriceThreshold,
@@ -2722,7 +2757,11 @@ class DisplayDanmakuService {
     if (!this.active || !mid || !this.isNative()) return;
     const config = await loadDisplayConfig(mid);
     if (!config.gift) return;
-    const qualifying = await loadRecentQualifyingGifts(mid, config.giftPriceThreshold);
+    const qualifying = await loadRecentQualifyingGifts(
+      mid,
+      config.giftPriceThreshold,
+      config.giftRange,
+    );
     this.pushDebug("gift", qualifying.length ? "emit" : "清空", {
       threshold: config.giftPriceThreshold,
       list: qualifying.map((q) => ({ name: q.giftName, count: q.count })),
@@ -2839,7 +2878,7 @@ export async function getRecentQualifyingGifts(mid: number): Promise<DisplayGift
     } catch {}
   }
   const config = await loadDisplayConfig(mid);
-  return loadRecentQualifyingGifts(mid, config.giftPriceThreshold);
+  return loadRecentQualifyingGifts(mid, config.giftPriceThreshold, config.giftRange);
 }
 
 /** 收礼事件（只读订阅点用）。`priceBattery` = 礼物单价，单位电池。 */

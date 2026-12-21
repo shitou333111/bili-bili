@@ -8,8 +8,12 @@ export const dynamic = "force-dynamic";
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 
-/** 用户个人信息文件：重建时保留，避免丢失头像/昵称等元数据 */
-const KEEP_FILES = new Set(["account-info.json"]);
+/**
+ * 重建时保留的文件：
+ * - account-info.json：用户个人信息（头像/昵称等元数据）
+ * - pay-records-history.json：已导入的 3 年历史消费记录（客服导出的 Excel 解析结果，不属于在线 1 年数据）
+ */
+const KEEP_FILES = new Set(["account-info.json", "pay-records-history.json"]);
 
 export async function POST(request: Request) {
   // 认证：优先 cookie，fallback 到 query 参数

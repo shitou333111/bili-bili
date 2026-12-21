@@ -9,6 +9,9 @@ import type { Platform } from "./platform/types";
 import { ensureValidCredentialClient } from "./bilibili/cookie-refresh-client";
 import { clientError, clientLog, clientWarn } from "./client-log";
 import { md5 } from "./md5";
+import { normalizeHistoryPayload, combineHistoryWithOnline, type PayHistoryRecord } from "./pay-history";
+import { loadBuiltInGiftMapClient } from "./gift-id-map-client";
+import { resolveClientActiveSession } from "./auth/client-session-store";
 
 // ==================== 类型定义 ====================
 
@@ -204,6 +207,35 @@ function buildSnapshot(records: PayRecordItem[], month: string): PayRecordSnapsh
   };
 }
 
+/** 读取历史消费记录文件（客服导出的 Excel 导入而来），不存在或格式异常时返回空 */
+async function readHistoryRecords(platform: Platform, historyPath: string): Promise<PayHistoryRecord[]> {
+  try {
+    if (!(await platform.exists(historyPath))) return [];
+    const raw = await platform.readFile(historyPath);
+    return normalizeHistoryPayload(JSON.parse(raw)).records;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 构建展示快照：在线记录 + 历史记录（仅在线最早时间之前的非合成过程记录）。
+ * 历史记录只用于返回展示/统计，不会写入 pay-records.json，避免污染增量同步。
+ */
+async function buildCombinedSnapshot(
+  records: PayRecordItem[],
+  history: PayHistoryRecord[],
+  month: string,
+): Promise<PayRecordSnapshot> {
+  if (history.length === 0) return buildSnapshot(records, month);
+  await loadBuiltInGiftMapClient();
+  const merged = combineHistoryWithOnline(
+    records as unknown as Record<string, unknown>[],
+    history,
+  ) as unknown as PayRecordItem[];
+  return buildSnapshot(merged, month);
+}
+
 // ==================== 主函数 ====================
 
 /** B站 风控/限流业务码：HTTP 200 但 code 非 0，冷却重试即可恢复，不能直接判死整批拉取 */
@@ -293,15 +325,11 @@ export async function fetchPayRecords(
   refresh?: boolean,
   onProgress?: (p: import("./client-fetch").FetchProgress) => void,
 ): Promise<{ code: number; message: string; data?: PayRecordSnapshot }> {
-  const state = await platform.getSessionState();
-  const sid = state.currentSid;
-  if (!sid) {
-    return { code: -1, message: "未登录" };
-  }
-
-  const session = state.sessions.find((s) => s.sid === sid);
+  const { session } = await resolveClientActiveSession(platform);
   if (!session) {
-    return { code: -1, message: "会话无效" };
+    // 与服务器路由保持一致：无有效会话返回 needs-relogin（code=0）。
+    // 不能用 code=-1：那是 dataFetch 表示"服务器不可达"的哨兵值，会被前端误判而卡在加载中
+    return { code: 0, message: "needs-relogin" };
   }
 
   // 客户端凭证验证与自动刷新（仅非 server 账号有 B站 Cookie）
@@ -327,6 +355,8 @@ export async function fetchPayRecords(
 
   const dataDir = `${await platform.getDataDir()}/uid_${session.mid}`;
   const recordsPath = `${dataDir}/pay-records.json`;
+  const historyPath = `${dataDir}/pay-records-history.json`;
+  const historyRecords = await readHistoryRecords(platform, historyPath);
 
   // 读取已有记录 + 上次中断留下的"续拉游标"（pullCursor.nextId）
   let existingRecords: PayRecordItem[] = [];
@@ -362,8 +392,12 @@ export async function fetchPayRecords(
 
   // 纯服务器收集账号（source=server）无 B站 Cookie，无法从 B站 拉取增量，直接读本地缓存
   if (session.source === "server") {
-    const cachedSnapshot = buildSnapshot(existingRecords, new Date().toISOString().slice(0, 7).replace("-", ""));
-    return existingRecords.length > 0
+    const cachedSnapshot = await buildCombinedSnapshot(
+      existingRecords,
+      historyRecords,
+      new Date().toISOString().slice(0, 7).replace("-", ""),
+    );
+    return cachedSnapshot.totalRecords > 0
       ? { code: 0, message: "cached snapshot", data: cachedSnapshot }
       : { code: 0, message: "empty cached", data: cachedSnapshot };
   }
@@ -574,8 +608,9 @@ export async function fetchPayRecords(
         (resumeCursor > 0 ? `（历史仍未拉完，已记录断点 nextId=${resumeCursor}）` : ""),
     );
 
-    const snapshot = buildSnapshot(
+    const snapshot = await buildCombinedSnapshot(
       mergedRecords,
+      historyRecords,
       month || new Date().toISOString().slice(0, 7).replace("-", ""),
     );
     clientLog("PayRecord", "消费记录拉取完成", {
@@ -594,8 +629,9 @@ export async function fetchPayRecords(
       try {
         const mergedRecords = mergeFetched(allRecords);
         await persistRecords(mergedRecords, resumeCursor > 0 ? resumeCursor : pendingCursor);
-        const snapshot = buildSnapshot(
+        const snapshot = await buildCombinedSnapshot(
           mergedRecords,
+          historyRecords,
           month || new Date().toISOString().slice(0, 7).replace("-", ""),
         );
         console.warn(
@@ -621,9 +657,10 @@ export async function fetchPayRecords(
     }
 
     // 降级：返回已有数据
-    if (existingRecords.length > 0) {
-      const snapshot = buildSnapshot(
+    if (existingRecords.length > 0 || historyRecords.length > 0) {
+      const snapshot = await buildCombinedSnapshot(
         existingRecords,
+        historyRecords,
         new Date().toISOString().slice(0, 7).replace("-", ""),
       );
       return { code: 0, message: "cached snapshot", data: snapshot };
@@ -640,17 +677,15 @@ export async function fetchPayRecords(
 export async function fetchCachedPayRecords(
   platform: Platform,
 ): Promise<{ code: number; message: string; data?: PayRecordSnapshot }> {
-  const state = await platform.getSessionState();
-  const sid = state.currentSid;
-  if (!sid) {
-    return { code: -1, message: "未登录" };
-  }
-  const session = state.sessions.find((s) => s.sid === sid);
+  const { session } = await resolveClientActiveSession(platform);
   if (!session) {
-    return { code: -1, message: "会话无效" };
+    // 同 fetchPayRecords：无有效会话走 needs-relogin，避免和"服务器不可达"的 code=-1 混淆
+    return { code: 0, message: "needs-relogin" };
   }
 
-  const recordsPath = `${await platform.getDataDir()}/uid_${session.mid}/pay-records.json`;
+  const dataDir = `${await platform.getDataDir()}/uid_${session.mid}`;
+  const recordsPath = `${dataDir}/pay-records.json`;
+  const historyRecords = await readHistoryRecords(platform, `${dataDir}/pay-records-history.json`);
   let existingRecords: PayRecordItem[] = [];
   try {
     if (await platform.exists(recordsPath)) {
@@ -662,11 +697,12 @@ export async function fetchCachedPayRecords(
     // 文件不存在或解析失败
   }
 
-  if (existingRecords.length === 0) {
-    const snapshot = buildSnapshot([], new Date().toISOString().slice(0, 7).replace("-", ""));
+  const month = new Date().toISOString().slice(0, 7).replace("-", "");
+  if (existingRecords.length === 0 && historyRecords.length === 0) {
+    const snapshot = buildSnapshot([], month);
     return { code: 0, message: "empty cached", data: snapshot };
   }
 
-  const snapshot = buildSnapshot(existingRecords, new Date().toISOString().slice(0, 7).replace("-", ""));
+  const snapshot = await buildCombinedSnapshot(existingRecords, historyRecords, month);
   return { code: 0, message: "cached snapshot", data: snapshot };
 }

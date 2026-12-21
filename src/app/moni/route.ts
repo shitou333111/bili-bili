@@ -128,7 +128,7 @@ main{flex:1;min-height:0;overflow:hidden;position:relative}
 <path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-5.5h5V20"/></svg><span>网站主页</span></a>
 <button type="button" class="bulb" id="bulb" aria-label="说明提示">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg></button>
-<p class="credit" id="credit"><a class="mlink" href="/moniqi" target="_blank" rel="noopener noreferrer">moniqi</a><span> 页面收录了另一位合作者的全部模拟器，全面又稳定。偶尔遇到有意思的活动，B瓜会在这里模拟，特点是：像，和官方一模一样；快，活动前一天就会放出。但不全面，也不长期保留</span></p>
+<p class="credit" id="credit"><a class="mlink" href="/moniqi" target="_blank" rel="noopener noreferrer">moniqi</a><span> 页面收录了另一位合作者的全部模拟器，全面又稳定。偶尔遇到有意思的活动，B瓜会在这里模拟，特点是：真，和官方一模一样；快，活动前一天就会放出。但不全面，也不长期保留</span></p>
 <div class="seg" id="tabs">
 <button type="button" data-tab="play" aria-selected="true">糖果奇灯</button>
 <button type="button" data-tab="advice" aria-selected="false">游戏攻略</button>

@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { getActiveSessionFromCookie, getSessionCookieName } from "@/lib/auth/session";
 import { ensureValidCredential } from "@/lib/bilibili/cookie-refresh";
 import { fetchRealPayRecordSnapshot } from "@/lib/bilibili/app";
-import { readPayRecords, savePayRecords, getMaxId, type RawGiftRecord } from "@/lib/user-data";
+import { readPayRecords, readAllPayRecords, readPayHistory, savePayRecords, getMaxId, type RawGiftRecord } from "@/lib/user-data";
+import { combineHistoryWithOnline } from "@/lib/pay-history";
+import { ensureBuiltInGiftMapServer } from "@/lib/gift-id-map-server";
 import { isOffline } from "@/lib/offline";
 import { reportPayRecordProgress, clearPayRecordProgress } from "@/lib/pay-record-progress";
 import { logInfo, logWarn, logError } from "@/lib/server-log";
@@ -74,7 +76,8 @@ export async function GET(request: Request) {
   // 快速模式（本地优先）：只读本地缓存，跳过 B站校验与拉取，立即返回。
   // 客户端先显示本地数据，随后再后台调用普通模式同步 B站。
   if (url.searchParams.get("fast") === "1") {
-    const cachedRecords = await readPayRecords(session.mid, session.uname);
+    ensureBuiltInGiftMapServer();
+    const cachedRecords = await readAllPayRecords(session.mid, session.uname);
     const result = await buildCachedSnapshot(cachedRecords);
     return NextResponse.json<ApiResponse<typeof result>>(
       { code: 0, message: cachedRecords.length > 0 ? "cached snapshot" : "empty cached", data: result },
@@ -84,7 +87,8 @@ export async function GET(request: Request) {
 
   // 离线模式：跳过 B 站校验与抓取，直接返回本地缓存的上次更新数据
   if (isOffline(url)) {
-    const cachedRecords = await readPayRecords(session.mid, session.uname);
+    ensureBuiltInGiftMapServer();
+    const cachedRecords = await readAllPayRecords(session.mid, session.uname);
     if (cachedRecords.length > 0) {
       const result = await buildCachedSnapshot(cachedRecords);
       return NextResponse.json<ApiResponse<typeof result>>(
@@ -162,7 +166,7 @@ export async function GET(request: Request) {
       return true;
     });
 
-    // 保存合并后的记录
+    // 保存合并后的记录（只写在线记录，历史 Excel 记录单独存放，互不干扰）
     await savePayRecords(validSession.mid, validSession.uname, dedupedRecords);
     logInfo("PayRecord", "合并保存完成", {
       added: newRecords.length,
@@ -170,8 +174,13 @@ export async function GET(request: Request) {
       elapsedMs: Date.now() - requestStart,
     });
 
+    // 展示/统计使用在线记录 + 历史 Excel 记录（历史只取 1 年之前部分）
+    ensureBuiltInGiftMapServer();
+    const history = await readPayHistory(validSession.mid, validSession.uname);
+    const combinedRecords = combineHistoryWithOnline(dedupedRecords, history.records) as unknown as RawGiftRecord[];
+
     // 构建返回的snapshot（使用合并后的全部记录）
-    const allRecords = dedupedRecords.map(r => ({
+    const allRecords = combinedRecords.map(r => ({
       ...r,
       totalCoins: Number((r.pay_coin || r.coin).replace(/,/g, "")) || 0,
       giftNameKey: r.gift_name,
@@ -219,7 +228,8 @@ export async function GET(request: Request) {
     });
     // 降级：尝试返回已有数据
     try {
-      const existingRecords = await readPayRecords(validSession.mid, validSession.uname);
+      ensureBuiltInGiftMapServer();
+      const existingRecords = await readAllPayRecords(validSession.mid, validSession.uname);
       if (existingRecords.length > 0) {
         const allRecords = existingRecords.map(r => ({
           ...r,

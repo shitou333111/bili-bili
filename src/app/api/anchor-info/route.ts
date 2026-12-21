@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getActiveSessionFromCookie, getSessionCookieName } from "@/lib/auth/session";
-import { readPayRecords } from "@/lib/user-data";
+import { readAllPayRecords } from "@/lib/user-data";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ code: 401, message: "未登录" }, { status: 401 });
   }
 
-  const records = await readPayRecords(session.mid, session.uname);
+  const records = await readAllPayRecords(session.mid, session.uname);
   const anchorMap = new Map<number, { name: string; hamster: number }>();
   for (const r of records) {
     if (!r.ruid) continue;

@@ -344,8 +344,10 @@ jobs:
               echo $! > "${MUSIC_PID_FILE}"
             fi
 
-            # 清理旧版本，保留最近 5 个
-            ls -1dt "${RELEASES_DIR}"/release-* 2>/dev/null | tail -n +6 | xargs -r rm -rf
+            # 清理旧版本，保留最近 3 个
+            ls -1dt "${RELEASES_DIR}"/release-* 2>/dev/null | tail -n +4 | xargs -r rm -rf
+            # 清理部署 staging 目录（固定目录，下次发布重新上传）
+            rm -rf /tmp/bili_live-deploy
 
       - name: Retry atomic deploy (wait 15s)
         if: steps.ssh-deploy.outcome == 'failure'
@@ -411,8 +413,10 @@ jobs:
               > "${TARGET_DIR}/music-service.log" 2>&1 &
             echo $! > "${MUSIC_PID_FILE}"
 
-            # 清理旧版本，保留最近 5 个
-            ls -1dt "${RELEASES_DIR}"/release-* 2>/dev/null | tail -n +6 | xargs -r rm -rf
+            # 清理旧版本，保留最近 3 个
+            ls -1dt "${RELEASES_DIR}"/release-* 2>/dev/null | tail -n +4 | xargs -r rm -rf
+            # 清理部署 staging 目录（固定目录，下次发布重新上传）
+            rm -rf /tmp/bili_live-deploy
 
   # ==================== Windows EXE ====================
   build-exe:
@@ -916,7 +920,7 @@ jobs:
   # release 目录名带版本号：versions.json 按平台解析各自 current_* 实际指向的目录，
   # 未构建的平台保留旧版本号+旧日期，保证"显示的版本号"与"实际安装包"一一对应。
   # 构建时间戳取本次 workflow run 的 created_at（同一 run 内所有作业共享同一值），
-  # 与 deploy-server 的 .releases 原子版本管理同一模式；旧版本只保留最近 5 个。
+  # 与 deploy-server 的 .releases 原子版本管理同一模式；旧版本只保留最近 3 个。
   publish-artifacts:
     # 发布条件：
     #   - push：commit 含 exe/apk/ipa/hot 才发布，且含 nopublish 时只构建不发布；
@@ -1250,9 +1254,9 @@ jobs:
             ls -la "${RELEASE_DIR}"
             echo "artifacts 目录:"
             ls -la "${ARTIFACTS_DIR}"
-            # 清理旧版本，保留最近 5 个，但不能删 current_* 链接指向的 release 目录。
+            # 清理旧版本，保留最近 3 个，但不能删 current_* 链接指向的 release 目录。
             # 场景：某次只构建 exe 没构建 apk，current_apk 仍指向旧 release，
-            # 若该 release 因排序落在 6 名以后被清理，链接就断了。
+            # 若该 release 因排序落后被清理，链接就断了。
             PROTECTED=""
             for link in current_exe current_apk current_ipa; do
               target="$(readlink "${ARTIFACTS_DIR}/${link}" 2>/dev/null || true)"
@@ -1260,12 +1264,17 @@ jobs:
             done
             # 同时保护 webapp 目录不被清理
             PROTECTED="${PROTECTED} ${ARTIFACTS_DIR}/webapp"
-            ls -1dt "${ARTIFACTS_DIR}"/release-* 2>/dev/null | tail -n +6 | while IFS= read -r dir; do
+            ls -1dt "${ARTIFACTS_DIR}"/release-* 2>/dev/null | tail -n +4 | while IFS= read -r dir; do
               case "${PROTECTED}" in
                 *"${dir}"*) echo "保留（current 链接指向）: ${dir}"; continue ;;
               esac
               rm -rf "${dir}"
             done
+            # webapp 热更新包只保留最近 3 个；hotswap.json 为最新 manifest 会被覆盖，无需清理。
+            ls -1t "${ARTIFACTS_DIR}"/webapp/frontend-*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+            # 清理本次 staging 目录及历史残留（仅清理 1 天前的，避免影响并发中的其他发布）
+            rm -rf "${STAGING_DIR}"
+            find /tmp -maxdepth 1 -type d -name 'bili_live-artifacts-*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
 
       - name: Retry atomic publish (wait 15s)
         if: steps.prepare.outputs.HAS_FILES == 'true' && steps.ssh-publish.outcome == 'failure'
@@ -1373,12 +1382,15 @@ jobs:
               [ -n "$target" ] && PROTECTED="${PROTECTED} ${target%/*}"
             done
             PROTECTED="${PROTECTED} ${ARTIFACTS_DIR}/webapp"
-            ls -1dt "${ARTIFACTS_DIR}"/release-* 2>/dev/null | tail -n +6 | while IFS= read -r dir; do
+            ls -1dt "${ARTIFACTS_DIR}"/release-* 2>/dev/null | tail -n +4 | while IFS= read -r dir; do
               case "${PROTECTED}" in
                 *"${dir}"*) continue ;;
               esac
               rm -rf "${dir}"
             done
-            # webapp 热更新包同样只保留最近 5 个（与其他安装包保留数目一致）；
+            # webapp 热更新包只保留最近 3 个（与其他安装包保留数目一致）；
             # hotswap.json 为最新 manifest 会被覆盖，无需清理。
-            ls -1t "${ARTIFACTS_DIR}"/webapp/frontend-*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f
+            ls -1t "${ARTIFACTS_DIR}"/webapp/frontend-*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+            # 清理本次 staging 目录及历史残留（仅清理 1 天前的，避免影响并发中的其他发布）
+            rm -rf "${STAGING_DIR}"
+            find /tmp -maxdepth 1 -type d -name 'bili_live-artifacts-*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true

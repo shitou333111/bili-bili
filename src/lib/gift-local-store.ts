@@ -20,6 +20,8 @@
 
 import type { Platform } from "./platform/types";
 import { serverFetch } from "./server-api";
+import { loadBuiltInGiftMapClient } from "./gift-id-map-client";
+import { getBuiltInGiftImgById, getBuiltInGiftImgByName, getBuiltInGiftNameById, toSmallGiftImg } from "./gift-id-map";
 
 const LIST_FILE = "gift-list.json";
 const EFFECTS_FILE = "gift-effects.json";
@@ -224,6 +226,7 @@ async function persist(
  * 下载失败时回退本地旧文件（有则用）。
  */
 export async function ensureGiftDataLoaded(platform: Platform, forceRefresh = false): Promise<void> {
+  await loadBuiltInGiftMapClient();
   if (!forceRefresh && memList && memEffects && memRoomGiftList) return;
   const { list, guard } = await fetchList(platform);
   const effects = await fetchEffects(platform);
@@ -251,9 +254,10 @@ export function getGiftList(): GiftConfigItem[] {
   return memList ?? [];
 }
 
-/** 根据 gift_id 获取礼物图标，没找到返回空字符串 */
+/** 根据 gift_id 获取礼物图标（优先低分辨率，缺失时回退内置历史礼物表），没找到返回空字符串 */
 export function getGiftImg(giftId: number): string {
-  return memImgMap?.get(giftId) ?? "";
+  const img = memImgMap?.get(giftId) ?? "";
+  return img ? toSmallGiftImg(img) : getBuiltInGiftImgById(giftId);
 }
 
 /** 根据 gift_id 获取礼物动态图（优先 gif，没有 gif 退 img_basic），没找到返回空字符串。供礼物展示条使用 */
@@ -271,17 +275,19 @@ export function getGiftImgByName(name: string): string {
   if (!name) return "";
   // 大航海（舰长/提督/总督）优先用官方固定图标：礼物目录里若存在同名项，
   // 其图标也并非大航海资源图（且通常是"舰长一号"等别名），必须优先固定地址。
-  if (GUARD_FIXED_ICON[name]) return GUARD_FIXED_ICON[name];
+  if (GUARD_FIXED_ICON[name]) return toSmallGiftImg(GUARD_FIXED_ICON[name]);
   const item = memList?.find((g) => g.name === name);
-  if (item) return item.img_basic || item.webp || item.gif || "";
+  const img = item ? item.img_basic || item.webp || item.gif || "" : "";
+  if (img) return toSmallGiftImg(img);
   // 兜底：guard_resources 返回的图标（较弱，仅在固定图标缺失时使用）
-  return memGuardMap?.[name] ?? "";
+  const guardImg = memGuardMap?.[name] ?? "";
+  return guardImg ? toSmallGiftImg(guardImg) : getBuiltInGiftImgByName(name);
 }
 
 /** 根据 gift_id 获取礼物名称，没找到返回空字符串 */
 export function getGiftName(giftId: number): string {
   const item = memList?.find((g) => g.id === giftId);
-  return item?.name ?? "";
+  return item?.name || getBuiltInGiftNameById(giftId);
 }
 
 /**

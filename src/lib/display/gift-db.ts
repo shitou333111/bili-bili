@@ -32,7 +32,7 @@ import {
 } from "@/lib/stats-client";
 
 import { getGiftImgAnimated } from "@/lib/gift-catalog-client";
-import type { DisplayGiftItem } from "./types";
+import type { DisplayGiftItem, GiftRange } from "./types";
 
 // ==================== 礼物逐条记录文件 ====================
 
@@ -179,21 +179,24 @@ export async function loadGiftRecordsByRange(
 }
 
 /**
- * 最近一周"达标礼物"清单（供"礼物展示"模块数据来源）：
- * 从礼物逐条记录聚合最近 7 个自然日（今天 + 前 6 天）的记录，仅保留单价 > threshold（0=全部）、且能配上图标者。
+ * "达标礼物"清单（供"礼物展示"模块数据来源）：
+ * 从礼物逐条记录聚合指定范围的记录（today = 今天；week = 最近 7 个自然日：今天 + 前 6 天），
+ * 仅保留单价 > threshold（0=全部）、且能配上图标者。
  * 每组按 giftId 汇总数量，并聚合送礼粉丝列表（fans，按数量降序，供突出显示选择）。
  * 空记录 → 空数组（画布清空）。
  */
 export async function loadRecentQualifyingGifts(
   mid: number,
   threshold: number,
+  range: GiftRange = "week",
 ): Promise<DisplayGiftItem[]> {
-  // 最近 7 个自然日：[今天往前 6 天的 0 点, 明天 0 点)
+  // 起始：[今天 0 点] 或 [今天往前 6 天的 0 点]；结束：明天 0 点
   const start = new Date();
   start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - 6);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 7);
+  if (range === "week") start.setDate(start.getDate() - 6);
+  const end = new Date();
+  end.setHours(0, 0, 0, 0);
+  end.setDate(end.getDate() + 1);
   const rows = await loadGiftRecordsByRange(mid, { start, end });
   const map = new Map<number, { giftName: string; price: number; count: number; img: string }>();
   // 每礼物的粉丝聚合：giftId → uid → 累计数量

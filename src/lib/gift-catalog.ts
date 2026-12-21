@@ -10,6 +10,10 @@
 
 import { promises as fs, existsSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
+import { getBuiltInGiftImgById, getBuiltInGiftImgByName, getBuiltInGiftNameById, toSmallGiftImg } from "./gift-id-map";
+import { ensureBuiltInGiftMapServer } from "./gift-id-map-server";
+
+ensureBuiltInGiftMapServer();
 
 const GIFT_CONFIG_API =
   "https://api.live.bilibili.com/xlive/web-room/v1/giftPanel/giftConfig?platform=pc&room_id=1844040969";
@@ -67,7 +71,7 @@ function buildCatalog(
     if (!item.id) continue;
     // 兼容旧的"仅取图标"约定；完整字段整体保留在 list 中供模拟器使用
     if (item.img_basic) {
-      gifts[item.id] = { name: item.name, img: item.img_basic };
+      gifts[item.id] = { name: item.name, img: toSmallGiftImg(item.img_basic) };
     }
   }
   const guard: Record<string, { img: string }> = {};
@@ -142,9 +146,10 @@ export async function ensureGiftCatalogLoaded(options?: { allowNetwork?: boolean
   }
 }
 
-/** 根据 gift_id 获取礼物图片，没找到返回空字符串 */
+/** 根据 gift_id 获取礼物图片（优先低分辨率），没找到返回空字符串 */
 export function getGiftImg(giftId: number): string {
-  return memCache?.data.gifts?.[giftId]?.img ?? "";
+  const img = memCache?.data.gifts?.[giftId]?.img ?? "";
+  return img ? toSmallGiftImg(img) : getBuiltInGiftImgById(giftId);
 }
 
 /**
@@ -155,10 +160,8 @@ export function getGiftImg(giftId: number): string {
  */
 export function getGiftImgByName(name: string): string {
   if (!name) return "";
-  return (
-    getGiftList().find((g) => g.name === name)?.img_basic ??
-    (guardMap()[name]?.img ?? "")
-  );
+  const img = getGiftList().find((g) => g.name === name)?.img_basic ?? guardMap()[name]?.img ?? "";
+  return img ? toSmallGiftImg(img) : getBuiltInGiftImgByName(name);
 }
 
 /** 守护礼物名 -> 图标 映射（内存优先，兜底落盘文件） */
@@ -175,7 +178,7 @@ function guardMap(): Record<string, { img: string }> {
 
 /** 根据 gift_id 获取礼物名称，没找到返回空字符串 */
 export function getGiftName(giftId: number): string {
-  return memCache?.data.gifts?.[giftId]?.name ?? "";
+  return memCache?.data.gifts?.[giftId]?.name || getBuiltInGiftNameById(giftId);
 }
 
 /**
