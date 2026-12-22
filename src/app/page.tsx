@@ -2085,10 +2085,34 @@ export default function HomePage() {
 
   // 本地优先：返回用户先快速显示本地缓存，再后台同步 B站；首次使用直接扫码登录
   const initOnceRef = useRef(false);
+  // 启动流程是否已判定出「能否进入首页」（已跳登录页，或本地会话判定完成）。
+  // 用于启动看门狗：网络/存储卡死时不能让页面永远停在「加载中...」。
+  const initSettledRef = useRef(false);
+  const [bootTimedOut, setBootTimedOut] = useState(false);
   useEffect(() => {
     if (initOnceRef.current) return;
     initOnceRef.current = true;
-    initLocalFirst();
+    void initLocalFirst();
+    // 启动看门狗（20s）：仍未完成初始化 → 无 sid 直接去登录页；有 sid 给出提示与重新加载入口
+    const timer = window.setTimeout(() => {
+      if (initSettledRef.current) return;
+      let hasSid = false;
+      try {
+        hasSid = !!localStorage.getItem("bili_live_sid");
+      } catch {
+        hasSid = false;
+      }
+      if (!hasSid) {
+        window.location.replace(pageUrl("/login"));
+        return;
+      }
+      setSyncing(false);
+      setIsFirstTime(false);
+      setLoading(false);
+      setBootTimedOut(true);
+      setAuthError("启动初始化超时，请检查网络后重试");
+    }, 20000);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2138,9 +2162,16 @@ export default function HomePage() {
   }
 
   async function initLocalFirst() {
-    const hasSession = typeof window !== "undefined" && !!localStorage.getItem("bili_live_sid");
+    let hasSession = false;
+    try {
+      hasSession = typeof window !== "undefined" && !!localStorage.getItem("bili_live_sid");
+    } catch {
+      // 个别 WebView 存储受限时 localStorage 会抛异常：按首次使用处理，仍能进入登录页
+      hasSession = false;
+    }
     if (!hasSession) {
       // 首次使用：无本地会话 → 直接跳转扫码登录页，不显示任何数据/模拟数据
+      initSettledRef.current = true;
       setIsFirstTime(true);
       setLoading(false);
       setApiLoggedIn(false);
@@ -2171,14 +2202,22 @@ export default function HomePage() {
       // 本地有 sid 残留但实际会话已不存在（如用户删除/清空了数据文件夹后重启）：
       // 视为首次使用，清除残留 sid 并跳转扫码登录页，避免一直卡在"加载中"
       if (!hasActiveSession) {
+        initSettledRef.current = true;
         localStorage.removeItem("bili_live_sid");
         setIsFirstTime(true);
         setApiLoggedIn(false);
         window.location.href = pageUrl("/login");
         return;
       }
+      // 会话已判定：看门狗不再介入（后续全量拉取可能耗时较长，属于正常同步）
+      initSettledRef.current = true;
       await fetchData(true); // background：仅刷新按钮动画，无阻塞遮罩
+    } catch (err) {
+      // 兜底：初始化异常不能让页面永远停在「加载中...」
+      console.error("[initLocalFirst] 初始化失败:", err);
+      setAuthError("初始化失败，请检查网络后重试");
     } finally {
+      initSettledRef.current = true;
       setSyncing(false);
       // 初始化结束（含失败）：清掉一次性标记，后续正常重开不再进入初始化遮罩
       try {
@@ -3294,7 +3333,8 @@ export default function HomePage() {
     setBlindBoxStats(null);
     blindBoxRawRef.current = null;
     setSynthesisStats(null);
-    window.location.href = "/login";
+    // Tauri 静态导出的登录页是 /login.html，必须走 pageUrl 才能正确跳转
+    window.location.href = pageUrl("/login");
   }
 
   /** 登录凭证失效时：清除会话并跳转登录页重新登录 */
@@ -3311,7 +3351,7 @@ export default function HomePage() {
     blindBoxRawRef.current = null;
     setSynthesisStats(null);
     setAuthError("B站登录已失效，请重新登录");
-    window.location.href = "/login";
+    window.location.href = pageUrl("/login");
   }
 
   const isLoggedIn = Boolean(currentAccount) || apiLoggedIn;
@@ -3912,8 +3952,17 @@ export default function HomePage() {
 
       {/* Auth error banner */}
       {authError && (
-        <div className="content-wrapper px-2 py-2 bg-amber-50 rounded-lg">
-          <p className="text-sm text-amber-800">{authError}</p>
+        <div className="content-wrapper px-2 py-2 bg-amber-50 rounded-lg flex items-center gap-2">
+          <p className="flex-1 text-sm text-amber-800">{authError}</p>
+          {bootTimedOut && (
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="shrink-0 rounded-md bg-amber-500 px-2.5 py-1 text-xs font-medium text-white"
+            >
+              重新加载
+            </button>
+          )}
         </div>
       )}
 

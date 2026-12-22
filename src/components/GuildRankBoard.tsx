@@ -245,7 +245,7 @@ function AnchorPillGrid({
 
   return (
     <div>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-2 px-3 py-3 sm:px-4">
+      <div className="grid grid-cols-2 gap-2 px-3 py-3 sm:grid-cols-5 sm:px-4">
         {items.map((a) => {
           const displayName = a.name || `主播 ${a.uid}`;
           return (
@@ -254,11 +254,11 @@ function AnchorPillGrid({
               type="button"
               onClick={() => onSelect(a)}
               title="点击查看主播详情"
-              className={`flex h-11 w-full min-w-0 items-center gap-2 rounded-full border px-2.5 pr-3.5 text-left transition ${BADGE_TINT} ${BADGE_TINT_HOVER}`}
+              className={`flex w-full min-w-0 items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-left transition ${BADGE_TINT} ${BADGE_TINT_HOVER}`}
             >
-              <Avatar face={a.face} name={a.name || String(a.uid)} size={28} />
+              <Avatar face={a.face} name={a.name || String(a.uid)} size={26} />
               <span
-                className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#1f2428]"
+                className="min-w-0 flex-1 truncate text-[14px] font-medium text-[#1f2428]"
                 title={displayName}
               >
                 {displayName}
@@ -772,13 +772,13 @@ export default function GuildRankBoard() {
                         type="button"
                         onClick={() => selectGuild(g.id)}
                         title={`${g.name} · ${formatCount(g.anchorCount)} 名主播`}
-                        className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[12px] transition ${
+                        className={`inline-flex max-w-full items-center gap-1.5 rounded-full border py-1 pl-1 pr-2.5 text-[13px] transition ${
                           active
                             ? "border-[#1f2428] bg-[#1f2428] text-white shadow-sm"
                             : `${BADGE_TINT} ${BADGE_TINT_HOVER}`
                         }`}
                       >
-                        <Avatar face={g.face} name={g.name} size={20} />
+                        <Avatar face={g.face} name={g.name} size={24} />
                         <span className="max-w-[160px] truncate font-medium">{g.name}</span>
                         <span
                           className={`shrink-0 text-[11px] tabular-nums ${
@@ -800,9 +800,9 @@ export default function GuildRankBoard() {
                   {summary.guilds.map((g) => (
                     <span
                       key={g.id}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-transparent px-2.5 py-1.5 text-[12px]"
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-transparent py-1 pl-1 pr-2.5 text-[13px]"
                     >
-                      <Avatar face={g.face} name={g.name} size={20} />
+                      <Avatar face={g.face} name={g.name} size={24} />
                       <span className="max-w-[160px] truncate font-medium">{g.name}</span>
                       <span className="shrink-0 text-[11px] tabular-nums">
                         {formatCount(g.anchorCount)}

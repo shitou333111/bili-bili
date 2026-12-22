@@ -104,6 +104,16 @@ function detectOs(): Platform["os"] {
   return "other";
 }
 
+/** 原生 HTTP 请求超时（毫秒）。
+ *  移动网络卡死/被劫持时，没有超时的请求会无限挂起：启动阶段的 loadCachedQuick
+ *  会一直等 navProfileOnce，页面永远停在「加载中...」。用 AbortController 兼容旧 WebView。 */
+const NATIVE_FETCH_TIMEOUT_MS = 15000;
+function makeTimeoutSignal(ms: number): { signal: AbortSignal; clear: () => void } {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return { signal: ctrl.signal, clear: () => clearTimeout(timer) };
+}
+
 export const tauriPlatform: Platform = {
   name: "tauri",
   isNative: true,
@@ -118,11 +128,18 @@ export const tauriPlatform: Platform = {
     if (body) headers["Content-Type"] = json ? "application/json; charset=utf-8" : "application/x-www-form-urlencoded";
     if (extraHeaders) Object.assign(headers, extraHeaders);
 
-    const response = await tauriFetch(url, {
-      method,
-      headers,
-      body,
-    });
+    const { signal, clear } = makeTimeoutSignal(NATIVE_FETCH_TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await tauriFetch(url, {
+        method,
+        headers,
+        body,
+        signal,
+      });
+    } finally {
+      clear();
+    }
 
     if (!response.ok) {
       throw new Error(`Bilibili request failed: ${response.status}`);
@@ -140,11 +157,18 @@ export const tauriPlatform: Platform = {
     if (cookie) headers["Cookie"] = cookie;
     if (options?.body) headers["Content-Type"] = "application/x-www-form-urlencoded";
 
-    const response = await tauriFetch(url, {
-      method: options?.method ?? "GET",
-      headers,
-      body: options?.body,
-    });
+    const { signal, clear } = makeTimeoutSignal(NATIVE_FETCH_TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await tauriFetch(url, {
+        method: options?.method ?? "GET",
+        headers,
+        body: options?.body,
+        signal,
+      });
+    } finally {
+      clear();
+    }
 
     // Tauri HTTP plugin 返回的 Response 已暴露 set-cookie 响应头（见 plugin-http dist-js）
     return {

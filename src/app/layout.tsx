@@ -68,6 +68,21 @@ export default function RootLayout({
         suppressHydrationWarning
       >
       <body className="min-h-full flex flex-col">
+        {/* 首页启动兜底：没有任何本地登录凭证（bili_live_sid）时立即跳登录页。
+            内联脚本解析到即同步执行，不依赖 React 水合或 JS chunk 是否成功加载——
+            个别安卓 WebView 解析现代语法失败/存储受限时，页面会永远停在静态 HTML 的
+            「加载中...」占位，这里保证仍能进入登录页完成扫码。
+            Tauri 静态导出的登录页是 /login.html，Web/dev 是 /login（与 pageUrl 一致）。 */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "(function(){try{var p=location.pathname;" +
+              "if(p!=='/'&&p!=='/index.html')return;" +
+              "if(localStorage.getItem('bili_live_sid'))return;" +
+              "location.replace('" + (isTauriBuild ? "/login.html" : "/login") + "');" +
+              "}catch(e){}})();",
+          }}
+        />
         {/* iOS Web 首帧预置：必须在第一帧绘制之前给 html 打上 ios-web 类。
             这个状态原本只由 SafeAreaStyler 在 useEffect 里设置，而 useEffect 在首帧之后才执行：
             独立 PWA 冷启动会先按「锁定外壳」渲染（html/body 锁高），底部于是先露出一条背景条，

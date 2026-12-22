@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { BarChart, Bar, XAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { toPng } from "html-to-image";
 import { isMobileDevice } from "@/lib/device";
-import { serverApiUrl } from "@/lib/server-api";
+import { serverApiUrl, pageUrl } from "@/lib/server-api";
 import { dataFetch, type FetchProgress } from "@/lib/client-fetch";
 import { BLIND_BOX_CONFIG } from "@/lib/config";
 import { ensureGiftCatalogLoaded, getGiftImgByName } from "@/lib/gift-catalog-client";
@@ -716,7 +716,8 @@ const AnchorDataModule = memo(function AnchorDataModule({
       }
       if (data.message === "needs-relogin") {
         setAuthError("B站登录已失效，请重新扫码登录。");
-        window.location.href = "/login";
+        // Tauri 静态导出的登录页是 /login.html，必须走 pageUrl 才能正确跳转
+        window.location.href = pageUrl("/login");
         return;
       }
       if (data.code === 0 && data.data) {
