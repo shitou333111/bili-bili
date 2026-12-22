@@ -3907,6 +3907,24 @@ export default function HomePage() {
 
   return (
     <main className="page-main flex flex-col min-h-0 bg-[#f5f5f5] text-[#1f1c17]">
+      {/* 首页启动兜底：没有任何本地登录凭证（bili_live_sid）时立即跳登录页。
+          内联脚本解析到即同步执行，不依赖 React 水合或 JS chunk 是否成功加载——
+          个别安卓 WebView 解析现代语法失败/存储受限时，页面会永远停在静态 HTML 的
+          「加载中...」占位，这里保证仍能进入登录页完成扫码。
+          只放在应用首页（而非 root layout）：官网 bili-bili.icu 的 / 内部改写到 /landing，
+          复用 root layout；放在 layout 里会把官网首页也重定向到登录页。
+          Tauri 静态导出的登录页是 /login.html，Web/dev 是 /login（与 pageUrl 一致）。 */}
+      <script
+        dangerouslySetInnerHTML={{
+          __html:
+            "(function(){try{var p=location.pathname;" +
+            "if(p!=='/'&&p!=='/index.html')return;" +
+            "if(localStorage.getItem('bili_live_sid'))return;" +
+            "location.replace('" +
+            (process.env.NEXT_PUBLIC_IS_TAURI_PROD === "1" ? "/login.html" : "/login") +
+            "');}catch(e){}})();",
+        }}
+      />
       {/* PC 端自定义窗口标题栏（仅 Tauri 桌面环境显示）：含置顶 / 最小化 / 最大化 / 关闭 */}
       <WindowTitleBar />
       {/* 热更新已就绪提示条：冷启动后台已下载+激活新内容（页面仍是旧资源），点击立即刷新生效。
