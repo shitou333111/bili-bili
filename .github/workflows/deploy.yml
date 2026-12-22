@@ -133,6 +133,12 @@ jobs:
             cp -r public/. deploy-dist/public/
           fi
 
+          # 公会页面数据（已入库，来自本地抓取脚本生成）：仅显式复制这两个文件，
+          # 避免把 .data 里的登录态/运行数据带入发布产物
+          mkdir -p deploy-dist/.data
+          cp .data/guild-rank.json deploy-dist/.data/
+          cp .data/guild-profiles.json deploy-dist/.data/
+
           # 点歌解析服务：放进 release 的 .tools/music-service/（server.js 的 cwd 就是 release 目录）
           mkdir -p deploy-dist/.tools/music-service
           cp .tools/music-service/music-service-linux-amd64 deploy-dist/.tools/music-service/
@@ -280,6 +286,15 @@ jobs:
             mkdir -p "$RELEASE_DIR"
             cp -a /tmp/bili_live-deploy/. "$RELEASE_DIR/"
 
+            # 公会页面数据（随仓库发布）合并进持久化 .data，
+            # 否则下面把 release/.data 换成符号链接后数据会丢失
+            mkdir -p "${PRESERVE_DIR}/.data"
+            for f in guild-rank.json guild-profiles.json; do
+              if [ -f "${RELEASE_DIR}/.data/${f}" ]; then
+                cp -f "${RELEASE_DIR}/.data/${f}" "${PRESERVE_DIR}/.data/${f}"
+              fi
+            done
+
             # 用符号链接挂载持久化数据目录
             rm -rf "${RELEASE_DIR:?}/.data"
             ln -sfn "${PRESERVE_DIR}/.data" "${RELEASE_DIR}/.data"
@@ -369,6 +384,28 @@ jobs:
             rm -rf "${RELEASE_DIR}"
             mkdir -p "${RELEASE_DIR}"
             cp -r /tmp/bili_live-deploy/. "${RELEASE_DIR}/"
+
+            # 持久化数据目录（与主部署一致）：首次部署从现有版本迁移，之后挂载 preserved/.data
+            LAST_RELEASE="$(ls -1dt "${RELEASES_DIR}"/release-* 2>/dev/null | head -n 1 || true)"
+            mkdir -p "${PRESERVE_DIR}"
+            if [ ! -d "${PRESERVE_DIR}/.data" ]; then
+              if [ -d "${CURRENT_DIR}/.data" ]; then
+                cp -a "${CURRENT_DIR}/.data" "${PRESERVE_DIR}/.data"
+              elif [ -n "$LAST_RELEASE" ] && [ -d "${LAST_RELEASE}/.data" ]; then
+                cp -a "${LAST_RELEASE}/.data" "${PRESERVE_DIR}/.data"
+              else
+                mkdir -p "${PRESERVE_DIR}/.data"
+              fi
+            fi
+
+            # 公会页面数据（随仓库发布）合并进持久化 .data
+            for f in guild-rank.json guild-profiles.json; do
+              if [ -f "${RELEASE_DIR}/.data/${f}" ]; then
+                cp -f "${RELEASE_DIR}/.data/${f}" "${PRESERVE_DIR}/.data/${f}"
+              fi
+            done
+            rm -rf "${RELEASE_DIR:?}/.data"
+            ln -sfn "${PRESERVE_DIR}/.data" "${RELEASE_DIR}/.data"
 
             PRESERVE_LIST=""
             for link in current_apk current_exe current_ipa; do

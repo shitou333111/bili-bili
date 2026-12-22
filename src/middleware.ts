@@ -117,6 +117,19 @@ export async function middleware(request: NextRequest) {
     return new NextResponse(null, { status: 204, headers: cors });
   }
 
+  // 中文路径 /公会 兼容（Next 对非 ASCII 目录路由匹配不稳定，统一重写到 /guild）
+  let decodedPath = pathname;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    // 保留原 pathname
+  }
+  if (decodedPath === "/公会" || decodedPath === "/公会/") {
+    const url = request.nextUrl.clone();
+    url.pathname = "/guild";
+    return NextResponse.rewrite(url);
+  }
+
   // ==================== /api/*：全局访问开关 ====================
   if (pathname.startsWith("/api")) {
     // 切断 /api/*（放行 /api/admin/* 与携带有效 admin sid 的请求）
@@ -156,10 +169,13 @@ export async function middleware(request: NextRequest) {
     !isLocalDev &&
     !pathname.startsWith("/admin") &&
     !pathname.startsWith("/landing") &&
-    // 公开黑白榜 / 天选红包列表 / 活动素材下载不依赖登录，网页端关闭时仍保持可访问
+    // 公开黑白榜 / 天选红包列表 / 活动素材下载 / 公会主播榜不依赖登录，网页端关闭时仍保持可访问
     !pathname.startsWith("/hbb") &&
     !pathname.startsWith("/red") &&
     !pathname.startsWith("/sucai") &&
+    !pathname.startsWith("/guild") &&
+    !pathname.startsWith("/公会") &&
+    !pathname.startsWith("/%E5%85%AC%E4%BC%9A") &&
     // 模拟器聚合页：客户端活动入口 iframe 与公开分享链接都要能打开
     !pathname.startsWith("/moniqi")
   ) {

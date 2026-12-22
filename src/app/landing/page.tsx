@@ -100,6 +100,12 @@ const others: { title: string; path: string; desc: string; bg: string }[] = [
     bg: "#eef3e4",
   },
   {
+    title: "公会主播榜",
+    path: "/公会",
+    desc: "B站直播活动公会赛道主播榜单，全量收录各公会全部主播，按分数从高到低排名，支持 UID / 昵称搜索。",
+    bg: "#e4eef3",
+  },
+  {
     title: "当前活动素材",
     path: "/sucai",
     desc: "B站直播最新活动消息分享/素材下载，包括盲盒/合成动图等，方便主播用来拉票。",

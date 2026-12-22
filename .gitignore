@@ -21,7 +21,10 @@
 /src-tauri/target/
 
 # data - exclude all runtime data (user records, sessions, snapshots, backups)
-.data/
+# 仅公会页面运行所需的两份数据入库（由本地抓取脚本生成，服务器无法重新抓取）
+.data/*
+!.data/guild-rank.json
+!.data/guild-profiles.json
 
 # production
 /build
@@ -81,6 +84,8 @@ _probe_js/
 /scripts/output/
 /scripts/.discovery/
 /scripts/moni/
+# 公会数据抓取脚本（仅本地手动运行，是生成数据的中间过程脚本，不入库）
+/scripts/guild-rank-full-scrape.mjs
 
 # notes
 TO DO.txt
