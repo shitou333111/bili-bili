@@ -817,6 +817,32 @@ async function getEffectiveRedPocketGifts(platform: Platform): Promise<Array<{ i
     .filter((g) => g.id > 0);
 }
 
+/**
+ * 构建「天选/红包幸运礼物」名称集合，按礼物名称匹配消费记录（逻辑与服务端
+ * red-pocket-gifts.buildLuckyGiftNames 对应，自包含实现）。
+ *
+ * 同名礼物可能对应多个 gift_id（包裹道具版/正常送出版并存），仅按 gift_id 匹配会漏掉
+ * 未收录的 id，因此除 id 外再按名称精确匹配（trim 后 ===），覆盖该礼物的全部 gift_id。
+ * 名称来源：admin 红包列表名 + 天选当次接口名 + 天选累积 id 经礼物目录映射名。
+ * 调用前应先 ensureGiftCatalogLoaded（已由各 fetch 函数保证）。
+ */
+function buildLuckyGiftNames(
+  redPocketGifts: Array<{ id: number; name: string }> = [],
+  tianxuanGifts: Array<{ id: number; name: string }> = [],
+  tianxuanGiftIds: number[] = [],
+): Set<string> {
+  const names = new Set<string>();
+  const add = (name?: string) => {
+    const n = String(name ?? "").trim();
+    if (n) names.add(n);
+  };
+  for (const g of redPocketGifts) add(g.name);
+  for (const g of tianxuanGifts) add(g.name);
+  // 累积的天选 gift_id 可能不在当次接口返回里，经礼物目录映射补全名称
+  for (const id of tianxuanGiftIds) add(getCatalogGiftName(id));
+  return names;
+}
+
 // ---- 包裹礼物 ----
 
 type BagGiftItem = {
@@ -1086,8 +1112,13 @@ function calcHistoricalSynthesisProfit(
   redPocketGiftIds: number[] = [],
   bagGifts: BagGiftItem[] = [],
   productNames: string[] = [],
+  excludedGiftNames: Set<string> = new Set(),
 ): SynthesisProfitResult {
   const excludedGiftIds = new Set([...tianxuanGiftIds, ...redPocketGiftIds]);
+  // 同名礼物可能有多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称精确匹配，
+  // 覆盖 admin 列表/天选累积里未收录的 gift_id（名称集合由调用方 buildLuckyGiftNames 构建）
+  const isExcluded = (giftId: number, giftName?: string) =>
+    excludedGiftIds.has(giftId) || excludedGiftNames.has(String(giftName ?? "").trim());
 
   let totalSpent = 0;
   let totalEarned = 0;
@@ -1105,7 +1136,7 @@ function calcHistoricalSynthesisProfit(
       totalSpent += coins;
       drawCount += record.gift_num;
       spentRecords.push(record);
-    } else if (record.bag_desc === "包裹道具" && !excludedGiftIds.has(record.gift_id)) {
+    } else if (record.bag_desc === "包裹道具" && !isExcluded(record.gift_id, record.gift_name)) {
       totalEarned += coins;
       synthesisCount += record.gift_num;
       earnedRecords.push(record);
@@ -1212,8 +1243,8 @@ function calcHistoricalSynthesisProfit(
     const inProducts = (giftName: string) => productNames.some((p) => giftName.includes(p));
 
     for (const g of bagGifts) {
-      // 天选/红包礼物与消费记录口径保持一致，不计入合成产出
-      if (excludedGiftIds.has(g.gift_id)) continue;
+      // 天选/红包礼物与消费记录口径保持一致，不计入合成产出（按 id ∪ 名称匹配）
+      if (isExcluded(g.gift_id, g.gift_name)) continue;
       if (!inProducts(g.gift_name)) continue;
 
       // 归属主播：未锁定 → 当前直播间（room_id=23915535）；锁定 → 从 locked_text 解析主播名再映射最新 ruid
@@ -1311,7 +1342,12 @@ function calcPayRecordActivityProfit(
   config: SynthesisActivityConfig,
   excludedGiftIds: Set<number> = new Set(),
   bagGifts: BagGiftItem[] = [],
+  excludedGiftNames: Set<string> = new Set(),
 ): SynthesisActivityProfitResult {
+  // 同名礼物可能有多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称精确匹配，
+  // 覆盖 admin 列表/天选累积里未收录的 gift_id（名称集合由调用方 buildLuckyGiftNames 构建）
+  const isExcluded = (giftId: number, giftName?: string) =>
+    excludedGiftIds.has(giftId) || excludedGiftNames.has(String(giftName ?? "").trim());
   const products = config.products || [];
   const materials = config.materials || [];
   const startTs = config.start_time;
@@ -1377,10 +1413,10 @@ function calcPayRecordActivityProfit(
       continue; // 一条记录只归入一个角色，避免同时被当作产物
     }
 
-    // 产物：包裹道具 + gift_name 匹配 products 中任一名称 + 时间在产物窗口内
+    // 产物：包裹道具 + 非天选/红包礼物（id ∪ 名称）+ gift_name 匹配 products 中任一名称 + 时间在产物窗口内
     if (
       record.bag_desc === "包裹道具" &&
-      !excludedGiftIds.has(record.gift_id) &&
+      !isExcluded(record.gift_id, record.gift_name) &&
       inProductWindow(ts) &&
       products.length > 0 &&
       inProducts(record.gift_name)
@@ -1577,6 +1613,9 @@ export async function fetchSynthesisStats(
     const effectiveSynthConfig = await getEffectiveSynthesisConfig(platform);
     // 天选/红包礼物在消费记录方式下同样需要排除（产物可能与其重合）
     const excludedGiftIds = new Set<number>([...tianxuanGiftIds, ...redPocketGiftIds]);
+    // 同名礼物可能有多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称排除，
+    // 覆盖 admin 列表/天选累积里未收录的 gift_id
+    const excludedGiftNames = buildLuckyGiftNames(redPocketGiftList, tianxuanGiftList, tianxuanGiftIds);
 
     // 合成产物礼物在未送出前暂存于包裹（bag_list），不在消费记录中；在线时抓取用于补充产出
     let bagGifts: BagGiftItem[] = [];
@@ -1589,7 +1628,7 @@ export async function fetchSynthesisStats(
     for (const activity of effectiveSynthConfig.current_activity) {
       try {
         // 消费记录计算方式：直接从全量消费记录计算，无需抓取活动信息/记录
-        const profit = calcPayRecordActivityProfit(records, activity, excludedGiftIds, bagGifts);
+        const profit = calcPayRecordActivityProfit(records, activity, excludedGiftIds, bagGifts, excludedGiftNames);
         // 活动图标：优先取配置中最后一个产物的图片；找不到时依次回退其他产物。
         // 图片来源依次：礼物目录（全局，最可靠）、包裹、活动产物列表。
         const products = activity.products || [];
@@ -1644,7 +1683,7 @@ export async function fetchSynthesisStats(
     const allProductNames = Array.from(
       new Set(effectiveSynthConfig.current_activity.flatMap((a) => a.products || [])),
     );
-    historical = calcHistoricalSynthesisProfit(records, tianxuanGiftIds, redPocketGiftIds, bagGifts, allProductNames);
+    historical = calcHistoricalSynthesisProfit(records, tianxuanGiftIds, redPocketGiftIds, bagGifts, allProductNames, excludedGiftNames);
 
     if (historical.anchorStats) {
       const payRecordNameMap = new Map<number, string>();
@@ -1859,9 +1898,10 @@ export async function fetchOtherStats(
     tianxuanGiftIds = await getAccumulatedTianxuanGiftIds(platform, tianxuanGifts.map((g) => g.id));
 
     let redPocketGiftIds: number[] = [];
+    let redPocketGifts: Array<{ id: number; name: string }> = [];
     try {
       // 红包礼物列表由 admin 手动维护，从远程配置读取（旧配置回退本机累积 ID）
-      const redPocketGifts = await getEffectiveRedPocketGifts(platform);
+      redPocketGifts = await getEffectiveRedPocketGifts(platform);
       redPocketGiftIds = redPocketGifts.map((g) => g.id);
     } catch (err) {
       console.error("[OtherStats] 读取红包礼物列表失败:", err);
@@ -1895,19 +1935,25 @@ export async function fetchOtherStats(
     }
 
     const luckyGiftIds = new Set([...tianxuanGiftIds, ...redPocketGiftIds]);
+    // 同名礼物可能对应多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称匹配，
+    // 覆盖 admin 列表/天选累积里未收录的 gift_id
+    const luckyGiftNames = buildLuckyGiftNames(redPocketGifts, tianxuanGifts, tianxuanGiftIds);
 
     // 天选/红包礼物统计（按**礼物名称**分组）
     // 同名礼物可能对应多个 gift_id（如「小花花」在天选/红包里存在多个 id），按 id 分组会被拆成多行；
     // 这里按名称合并为一行：数量与小计相加。单价取该名称下的最高档，保证「天选之子」判定
     // （是否有单价 ≥ 水晶球 的礼物）与原「按 id 逐一判断」的口径一致。
-    // 历史 Excel 记录没有「包裹道具」标记，无法区分天选/红包礼物，因此只统计在线记录。
+    // 历史 Excel 记录没有「包裹道具」标记，无法区分天选/红包礼物，因此只统计在线记录；
+    // 且只统计 bag_desc === "包裹道具"（从包裹送出=天选/红包所得）的记录，
+    // 避免名称匹配到正常付费送出的同名礼物（否则会虚增数倍）。
     const giftMap = new Map<
       string,
       { gift_id: number; gift_name: string; gift_img: string; totalNum: number; totalValue: number; unitPrice: number }
     >();
     for (const r of onlineRecords) {
       if (r.status_msg === "已退回") continue;
-      if (!luckyGiftIds.has(r.gift_id)) continue;
+      if (r.bag_desc !== "包裹道具") continue;
+      if (!(luckyGiftIds.has(r.gift_id) || luckyGiftNames.has(String(r.gift_name ?? "").trim()))) continue;
       const coins = Number((r.pay_coin || r.coin || "0").replace(/,/g, "")) || 0;
       const key = r.gift_name || String(r.gift_id);
       const unit = r.gift_num > 0 ? Math.round(coins / r.gift_num) : coins;

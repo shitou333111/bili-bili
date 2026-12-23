@@ -126,6 +126,98 @@ export async function fetchFans(
   }
 }
 
+// ==================== 关注列表 ====================
+
+type BiliFollowing = {
+  mid: number;
+  uname: string;
+  face: string;
+  attribute: number; // 2:已关注 6:互粉
+  mtime: number;
+};
+
+type BiliFollowingsResponse = {
+  code: number;
+  message?: string;
+  data?: {
+    total: number;
+    list?: BiliFollowing[];
+  } | null;
+};
+
+export type FollowingListResult = {
+  code: number;
+  message: string;
+  data: {
+    total: number;
+    list: Array<{ mid: number; uname: string; face: string; attribute: number; mtime: number }>;
+    pn: number;
+    ps: number;
+  } | null;
+};
+
+/**
+ * 获取关注列表
+ * GET https://api.bilibili.com/x/relation/followings?vmid=&pn=&ps=&order=
+ * order: recent=最近关注(desc) / attention=最常访问(order_type=attention)
+ */
+export async function fetchFollowings(
+  platform: Platform,
+  pn = 1,
+  ps = 50,
+  order: "recent" | "attention" = "recent",
+): Promise<FollowingListResult> {
+  const session = await resolveSession(platform);
+  if (!session) {
+    return { code: -101, message: "未登录", data: null };
+  }
+  const cookie = buildCookie(session);
+  if (!cookie) {
+    return { code: -101, message: "登录凭证已失效，请重新扫码登录", data: null };
+  }
+
+  try {
+    let listCookie = cookie;
+    if (!/buvid3\s*=/i.test(listCookie)) {
+      const buvidCookie = await platform.getBuvidCookie();
+      if (buvidCookie) listCookie = `${buvidCookie}; ${listCookie}`;
+    }
+
+    const orderQuery =
+      order === "attention" ? "&order=attention&order_type=attention" : "&order=desc";
+    const result = await platform.fetchBilibiliJson<BiliFollowingsResponse>({
+      url: `https://api.bilibili.com/x/relation/followings?vmid=${session.mid}&pn=${pn}&ps=${ps}${orderQuery}`,
+      cookie: listCookie,
+    });
+
+    if (result.code !== 0 || !result.data) {
+      return { code: result.code, message: result.message || "获取关注列表失败", data: null };
+    }
+
+    const list = (result.data.list || []).map((f) => ({
+      mid: f.mid,
+      uname: f.uname,
+      face: f.face,
+      attribute: f.attribute,
+      mtime: f.mtime,
+    }));
+
+    return {
+      code: 0,
+      message: "0",
+      data: {
+        total: result.data.total,
+        list,
+        pn,
+        ps,
+      },
+    };
+  } catch (err) {
+    console.error("[ToolsClient.fetchFollowings] error:", err);
+    return { code: -1, message: "请求失败", data: null };
+  }
+}
+
 // ==================== 勋章列表 ====================
 
 type BiliMedalResponse = {
@@ -340,15 +432,13 @@ export type RemoveFanResult = {
   data: Array<{ fid: number; success: boolean; message: string }>;
 };
 
-/**
- * 移除粉丝
- * POST /api/tools/remove-fan  body: { fids: number[] }
- * 内部调用 https://api.bilibili.com/x/relation/modify （act=7 移除粉丝）
- * 注意：act=5 是拉黑（会把粉丝加入黑名单），不能用于清理粉丝；act=2 是取关，不会移除粉丝
- */
-export async function removeFan(
+/** 批量修改关注关系（act=7 移除粉丝 / act=2 取关） */
+async function modifyRelations(
   platform: Platform,
   body: { fids: number[] },
+  act: number,
+  refererPath: "fans" | "follow",
+  logTag: string,
 ): Promise<RemoveFanResult> {
   const session = await resolveSession(platform);
   if (!session) {
@@ -360,15 +450,24 @@ export async function removeFan(
     return { code: -1, message: "参数错误：需要 fids 数组", data: [] };
   }
 
-  const cookie = buildCookie(session);
+  let cookie = buildCookie(session);
   const csrf = extractCsrf(cookie);
   if (!csrf) {
     return { code: -1, message: "缺少 csrf token，请重新登录", data: [] };
   }
 
+  try {
+    if (!/buvid3\s*=/i.test(cookie)) {
+      const buvidCookie = await platform.getBuvidCookie();
+      if (buvidCookie) cookie = `${buvidCookie}; ${cookie}`;
+    }
+  } catch {
+    // buvid 获取失败不阻断流程
+  }
+
   const mid = session.mid;
 
-  async function modifyRelation(fid: number, act: number): Promise<{ code: number; message: string }> {
+  async function modifyRelation(fid: number): Promise<{ code: number; message: string }> {
     const stats = encodeURIComponent(JSON.stringify({ appId: 100, platform: 5 }));
     const deviceReq = encodeURIComponent(JSON.stringify({ platform: "web", device: "pc", spmid: "333.1387" }));
     const url = `https://api.bilibili.com/x/relation/modify?statistics=${stats}&x-bili-device-req-json=${deviceReq}`;
@@ -379,10 +478,14 @@ export async function removeFan(
         cookie,
         method: "POST",
         body: `fid=${fid}&act=${act}&re_src=11&csrf=${csrf}`,
+        extraHeaders: {
+          Origin: "https://space.bilibili.com",
+          Referer: `https://space.bilibili.com/${mid}/relation/${refererPath}`,
+        },
       });
       return { code: result.code, message: result.message };
     } catch (err) {
-      console.error(`[ToolsClient.removeFan] fid=${fid} act=${act} 请求异常:`, err);
+      console.error(`[ToolsClient.${logTag}] fid=${fid} act=${act} 请求异常:`, err);
       return { code: -1, message: "网络请求失败" };
     }
   }
@@ -392,11 +495,10 @@ export async function removeFan(
   for (let i = 0; i < fids.length; i++) {
     const fid = fids[i];
     try {
-      // 移除粉丝 (act=7)。act=5 是拉黑，会把粉丝加入黑名单，绝不能用于清理粉丝
-      const result = await modifyRelation(fid, 7);
+      const result = await modifyRelation(fid);
 
       if (result.code !== 0) {
-        console.log(`[ToolsClient.removeFan] fid=${fid} remove failed: code=${result.code} msg=${result.message}`);
+        console.log(`[ToolsClient.${logTag}] fid=${fid} failed: code=${result.code} msg=${result.message}`);
       }
 
       results.push({
@@ -410,7 +512,7 @@ export async function removeFan(
         await new Promise((r) => setTimeout(r, 500));
       }
     } catch (err) {
-      console.error(`[ToolsClient.removeFan] fid=${fid} error:`, err);
+      console.error(`[ToolsClient.${logTag}] fid=${fid} error:`, err);
       results.push({ fid, success: false, message: "网络请求失败" });
     }
   }
@@ -421,6 +523,33 @@ export async function removeFan(
     message: `完成：${successCount}/${fids.length} 成功`,
     data: results,
   };
+}
+
+/**
+ * 移除粉丝
+ * POST /api/tools/remove-fan  body: { fids: number[] }
+ * 内部调用 https://api.bilibili.com/x/relation/modify （act=7 移除粉丝）
+ * 注意：act=5 是拉黑（会把粉丝加入黑名单），不能用于清理粉丝；act=2 是取关，不会移除粉丝
+ */
+export async function removeFan(
+  platform: Platform,
+  body: { fids: number[] },
+): Promise<RemoveFanResult> {
+  return modifyRelations(platform, body, 7, "fans", "removeFan");
+}
+
+// ==================== 批量取关 ====================
+
+/**
+ * 取关关注的 UP 主
+ * POST /api/tools/unfollow  body: { fids: number[] }
+ * 内部调用 https://api.bilibili.com/x/relation/modify （act=2 取关）
+ */
+export async function unfollowUsers(
+  platform: Platform,
+  body: { fids: number[] },
+): Promise<RemoveFanResult> {
+  return modifyRelations(platform, body, 2, "follow", "unfollowUsers");
 }
 
 // ==================== 删除勋章 ====================

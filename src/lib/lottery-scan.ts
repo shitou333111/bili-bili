@@ -994,6 +994,8 @@ const plazaRoomInfoCache = new Map<
 const PLAZA_ROOM_INFO_TTL_MS = 10 * 60 * 1000;
 /** 未解析出昵称/头像时的短缓存：避免风控恢复后仍长时间显示兜底 UID */
 const PLAZA_ROOM_INFO_RETRY_MS = 30 * 1000;
+/** 解析彻底失败的告警节流时间戳（发作期间每 30 秒重试一次，日志不能跟着刷） */
+let plazaResolveFailLogAt = 0;
 
 /** 广场只给 room_id/ruid，主播名/头像需要补查（成功缓存 10 分钟；失败仅缓存 30 秒，尽快重试） */
 async function plazaScanRoom(roomId: number, uid: number): Promise<ScanRoom> {
@@ -1001,7 +1003,14 @@ async function plazaScanRoom(roomId: number, uid: number): Promise<ScanRoom> {
   const ttl = hit?.resolved ? PLAZA_ROOM_INFO_TTL_MS : PLAZA_ROOM_INFO_RETRY_MS;
   let info = hit && Date.now() - hit.ts < ttl ? hit : null;
   if (!info) {
-    const resolved = uid > 0 ? await resolveRoomByUid(uid).catch(() => null) : null;
+    let resolved = uid > 0 ? await resolveRoomByUid(uid).catch(() => null) : null;
+    // 房间信息接口全挂时 resolveRoomByUid 直接返回 null——卡片兜底根本执行不到（结构性缺口）：
+    // 机房 IP 风控发作时 room/v1 系接口匿名+登录凭证可能同时失败，而广场自带 room_id、
+    // 不依赖它返回的 roomId，故这里再用名片接口补查一次（含主站 web-card，风控策略与 live.* 不同）
+    if (!resolved && uid > 0) {
+      const card = await fetchUserCardByUid(uid, engine().config.account?.cookie).catch(() => null);
+      if (card?.uname) resolved = { roomid: 0, uname: card.uname, face: fixFaceUrl(card.face), title: "", live: false };
+    }
     const uname = resolved?.uname || (uid > 0 ? `UID${uid}` : `#${roomId}`);
     const face = resolved?.face || "";
     info = {
@@ -1014,6 +1023,12 @@ async function plazaScanRoom(roomId: number, uid: number): Promise<ScanRoom> {
       resolved: !!resolved?.uname && !/^UID\d+$/.test(resolved.uname) && !!face,
     };
     plazaRoomInfoCache.set(roomId, info);
+    // 彻底失败时留一条节流日志（管理后台扫描日志可见），发作时能区分是哪条路径挂了
+    if (uid > 0 && !info.resolved && Date.now() - plazaResolveFailLogAt > 5 * 60 * 1000) {
+      plazaResolveFailLogAt = Date.now();
+      const detail = resolved ? "名片接口未返回昵称" : "房间信息接口与名片接口均失败";
+      addLog(`#${roomId}（uid=${uid}）昵称/头像解析失败：${detail}（疑似机房 IP 风控），${PLAZA_ROOM_INFO_RETRY_MS / 1000} 秒后自动重试`, "warn");
+    }
   }
   return {
     roomid: roomId,

@@ -3782,6 +3782,7 @@ export default function AdminPage() {
               <div className="flex items-start justify-between gap-2">
                 <p className="text-[10px] text-black/40 flex-1">
                   用于标记消费记录中的红包礼物：计算合成盈亏时会扣除这些礼物，「其他」页也按此列表统计天选/红包礼物。
+                  匹配时同时按礼物名称（覆盖该礼物的全部 gift_id，无需逐个添加包裹版/正常版 id）与 gift_id 生效。
                   B站已无稳定接口获取新红包礼物，因此由管理员在此手动维护；客户端会从服务器读取这份列表。
                 </p>
                 <button onClick={addRedPocketGift} className="text-xs text-[#00a1d6] hover:underline shrink-0">+ 添加礼物</button>

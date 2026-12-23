@@ -101,9 +101,14 @@ export function calcHistoricalSynthesisProfit(
   redPocketGiftIds: number[] = [],
   bagGifts: BagGiftItem[] = [],
   productNames: string[] = [],
+  excludedGiftNames: Set<string> = new Set(),
 ): SynthesisProfitResult {
   // 天选和红包可能有重合，取并集
   const excludedGiftIds = new Set([...tianxuanGiftIds, ...redPocketGiftIds]);
+  // 同名礼物可能有多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称精确匹配，
+  // 覆盖 admin 列表/天选累积里未收录的 gift_id（名称集合由调用方 buildLuckyGiftNames 构建）
+  const isExcluded = (giftId: number, giftName?: string) =>
+    excludedGiftIds.has(giftId) || excludedGiftNames.has(String(giftName ?? "").trim());
 
   let totalSpent = 0;
   let totalEarned = 0;
@@ -129,7 +134,7 @@ export function calcHistoricalSynthesisProfit(
       totalSpent += coins;
       drawCount += record.gift_num;
       spentRecords.push(record);
-    } else if (record.bag_desc === "包裹道具" && !excludedGiftIds.has(record.gift_id)) {
+    } else if (record.bag_desc === "包裹道具" && !isExcluded(record.gift_id, record.gift_name)) {
       totalEarned += coins;
       synthesisCount += record.gift_num;
       earnedRecords.push(record);
@@ -239,8 +244,8 @@ export function calcHistoricalSynthesisProfit(
     const inProducts = (giftName: string) => productNames.some((p) => giftName.includes(p));
 
     for (const g of bagGifts) {
-      // 天选/红包礼物与消费记录口径保持一致，不计入合成产出
-      if (excludedGiftIds.has(g.gift_id)) continue;
+      // 天选/红包礼物与消费记录口径保持一致，不计入合成产出（按 id ∪ 名称匹配）
+      if (isExcluded(g.gift_id, g.gift_name)) continue;
       if (!inProducts(g.gift_name)) continue;
 
       // 归属主播：未锁定 → 当前直播间（room_id=23915535）；锁定 → 从 locked_text 解析主播名再映射最新 ruid
@@ -360,7 +365,12 @@ export function calcPayRecordActivityProfit(
   config: SynthesisActivityConfig,
   excludedGiftIds: Set<number> = new Set(),
   bagGifts: BagGiftItem[] = [],
+  excludedGiftNames: Set<string> = new Set(),
 ): SynthesisActivityProfitResult {
+  // 同名礼物可能有多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称精确匹配，
+  // 覆盖 admin 列表/天选累积里未收录的 gift_id（名称集合由调用方 buildLuckyGiftNames 构建）
+  const isExcluded = (giftId: number, giftName?: string) =>
+    excludedGiftIds.has(giftId) || excludedGiftNames.has(String(giftName ?? "").trim());
   const products = config.products || [];
   const materials = config.materials || [];
   // 起止时间可选：未填则对应方向不设边界（范围 = 所有消费记录）
@@ -428,10 +438,10 @@ export function calcPayRecordActivityProfit(
       continue; // 一条记录只归入一个角色，避免同时被当作产物
     }
 
-    // 产物：包裹道具 + gift_name 匹配 products 中任一名称 + 时间在产物窗口内
+    // 产物：包裹道具 + 非天选/红包礼物（id ∪ 名称）+ gift_name 匹配 products 中任一名称 + 时间在产物窗口内
     if (
       record.bag_desc === "包裹道具" &&
-      !excludedGiftIds.has(record.gift_id) &&
+      !isExcluded(record.gift_id, record.gift_name) &&
       inProductWindow(ts) &&
       products.length > 0 &&
       inProducts(record.gift_name)

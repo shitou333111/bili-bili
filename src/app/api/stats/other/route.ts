@@ -5,7 +5,8 @@ import { readPayRecords, readPayHistory, getAccumulatedTianxuanGiftIds } from "@
 import { combineHistoryWithOnline } from "@/lib/pay-history";
 import { ensureBuiltInGiftMapServer } from "@/lib/gift-id-map-server";
 import { fetchTianxuanGiftList } from "@/lib/bilibili/gift-api";
-import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
+import { buildLuckyGiftNames, getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
+import { ensureGiftCatalogLoaded } from "@/lib/gift-catalog";
 import { isOffline } from "@/lib/offline";
 import type { RawGiftRecord } from "@/lib/revenue";
 import type { ApiResponse } from "@/lib/bilibili/types";
@@ -215,9 +216,10 @@ export async function GET(request: Request) {
     tianxuanGiftIds = await getAccumulatedTianxuanGiftIds(tianxuanGifts.map(g => g.id));
 
     let redPocketGiftIds: number[] = [];
+    let redPocketGifts: { id: number; name: string }[] = [];
     try {
       // 红包礼物列表由 admin 手动维护（B站无稳定接口），未配置时回退历史累积 ID
-      const redPocketGifts = await getEffectiveRedPocketGifts();
+      redPocketGifts = await getEffectiveRedPocketGifts();
       redPocketGiftIds = redPocketGifts.map((g) => g.id);
     } catch (err) {
       console.error("[OtherStats] 读取红包礼物列表失败:", err);
@@ -246,15 +248,22 @@ export async function GET(request: Request) {
 
     // 天选+红包合并ID集合
     const luckyGiftIds = new Set([...tianxuanGiftIds, ...redPocketGiftIds]);
+    // 同名礼物可能对应多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称匹配，
+    // 覆盖 admin 列表/天选累积里未收录的 gift_id（本地读礼物目录，不联网）
+    await ensureGiftCatalogLoaded({ allowNetwork: false });
+    const luckyGiftNames = buildLuckyGiftNames(redPocketGifts, tianxuanGifts, tianxuanGiftIds);
 
     // 1. 天选/红包礼物统计（按**礼物名称**分组）
     // 同名礼物可能对应多个 gift_id（如「小花花」在天选/红包里存在多个 id），按 id 分组会被拆成多行；
     // 这里按名称合并为一行：数量与小计相加。单价取该名称下的最高档，保证「天选之子」判定
     // （是否有单价 ≥ 水晶球 的礼物）与原「按 id 逐一判断」的口径一致。
+    // 且只统计 bag_desc === "包裹道具"（从包裹送出=天选/红包所得）的记录，
+    // 避免名称匹配到正常付费送出的同名礼物（否则会虚增数倍）。
     const giftMap = new Map<string, { gift_id: number; gift_name: string; gift_img: string; totalNum: number; totalValue: number; unitPrice: number }>();
     for (const r of onlineRecords) {
       if (r.status_msg === "已退回") continue;
-      if (!luckyGiftIds.has(r.gift_id)) continue;
+      if (r.bag_desc !== "包裹道具") continue;
+      if (!(luckyGiftIds.has(r.gift_id) || luckyGiftNames.has(String(r.gift_name ?? "").trim()))) continue;
 
       const coins = Number((r.pay_coin || r.coin || "0").replace(/,/g, "")) || 0;
       const key = r.gift_name || String(r.gift_id);

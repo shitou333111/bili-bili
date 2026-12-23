@@ -391,7 +391,7 @@ function AnchorDetailModal({
         <div className="px-6 py-5">
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#d7e7ef] bg-[#f3fafd] px-4 py-2.5">
-              <span className="shrink-0 text-[12px] text-black/45">有效确认日期</span>
+              <span className="shrink-0 text-[12px] text-black/45">确认在会日期</span>
               <span className="text-[15px] font-semibold tabular-nums text-[#1f2428]">
                 {anchor.validDate || "—"}
               </span>
@@ -632,7 +632,7 @@ export default function GuildRankBoard() {
             公会主播榜
           </h1>
           <p className="mt-2 inline-flex items-center justify-center gap-1 text-[13px] text-black/45">
-            <span>公会主播列表，但不全，也不是最新，非商业用途，粉丝向查询</span>
+            <span>公会主播列表，但不全，也不是最新，仅供粉丝娱乐</span>
             <span ref={infoRef} className="relative inline-flex">
               <button
                 type="button"
@@ -663,7 +663,7 @@ export default function GuildRankBoard() {
               role="tooltip"
               className="absolute left-1/2 top-full z-30 mt-2 w-[min(88vw,560px)] -translate-x-1/2 rounded-2xl border border-[#c3dfe9] bg-white/95 px-4 py-3 text-left text-[12px] leading-5 text-black/55 shadow-[0_10px_30px_rgba(15,28,38,0.14)] backdrop-blur"
             >
-              <p>数据来自比赛活动时的公会主播排行榜名单，有效确认日期为对应活动日期。所以不能保证完整和最新。</p>
+              <p>数据来自比赛活动时的公会主播排行榜名单，确认在会日期为对应活动日期。所以不能保证完整和最新。</p>
               <p className="mt-2">
                 没有商业目的，只是方便粉丝查询自己的爱播所属公会。很多时候，过了几个月才发现经常看的几位主播是一个公会。如有侵权，微信联系 MRI_QA 删除。
               </p>

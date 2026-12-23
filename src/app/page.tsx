@@ -56,6 +56,7 @@ import LotteryPage from "@/components/LotteryPage";
 import AutoLotteryPage from "@/components/AutoLotteryPage";
 import { useAutoLotteryRunning } from "@/lib/auto-lottery-status";
 import WindowTitleBar from "@/components/WindowTitleBar";
+import InfoHint from "@/components/InfoHint";
 import {
   getVersionDisplay,
   checkForUpdates,
@@ -582,10 +583,13 @@ const FETCH_RATE_OPTIONS = FETCH_RATE_PRESETS.map((p) => p.rate);
 type ToolDef = { icon: string; title: string; desc: string; needsLogin: boolean };
 const LIKE_TOOL: ToolDef = { icon: "/like.png", title: "助力主播 自动点赞", desc: "为关注主播自动批量点赞", needsLogin: true };
 const LOTTERY_TOOL: ToolDef = { icon: "/tianxuan.png", title: "自动抢天选和红包", desc: "指定直播间，自动抢天选福袋和红包", needsLogin: true };
+const BATCH_UNFOLLOW_TOOL: ToolDef = { icon: "👋", title: "批量取关", desc: "管理关注列表，批量取关今日/近期/非互粉等关注", needsLogin: true };
 const FANS_CLEAN_TOOL: ToolDef = { icon: "🧹", title: "粉丝清理", desc: "管理粉丝列表，一键清理非互关粉丝或批量移除指定粉丝", needsLogin: true };
 const MEDAL_CLEAN_TOOL: ToolDef = { icon: "/fans-icon.png", title: "粉丝牌清理", desc: "管理粉丝勋章，批量清理粉丝牌，不用读秒等待", needsLogin: true };
 /** 粉丝牌「按等级选择」全量拉分页的安全上限（接口每页 10 条，即最多 1000 个粉丝牌） */
 const MEDALS_MAX_PAGES = 100;
+/** 关注列表全量拉分页的安全上限（接口每页 50 条，即最多 20000 个关注） */
+const FOLLOWINGS_MAX_PAGES = 400;
 /** 帮助页「数据补全丨数据备份丨数据导入」卡片暂时屏蔽（后续开放改回 false 即可恢复） */
 const DATA_BACKUP_IMPORT_DISABLED = true;
 const REVIVE_SHOT_TOOL: ToolDef = { icon: "📸", title: "复活曲截图", desc: "复活曲倒计时投屏 + 自动截图，直播多人局必备工具", needsLogin: false };
@@ -628,7 +632,7 @@ function saveYearVipConfig(
 /** 帮助页「工具」区保留的卡片 */
 const HELP_TOOLS: ToolDef[] = [LIKE_TOOL, LOTTERY_TOOL];
 /** 移到「粉丝」页「其他」tab（天选红包卡片上方）的卡片 */
-const FANS_TOOLS: ToolDef[] = [FANS_CLEAN_TOOL, MEDAL_CLEAN_TOOL];
+const FANS_TOOLS: ToolDef[] = [BATCH_UNFOLLOW_TOOL, FANS_CLEAN_TOOL, MEDAL_CLEAN_TOOL];
 /** 移到「主播」页「其他」tab（活动素材下载下方）的卡片 */
 const ANCHOR_TOOLS: ToolDef[] = [REVIVE_SHOT_TOOL, MEDICAL_TOOL];
 
@@ -756,7 +760,7 @@ export default function HomePage() {
   const [anchorFaces, setAnchorFaces] = useState<Record<number, string>>({});
   const [authError, setAuthError] = useState<string | null>(null);
   const [activeModule, setActiveModule] = useState<"revenue" | "anchor" | "screenshot" | "pending">("revenue");
-  const [toolsPage, setToolsPage] = useState<"home" | "fans" | "medal" | "screenshot" | "medical" | "like" | "lottery">("home");
+  const [toolsPage, setToolsPage] = useState<"home" | "unfollow" | "fans" | "medal" | "screenshot" | "medical" | "like" | "lottery">("home");
   // 自动抢是否在后台运行（离开抢奖页面后仍继续，帮助页卡片据此显示绿色边框）
   const autoLotteryRunning = useAutoLotteryRunning();
   const [screenshotOpen, setScreenshotOpen] = useState(false);
@@ -965,6 +969,28 @@ export default function HomePage() {
   const [fansSelected, setFansSelected] = useState<Set<number>>(new Set());
   const [fansRemoving, setFansRemoving] = useState(false);
   const [fansMsg, setFansMsg] = useState("");
+  // 批量取关（自己的关注列表）
+  type FollowingItem = { mid: number; uname: string; face: string; attribute: number; mtime: number };
+  type FollowingOrder = "recent" | "attention";
+  type UnfollowConfirmKind = "today" | "week" | "days" | "all" | "nonmutual" | "selected";
+  const [followingsList, setFollowingsList] = useState<FollowingItem[]>([]);
+  const [followingsTotal, setFollowingsTotal] = useState(0);
+  const [followingsLoading, setFollowingsLoading] = useState(false);
+  const [followingsPn, setFollowingsPn] = useState(1);
+  const [followingsHasMore, setFollowingsHasMore] = useState(false);
+  const [followingsOrder, setFollowingsOrder] = useState<FollowingOrder>("recent");
+  const [followingsAll, setFollowingsAll] = useState<FollowingItem[] | null>(null);
+  const [followingsSelectMode, setFollowingsSelectMode] = useState(false);
+  const [followingsSelected, setFollowingsSelected] = useState<Set<number>>(new Set());
+  const [followingsRemoving, setFollowingsRemoving] = useState(false);
+  const [followingsMsg, setFollowingsMsg] = useState("");
+  const [followingsBusyText, setFollowingsBusyText] = useState("");
+  const [unfollowDaysInput, setUnfollowDaysInput] = useState("");
+  const [unfollowConfirm, setUnfollowConfirm] = useState<{
+    kind: UnfollowConfirmKind;
+    days?: number;
+    targets: number[];
+  } | null>(null);
   // 年度大会员领取B币并兑换电池：领取步骤状态
   // unknown=待检查/暂不可领 claimable=可领取 claimed=本月度已领取 not_annual=非年度大会员
   const [yearVipStatus, setYearVipStatus] = useState<"unknown" | "claimable" | "claimed" | "not_annual">("unknown");
@@ -1954,6 +1980,7 @@ export default function HomePage() {
     toolSourceModuleRef.current = activeModule;
     if (tool.title === LIKE_TOOL.title) { pushView("screenshot", "like"); loadLikeAnchors(); }
     else if (tool.title === LOTTERY_TOOL.title) { pushView("screenshot", "lottery"); }
+    else if (tool.title === BATCH_UNFOLLOW_TOOL.title) { pushView("screenshot", "unfollow"); resetFollowings(); loadFollowings(1, false, "recent"); }
     else if (tool.title === FANS_CLEAN_TOOL.title) { pushView("screenshot", "fans"); loadFans(1); }
     else if (tool.title === MEDAL_CLEAN_TOOL.title) { pushView("screenshot", "medal"); loadMedals(1); }
     else if (tool.title === MEDICAL_TOOL.title) { pushView("screenshot", "medical"); }
@@ -2967,6 +2994,284 @@ export default function HomePage() {
     }
   }
 
+  // ===== 批量取关（关注列表） =====
+
+  function resetFollowings() {
+    setFollowingsOrder("recent");
+    setFollowingsList([]);
+    setFollowingsTotal(0);
+    setFollowingsPn(1);
+    setFollowingsHasMore(false);
+    setFollowingsAll(null);
+    setFollowingsSelectMode(false);
+    setFollowingsSelected(new Set());
+    setFollowingsMsg("");
+    setFollowingsBusyText("");
+    setUnfollowDaysInput("");
+    setUnfollowConfirm(null);
+  }
+
+  async function loadFollowings(pn: number, append = false, order: FollowingOrder = followingsOrder) {
+    setFollowingsLoading(true);
+    if (!append) setFollowingsMsg("");
+    try {
+      const res = await dataFetch(`/api/tools/followings?pn=${pn}&ps=50&order=${order}`, { cache: "no-store" });
+      const data = await res.json();
+      if (data.code === -101) {
+        setFollowingsMsg(data.message);
+        return;
+      }
+      if (data.code === 0 && data.data) {
+        const list: FollowingItem[] = data.data.list || [];
+        setFollowingsList((prev) => (append ? [...prev, ...list] : list));
+        setFollowingsTotal(data.data.total);
+        setFollowingsPn(pn);
+        setFollowingsHasMore(list.length === 50);
+      } else {
+        setFollowingsMsg(data.message || "加载失败");
+      }
+    } catch {
+      setFollowingsMsg("网络错误");
+    } finally {
+      setFollowingsLoading(false);
+    }
+  }
+
+  function refreshFollowings() {
+    const order = followingsOrder;
+    setFollowingsAll(null);
+    setFollowingsSelectMode(false);
+    setFollowingsSelected(new Set());
+    setFollowingsMsg("");
+    setUnfollowConfirm(null);
+    loadFollowings(1, false, order);
+  }
+
+  function switchFollowingsOrder(order: FollowingOrder) {
+    if (order === followingsOrder) return;
+    if (followingsRemoving || followingsLoading || followingsBusyText) return;
+    setFollowingsOrder(order);
+    setFollowingsList([]);
+    setFollowingsTotal(0);
+    setFollowingsPn(1);
+    setFollowingsHasMore(false);
+    setFollowingsAll(null);
+    setFollowingsSelectMode(false);
+    setFollowingsSelected(new Set());
+    setFollowingsMsg("");
+    setUnfollowConfirm(null);
+    loadFollowings(1, false, order);
+  }
+
+  function toggleFollowingSelect(mid: number) {
+    setFollowingsSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(mid)) next.delete(mid);
+      else next.add(mid);
+      return next;
+    });
+  }
+
+  /**
+   * 拉取当前视图的全部关注（接口每页 50 条），用于「全选」和全量快捷操作。
+   * 页间以 4 并发请求并按页序拼装，进度显示在工具栏；结果缓存到 followingsAll。
+   */
+  async function loadAllFollowings(order: FollowingOrder): Promise<FollowingItem[] | null> {
+    if (followingsAll) return followingsAll;
+    setFollowingsBusyText("正在加载全部关注列表...");
+    let fatalMessage = "";
+    try {
+      const firstRes = await dataFetch(`/api/tools/followings?pn=1&ps=50&order=${order}`, { cache: "no-store" });
+      const firstData = await firstRes.json();
+      if (firstData.code !== 0 || !firstData.data) {
+        setFollowingsMsg(firstData.message || "获取关注列表失败");
+        return null;
+      }
+      const total = Number(firstData.data.total) || 0;
+      const totalPages = Math.min(FOLLOWINGS_MAX_PAGES, Math.max(1, Math.ceil(total / 50)));
+      const pages: FollowingItem[][] = [];
+      pages[0] = firstData.data.list || [];
+      if (totalPages > 1) {
+        let nextPage = 2;
+        let donePages = 1;
+        setFollowingsBusyText(`正在加载全部关注列表 1/${totalPages}`);
+        const worker = async () => {
+          while (true) {
+            const pn = nextPage++;
+            if (pn > totalPages) break;
+            let pageData: { code: number; message?: string; data?: { list?: FollowingItem[] } } | null = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                if (attempt > 0) await new Promise((r) => setTimeout(r, 400));
+                const res = await dataFetch(`/api/tools/followings?pn=${pn}&ps=50&order=${order}`, { cache: "no-store" });
+                const data = await res.json();
+                if (data.code === 0 && data.data) {
+                  pageData = data;
+                  break;
+                }
+                if (data.code === -101) {
+                  fatalMessage = data.message || "登录凭证已失效";
+                  throw new Error("fatal");
+                }
+              } catch (err) {
+                if (err instanceof Error && err.message === "fatal") throw err;
+              }
+            }
+            if (!pageData) throw new Error("page failed");
+            pages[pn - 1] = pageData.data?.list || [];
+            donePages++;
+            setFollowingsBusyText(`正在加载全部关注列表 ${donePages}/${totalPages}`);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, totalPages - 1) }, worker));
+      }
+      const all = pages.flat();
+      setFollowingsAll(all);
+      setFollowingsTotal(total || all.length);
+      return all;
+    } catch {
+      setFollowingsMsg(fatalMessage || "加载全部关注列表失败，请重试");
+      return null;
+    } finally {
+      setFollowingsBusyText("");
+    }
+  }
+
+  async function toggleSelectAllFollowings() {
+    if (followingsRemoving || followingsLoading || followingsBusyText) return;
+    if (followingsAll && followingsAll.length > 0 && followingsSelected.size === followingsAll.length) {
+      setFollowingsSelected(new Set());
+      return;
+    }
+    const all = followingsAll ?? (await loadAllFollowings(followingsOrder));
+    if (!all) return;
+    setFollowingsSelected(new Set(all.map((f) => f.mid)));
+  }
+
+  /** 按关注时间阈值筛选（用「最近关注」倒序分页，到达阈值即可提前停止，无需拉全量） */
+  async function collectFollowingsSince(threshold: number): Promise<FollowingItem[] | null> {
+    setFollowingsBusyText("正在筛选关注列表...");
+    try {
+      const result: FollowingItem[] = [];
+      for (let pn = 1; pn <= FOLLOWINGS_MAX_PAGES; pn++) {
+        if (pn > 1) setFollowingsBusyText(`正在筛选关注列表... 第${pn}页`);
+        const res = await dataFetch(`/api/tools/followings?pn=${pn}&ps=50&order=recent`, { cache: "no-store" });
+        const data = await res.json();
+        if (data.code !== 0 || !data.data) {
+          setFollowingsMsg(data.message || "获取关注列表失败");
+          return null;
+        }
+        const list: FollowingItem[] = data.data.list || [];
+        for (const f of list) {
+          if (f.mtime >= threshold) result.push(f);
+        }
+        // 列表按关注时间倒序，本页最后一条已早于阈值则后续页无需再取
+        if (list.length < 50 || list[list.length - 1].mtime < threshold) break;
+      }
+      return result;
+    } catch {
+      setFollowingsMsg("网络错误");
+      return null;
+    } finally {
+      setFollowingsBusyText("");
+    }
+  }
+
+  async function prepareUnfollow(kind: UnfollowConfirmKind) {
+    if (followingsRemoving || followingsLoading || followingsBusyText) return;
+    setFollowingsMsg("");
+    let targets: number[] = [];
+    let days: number | undefined;
+
+    if (kind === "selected") {
+      targets = Array.from(followingsSelected);
+    } else if (kind === "today" || kind === "week" || kind === "days") {
+      if (kind === "today") {
+        const start = new Date();
+        start.setHours(0, 0, 0, 0);
+        const list = await collectFollowingsSince(Math.floor(start.getTime() / 1000));
+        if (!list) return;
+        targets = list.map((f) => f.mid);
+      } else if (kind === "week") {
+        const list = await collectFollowingsSince(Math.floor((Date.now() - 7 * 24 * 3600 * 1000) / 1000));
+        if (!list) return;
+        targets = list.map((f) => f.mid);
+      } else {
+        const n = Number(unfollowDaysInput);
+        if (!Number.isInteger(n) || n < 1) {
+          setFollowingsMsg("请输入有效的天数");
+          return;
+        }
+        days = n;
+        const list = await collectFollowingsSince(Math.floor((Date.now() - n * 24 * 3600 * 1000) / 1000));
+        if (!list) return;
+        targets = list.map((f) => f.mid);
+      }
+    } else {
+      const all = followingsAll ?? (await loadAllFollowings(followingsOrder));
+      if (!all) return;
+      if (kind === "all") {
+        targets = all.map((f) => f.mid);
+      } else {
+        // attribute 6=互粉（bit 4 表示对方也关注了我），非互粉取未置位项
+        targets = all.filter((f) => (f.attribute & 0x04) === 0).map((f) => f.mid);
+      }
+    }
+
+    if (targets.length === 0) {
+      setFollowingsMsg(kind === "today" ? "今日没有新关注的 UP" : "没有符合条件的关注");
+      return;
+    }
+    setUnfollowConfirm({ kind, days, targets });
+  }
+
+  async function unfollowUsers(fids: number[]) {
+    if (fids.length === 0) return;
+    setFollowingsRemoving(true);
+    setFollowingsBusyText(`正在取关 ${fids.length} 位 UP...`);
+    setFollowingsMsg("");
+    try {
+      const res = await dataFetch("/api/tools/unfollow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fids }),
+      });
+      const data = await res.json();
+      if (data.code === 0 && Array.isArray(data.data)) {
+        const successFids = new Set<number>();
+        const errors: string[] = [];
+        const nameMap = new Map<number, string>();
+        for (const f of followingsList) nameMap.set(f.mid, f.uname);
+        for (const f of followingsAll || []) nameMap.set(f.mid, f.uname);
+        for (const r of data.data) {
+          if (r.success) {
+            successFids.add(r.fid);
+          } else {
+            errors.push(`${nameMap.get(r.fid) || r.fid}: ${r.message}`);
+          }
+        }
+        setFollowingsList((prev) => prev.filter((f) => !successFids.has(f.mid)));
+        setFollowingsAll((prev) => (prev ? prev.filter((f) => !successFids.has(f.mid)) : prev));
+        setFollowingsTotal((prev) => Math.max(0, prev - successFids.size));
+        setFollowingsSelected(new Set());
+        if (errors.length > 0) {
+          setFollowingsMsg(
+            `已取关 ${successFids.size}/${fids.length}，失败: ${errors.slice(0, 3).join("; ")}${errors.length > 3 ? `等${errors.length}个` : ""}`,
+          );
+        } else {
+          setFollowingsMsg(`已取关 ${successFids.size} 位 UP`);
+        }
+      } else {
+        setFollowingsMsg(data.message || "操作失败");
+      }
+    } catch {
+      setFollowingsMsg("网络错误");
+    } finally {
+      setFollowingsRemoving(false);
+      setFollowingsBusyText("");
+    }
+  }
+
   async function loadMedals(page: number, append = false) {
     setMedalsLoading(true);
     try {
@@ -3925,7 +4230,7 @@ export default function HomePage() {
             "');}catch(e){}})();",
         }}
       />
-      {/* PC 端自定义窗口标题栏（仅 Tauri 桌面环境显示）：含置顶 / 最小化 / 最大化 / 关闭 */}
+      {/* PC 端自定义窗口标题栏（仅 Tauri 桌面环境显示）：含刷新 / 置顶 / 最小化 / 关闭 */}
       <WindowTitleBar />
       {/* 热更新已就绪提示条：冷启动后台已下载+激活新内容（页面仍是旧资源），点击立即刷新生效。
           不自动刷新，避免打断用户当前操作 */}
@@ -5098,6 +5403,240 @@ export default function HomePage() {
                 </div>
               </div>,
               document.body
+            )}
+
+            {/* 批量取关 */}
+            {activeModule === "screenshot" && toolsPage === "unfollow" && (
+              <div className="space-y-3">
+                {/* 返回 + 操作栏 */}
+                <div className="flex items-center gap-4">
+                  <button onClick={() => { pushView(toolSourceModuleRef.current, "home"); resetFollowings(); }} className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 -ml-1 text-sm text-black/60 hover:bg-black/5 hover:text-black/90 transition active:scale-95">
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
+                    返回
+                  </button>
+                  <span className="text-sm font-semibold">批量取关</span>
+                  <InfoHint text="如果只想保留最常看的几位主播，选择[最常访问]➡️选择➡️全选➡️剔除最常看的主播➡️取关" />
+                  {followingsTotal > 0 && <span className="text-xs text-black/40">共 {followingsTotal} 个关注</span>}
+                  <div className="ml-auto flex items-center gap-2">
+                    <button onClick={refreshFollowings} disabled={followingsLoading || followingsRemoving || !!followingsBusyText} className="shrink-0 rounded-full border border-black/15 px-3 py-1 text-xs text-black/60 hover:bg-gray-50 transition disabled:opacity-50">
+                      <svg className={`w-3.5 h-3.5 inline-block mr-0.5 ${followingsLoading ? "animate-spin" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                      {followingsLoading ? "刷新中..." : "刷新"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 视图切换：最近关注 / 最常访问 */}
+                <div className="flex items-center gap-3">
+                  <div className="inline-flex rounded-lg bg-black/5 p-0.5">
+                    <button
+                      onClick={() => switchFollowingsOrder("recent")}
+                      disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition disabled:opacity-50 ${followingsOrder === "recent" ? "bg-white text-black/80 shadow-sm" : "text-black/45 hover:text-black/70"}`}
+                    >
+                      最近关注
+                    </button>
+                    <button
+                      onClick={() => switchFollowingsOrder("attention")}
+                      disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition disabled:opacity-50 ${followingsOrder === "attention" ? "bg-white text-black/80 shadow-sm" : "text-black/45 hover:text-black/70"}`}
+                    >
+                      最常访问
+                    </button>
+                  </div>
+                  {followingsMsg ? (
+                    <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#e74c3c]">{followingsMsg}</span>
+                  ) : followingsBusyText ? (
+                    <span className="min-w-0 flex-1 text-xs text-black/45">{followingsBusyText}</span>
+                  ) : null}
+                </div>
+
+                {/* 快捷操作 */}
+                {followingsTotal > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => prepareUnfollow("today")}
+                      disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                      className="rounded-lg bg-[#e74c3c] px-3 py-1.5 text-xs text-white font-medium hover:opacity-90 transition disabled:opacity-50"
+                    >
+                      取关今日
+                    </button>
+                    <button
+                      onClick={() => prepareUnfollow("week")}
+                      disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                      className="rounded-lg bg-[#e74c3c] px-3 py-1.5 text-xs text-white font-medium hover:opacity-90 transition disabled:opacity-50"
+                    >
+                      取关1周内
+                    </button>
+                    <div className="flex items-center gap-1.5 rounded-lg border border-black/15 bg-white px-2.5 py-1 text-xs text-black/70">
+                      <button
+                        onClick={() => prepareUnfollow("days")}
+                        disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                        className="rounded border border-[#e74c3c]/30 bg-[#e74c3c]/5 px-2 py-0.5 text-xs text-[#e74c3c] font-medium hover:bg-[#e74c3c]/10 transition disabled:opacity-50"
+                      >
+                        取关
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        inputMode="numeric"
+                        value={unfollowDaysInput}
+                        onChange={(e) => setUnfollowDaysInput(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") prepareUnfollow("days"); }}
+                        disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                        placeholder="30"
+                        className="w-9 rounded border border-black/10 px-1 py-0.5 text-center text-xs appearance-none [-moz-appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:outline-none focus:border-black/30 disabled:opacity-50"
+                      />
+                      <span>天内</span>
+                    </div>
+                    <button
+                      onClick={() => prepareUnfollow("all")}
+                      disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                      className="rounded-lg bg-[#e74c3c] px-3 py-1.5 text-xs text-white font-medium hover:opacity-90 transition disabled:opacity-50"
+                    >
+                      全部取关
+                    </button>
+                    <button
+                      onClick={() => prepareUnfollow("nonmutual")}
+                      disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                      className="rounded-lg bg-[#e67e22] px-3 py-1.5 text-xs text-white font-medium hover:opacity-90 transition disabled:opacity-50"
+                    >
+                      取关非互粉
+                    </button>
+                    <button
+                      onClick={() => { setFollowingsSelectMode(!followingsSelectMode); setFollowingsSelected(new Set()); }}
+                      disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${followingsSelectMode ? "bg-black/10 text-black/60" : "bg-black/5 text-black/50 hover:bg-black/10"}`}
+                    >
+                      {followingsSelectMode ? "取消选择" : "选择"}
+                    </button>
+                    {followingsSelectMode && (
+                      <>
+                        <button
+                          onClick={() => toggleSelectAllFollowings()}
+                          disabled={followingsRemoving || followingsLoading || !!followingsBusyText}
+                          className="rounded-lg bg-black/5 px-3 py-1.5 text-xs text-black/50 font-medium hover:bg-black/10 transition disabled:opacity-50"
+                        >
+                          {followingsAll && followingsAll.length > 0 && followingsSelected.size === followingsAll.length ? "取消全选" : "全选"}
+                        </button>
+                        <button
+                          onClick={() => prepareUnfollow("selected")}
+                          disabled={followingsRemoving || followingsSelected.size === 0}
+                          className="rounded-lg bg-[#e74c3c] px-3 py-1.5 text-xs text-white font-medium hover:opacity-90 transition disabled:opacity-50"
+                        >
+                          {followingsRemoving ? "处理中..." : `取关 ${followingsSelected.size > 0 ? `(${followingsSelected.size})` : ""}`}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* 批量取关确认弹窗 */}
+                {unfollowConfirm && createPortal(
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={() => setUnfollowConfirm(null)}>
+                    <div className="rounded-xl border border-black/10 bg-white p-5 shadow-xl w-[320px] mx-4" onClick={(e) => e.stopPropagation()}>
+                      <div className="mb-4">
+                        <h3 className="text-base font-semibold text-[#e74c3c] text-center">
+                          {unfollowConfirm.kind === "all"
+                            ? "⚠️ 确认取关全部关注？"
+                            : unfollowConfirm.kind === "nonmutual"
+                              ? "⚠️ 确认取关非互粉 UP？"
+                              : unfollowConfirm.kind === "today"
+                                ? "⚠️ 确认取关今日关注的 UP？"
+                                : unfollowConfirm.kind === "week"
+                                  ? "⚠️ 确认取关1周内关注的 UP？"
+                                  : unfollowConfirm.kind === "days"
+                                    ? `⚠️ 确认取关 ${unfollowConfirm.days} 天内关注的 UP？`
+                                    : "⚠️ 确认取关选中的 UP？"}
+                        </h3>
+                        <p className="mt-3 text-sm text-black/70 leading-relaxed">
+                          {unfollowConfirm.kind === "all"
+                            ? `这个操作会取关你的全部 ${unfollowConfirm.targets.length} 个关注，危险操作，谨慎！`
+                            : unfollowConfirm.kind === "nonmutual"
+                              ? `这个操作会取关所有未互粉的 ${unfollowConfirm.targets.length} 位 UP 主，取关后不可撤销，谨慎操作`
+                              : unfollowConfirm.kind === "today"
+                                ? `这个操作会取关今日关注的 ${unfollowConfirm.targets.length} 位 UP 主，取关后不可撤销，谨慎操作`
+                                : unfollowConfirm.kind === "week"
+                                  ? `这个操作会取关1周内关注的 ${unfollowConfirm.targets.length} 位 UP 主，取关后不可撤销，谨慎操作`
+                                  : unfollowConfirm.kind === "days"
+                                    ? `这个操作会取关最近 ${unfollowConfirm.days} 天内关注的 ${unfollowConfirm.targets.length} 位 UP 主，取关后不可撤销，谨慎操作`
+                                    : `这个操作会取关选中的 ${unfollowConfirm.targets.length} 位 UP 主，取关后不可撤销，谨慎操作`}
+                        </p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => {
+                            const targets = unfollowConfirm.targets;
+                            setUnfollowConfirm(null);
+                            unfollowUsers(targets);
+                          }}
+                          className="flex-1 rounded-lg bg-[#e74c3c] py-2.5 text-sm text-white font-semibold hover:opacity-90 transition"
+                        >
+                          确认取关
+                        </button>
+                        <button
+                          onClick={() => setUnfollowConfirm(null)}
+                          className="flex-1 rounded-lg border border-black/10 py-2.5 text-sm text-black/60 hover:bg-gray-50 transition"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  </div>,
+                  document.body
+                )}
+
+                {/* 关注列表 */}
+                {followingsLoading && followingsList.length === 0 ? (
+                  <div className="rounded-xl border border-black/10 bg-white/80 p-8 text-center text-sm text-black/35">加载中...</div>
+                ) : followingsList.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {followingsList.map((f) => {
+                      // attribute 6=互粉（bit 4 表示对方也关注了我）
+                      const isMutual = (f.attribute & 0x04) !== 0;
+                      const isSelected = followingsSelected.has(f.mid);
+                      return (
+                        <div
+                          key={f.mid}
+                          onClick={() => followingsSelectMode && toggleFollowingSelect(f.mid)}
+                          className={`flex items-center gap-3 rounded-lg border p-2.5 transition ${followingsSelectMode ? "cursor-pointer" : ""} ${isSelected ? "border-[#e74c3c] bg-red-50" : "border-black/10 bg-white"}`}
+                        >
+                          {followingsSelectMode && (
+                            <div className={`w-4 h-4 rounded border flex-shrink-0 flex items-center justify-center ${isSelected ? "bg-[#e74c3c] border-[#e74c3c]" : "border-black/20"}`}>
+                              {isSelected && <svg className="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>}
+                            </div>
+                          )}
+                          <img src={fixImageUrl(f.face)} alt="" className="w-9 h-9 rounded-full flex-shrink-0" />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-sm font-medium truncate">{f.uname}</span>
+                              {isMutual && <span className="text-[10px] text-[#00a1d6] bg-[#00a1d6]/10 px-1 rounded">互粉</span>}
+                            </div>
+                            <div className="text-[10px] text-black/35">关注于 {new Date(f.mtime * 1000).toLocaleDateString("zh-CN")}</div>
+                          </div>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); unfollowUsers([f.mid]); }}
+                            disabled={followingsRemoving}
+                            className="ml-auto flex-shrink-0 rounded-md border border-[#e74c3c]/30 bg-[#e74c3c]/5 px-2 py-1 text-[10px] text-[#e74c3c] font-medium hover:bg-[#e74c3c]/10 transition disabled:opacity-50"
+                          >
+                            取关
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {followingsHasMore && (
+                      <button
+                        onClick={() => loadFollowings(followingsPn + 1, true, followingsOrder)}
+                        disabled={followingsLoading || followingsRemoving}
+                        className="w-full rounded-lg border border-black/10 bg-white py-2 text-xs text-black/50 hover:bg-black/5 transition disabled:opacity-50"
+                      >
+                        {followingsLoading ? "加载中..." : "加载更多"}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  !followingsMsg && <div className="rounded-xl border border-black/10 bg-white/80 p-8 text-center text-sm text-black/35">点击上方按钮加载关注列表</div>
+                )}
+              </div>
             )}
 
             {/* 粉丝清理 */}

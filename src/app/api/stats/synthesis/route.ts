@@ -10,7 +10,8 @@ import {
   type SynthesisActivityStats,
 } from "@/lib/gift-db";
 import { readPayRecords, getAccumulatedTianxuanGiftIds } from "@/lib/user-data";
-import { getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
+import { buildLuckyGiftNames, getEffectiveRedPocketGifts } from "@/lib/red-pocket-gifts";
+import { ensureGiftCatalogLoaded } from "@/lib/gift-catalog";
 import type { SynthesisActivityConfig } from "@/lib/config";
 import { getEffectiveSynthesisConfig } from "@/lib/config-override";
 import { isOffline } from "@/lib/offline";
@@ -118,10 +119,14 @@ export async function GET(request: Request) {
     const effectiveSynthConfig = await getEffectiveSynthesisConfig();
     // 天选/红包礼物在消费记录方式下同样需要排除（产物可能与其重合）
     const excludedGiftIds = new Set<number>([...tianxuanGiftIds, ...redPocketGiftIds]);
+    // 同名礼物可能有多个 gift_id（包裹版/正常版并存），除 id 外再按礼物名称排除，
+    // 覆盖 admin 列表/天选累积里未收录的 gift_id（本地读礼物目录，不联网）
+    await ensureGiftCatalogLoaded({ allowNetwork: false });
+    const excludedGiftNames = buildLuckyGiftNames(redPocketGiftList, tianxuanGiftList, tianxuanGiftIds);
     for (const activity of effectiveSynthConfig.current_activity) {
       console.log(`[SynthesisStats] 处理活动: ${activity.id}`);
       try {
-        const profit = calcPayRecordActivityProfit(records, activity, excludedGiftIds, bagGifts);
+        const profit = calcPayRecordActivityProfit(records, activity, excludedGiftIds, bagGifts, excludedGiftNames);
         console.log(`[SynthesisStats] 消费记录方式盈亏: totalSpent=${profit.totalSpent}, totalEarned=${profit.totalEarned}, profit=${profit.profit}, synthesisCount=${profit.synthesisCount}, giftCount=${profit.giftList.length}, anchorCount=${profit.anchors.length}`);
 
         // 活动图标：优先取配置中最后一个产物的礼物图标（依次查包裹、产物列表），找不到再回退其他产物
@@ -184,7 +189,7 @@ export async function GET(request: Request) {
     const allProductNames = Array.from(
       new Set(effectiveSynthConfig.current_activity.flatMap((a) => a.products || [])),
     );
-    historical = calcHistoricalSynthesisProfit(records, tianxuanGiftIds, redPocketGiftIds, bagGifts, allProductNames);
+    historical = calcHistoricalSynthesisProfit(records, tianxuanGiftIds, redPocketGiftIds, bagGifts, allProductNames, excludedGiftNames);
 
     // 补偿历史各主播的昵称（优先用付费记录 r_uname，其次 B站API 查询结果）
     if (historical.anchorStats) {

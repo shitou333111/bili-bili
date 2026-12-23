@@ -153,6 +153,17 @@ async function dispatchNativeInner(
       const ps = Number(query.get("ps") ?? "50");
       return jsonResponse(await fetchFans(platform, pn, ps));
     }
+    case "/api/tools/followings": {
+      const { fetchFollowings } = await import("./tools-client");
+      const pn = Number(query.get("pn") ?? "1");
+      const ps = Number(query.get("ps") ?? "50");
+      const order = query.get("order") === "attention" ? "attention" : "recent";
+      return jsonResponse(await fetchFollowings(platform, pn, ps, order));
+    }
+    case "/api/tools/unfollow": {
+      const { unfollowUsers } = await import("./tools-client");
+      return jsonResponse(await unfollowUsers(platform, (parseBody(init) as { fids: number[] }) ?? { fids: [] }));
+    }
     case "/api/tools/medals": {
       const { fetchMedals } = await import("./tools-client");
       const page = Number(query.get("page") ?? "1");
@@ -279,9 +290,12 @@ export async function dataFetch(
     // 对此类长任务放宽到 30 分钟（5 万条消费记录 ≈ 1000 页 × 1s ≈ 17 分钟），其余请求保持 6 秒快速失败。
     const isLongPull =
       (pathname === "/api/revenue/pay-record" && query.get("fast") !== "1") ||
-      (pathname === "/api/anchor/gifts" && (query.get("probe") === "true" || query.get("refresh") === "true"));
+      (pathname === "/api/anchor/gifts" && (query.get("probe") === "true" || query.get("refresh") === "true")) ||
+      pathname === "/api/tools/unfollow";
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), isLongPull ? 30 * 60 * 1000 : 6000);
+    // 批量取关可能一次处理数千个关注（每个间隔 500ms），放宽到 2 小时避免请求被提前中止
+    const timeoutMs = pathname === "/api/tools/unfollow" ? 2 * 60 * 60 * 1000 : isLongPull ? 30 * 60 * 1000 : 6000;
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     // WEB 端长任务没有原生进度回调：服务端把每页进度写进内存表（pay-record-progress），
     // 这里生成 ticket 随主请求带上，并每秒轮询进度接口转发给调用方，
     // 使 WEB 端的进度文案/进度条与 Tauri 端完全一致。
