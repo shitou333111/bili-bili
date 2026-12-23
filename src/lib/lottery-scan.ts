@@ -21,7 +21,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { fetchBilibiliJson, getBuvidCookie } from "./bilibili/client";
 import { ensureGiftCatalogLoaded, getGiftList, getGiftPrice } from "./gift-catalog";
-import { fetchRoomInfoByUid } from "./bili-room";
+import { fetchRoomInfoByUid, fetchUserCardByUid } from "./bili-room";
 import { md5 } from "./md5";
 
 const STATE_DIR = path.join(process.cwd(), ".data");
@@ -619,6 +619,37 @@ async function anonCookie(): Promise<string | undefined> {
   return buvid || undefined;
 }
 
+/**
+ * 扫描账号凭证（buvid + 登录 Cookie）。机房 IP 上匿名接口经常被风控（-352/-412），
+ * 带登录凭证的请求可正常返回，作为匿名请求失败时的兜底。
+ */
+async function lookupAccountCookie(): Promise<string | undefined> {
+  const account = engine().config.account;
+  if (!account?.cookie) return undefined;
+  const buvid = await getBuvidCookie().catch(() => "");
+  return buvid ? `${buvid}; ${account.cookie}` : account.cookie;
+}
+
+/** 匿名请求，失败（null 或非 0 码）时用扫描账号凭证重试一次 */
+async function biliGetWithFallback<T>(url: string): Promise<BiliResponse<T> | null> {
+  const first = await biliGet<T>(url, await anonCookie());
+  if (first && first.code === 0) return first;
+  const cookie = await lookupAccountCookie();
+  if (!cookie) return first;
+  const retry = await biliGet<T>(url, cookie);
+  return retry && retry.code === 0 ? retry : (retry ?? first);
+}
+
+/** 查询直播间信息：匿名失败时用扫描账号凭证重试 */
+async function fetchRoomInfoSafe(uid: number) {
+  const anon = await fetchRoomInfoByUid(uid);
+  if (anon.ok && anon.room) return anon;
+  const cookie = await lookupAccountCookie();
+  if (!cookie) return anon;
+  const retry = await fetchRoomInfoByUid(uid, cookie);
+  return retry.ok && retry.room ? retry : anon;
+}
+
 // ----- 天选检测 -----
 
 type LotteryAnchor = {
@@ -935,7 +966,7 @@ async function fetchRedPacketPlaza(url: string, force = false): Promise<PlazaRed
   if (!force && plazaCache && plazaCache.url === url && Date.now() - plazaCache.at < PLAZA_CACHE_TTL_MS) {
     return plazaCache.items;
   }
-  const res = await biliGet<{ list?: PlazaRedPacket[] }>(url, await anonCookie());
+  const res = await biliGetWithFallback<{ list?: PlazaRedPacket[] }>(url);
   if (!res || res.code !== 0) {
     plazaFail.streak += 1;
     const now = Date.now();
@@ -958,22 +989,29 @@ async function fetchRedPacketPlaza(url: string, force = false): Promise<PlazaRed
 
 const plazaRoomInfoCache = new Map<
   number,
-  { uid: number; uname: string; face: string; title: string; ts: number }
+  { uid: number; uname: string; face: string; title: string; ts: number; resolved: boolean }
 >();
 const PLAZA_ROOM_INFO_TTL_MS = 10 * 60 * 1000;
+/** 未解析出昵称/头像时的短缓存：避免风控恢复后仍长时间显示兜底 UID */
+const PLAZA_ROOM_INFO_RETRY_MS = 30 * 1000;
 
-/** 广场只给 room_id/ruid，主播名/头像需要补查（缓存 10 分钟，避免高频循环重复请求） */
+/** 广场只给 room_id/ruid，主播名/头像需要补查（成功缓存 10 分钟；失败仅缓存 30 秒，尽快重试） */
 async function plazaScanRoom(roomId: number, uid: number): Promise<ScanRoom> {
   const hit = plazaRoomInfoCache.get(roomId);
-  let info = hit && Date.now() - hit.ts < PLAZA_ROOM_INFO_TTL_MS ? hit : null;
+  const ttl = hit?.resolved ? PLAZA_ROOM_INFO_TTL_MS : PLAZA_ROOM_INFO_RETRY_MS;
+  let info = hit && Date.now() - hit.ts < ttl ? hit : null;
   if (!info) {
     const resolved = uid > 0 ? await resolveRoomByUid(uid).catch(() => null) : null;
+    const uname = resolved?.uname || (uid > 0 ? `UID${uid}` : `#${roomId}`);
+    const face = resolved?.face || "";
     info = {
       uid,
-      uname: resolved?.uname || (uid > 0 ? `UID${uid}` : `#${roomId}`),
-      face: resolved?.face || "",
+      uname,
+      face,
       title: resolved?.title || "",
       ts: Date.now(),
+      // 拿到真实昵称/头像才算解析成功；兜底 UID 或空头像都视为失败，短缓存后重试
+      resolved: !!resolved?.uname && !/^UID\d+$/.test(resolved.uname) && !!face,
     };
     plazaRoomInfoCache.set(roomId, info);
   }
@@ -1073,7 +1111,7 @@ type RoomListEntry = {
 async function fetchHotRankRooms(): Promise<ScanRoom[]> {
   const signed = await signWbi({ web_location: "444.7" });
   const url = `https://api.live.bilibili.com/xlive/web-interface/v1/index/getHotRankList?${new URLSearchParams(signed).toString()}`;
-  const res = await biliGet<{ list?: RoomListEntry[] }>(url, await anonCookie());
+  const res = await biliGetWithFallback<{ list?: RoomListEntry[] }>(url);
   if (!res || res.code !== 0) return [];
   return (res.data?.list ?? [])
     .filter((r) => num(r.roomid) > 0)
@@ -1105,7 +1143,7 @@ async function fetchHotPartitionRooms(limit: number): Promise<ScanRoom[]> {
         sort_type: "online",
       });
       const url = `https://api.live.bilibili.com/room/v1/area/getRoomList?${params.toString()}`;
-      const res = await biliGet<RoomListEntry[] | { list?: RoomListEntry[] }>(url, await anonCookie());
+      const res = await biliGetWithFallback<RoomListEntry[] | { list?: RoomListEntry[] }>(url);
       if (!res || res.code !== 0) break;
       const list = Array.isArray(res.data) ? res.data : (res.data?.list ?? []);
       if (list.length === 0) break;
@@ -1133,22 +1171,24 @@ async function fetchHotPartitionRooms(limit: number): Promise<ScanRoom[]> {
   return out;
 }
 
-/** 通过 UID 查询直播间信息（公开接口，无需登录；主接口被风控时自动走兜底） */
+/** 通过 UID 查询直播间信息（公开接口，无需登录；匿名被风控时用扫描账号凭证兜底，名片多接口兜底） */
 export async function resolveRoomByUid(uid: number): Promise<{ roomid: number; uname: string; face: string; title: string; live: boolean } | null> {
-  const { ok, room } = await fetchRoomInfoByUid(uid);
+  const { ok, room } = await fetchRoomInfoSafe(uid);
   if (!ok || !room || room.roomId <= 0) return null;
   const roomid = room.roomId;
   const live = room.liveStatus === 1;
-  let uname = room.uname || `UID${uid}`;
-  let face = "";
-  const card = await biliGet<{ uname?: string; face?: string }>(
-    `https://api.live.bilibili.com/live_user/v1/card/card_up?uid=${uid}&browser=0`,
-    await anonCookie(),
-  );
-  if (card?.code === 0 && card.data) {
-    uname = card.data.uname || uname;
-    face = fixFaceUrl(card.data.face ?? "");
+  let uname = room.uname || "";
+  let face = fixFaceUrl(room.face ?? "");
+  if (!uname || !face) {
+    // 名片接口：匿名 → 扫描账号凭证依次兜底（机房 IP 匿名请求常被风控，表现为只显示 UID、无头像）
+    // 传扫描账号原始 Cookie（bili-room 内部会自行拼接 buvid 设备指纹）
+    const card = await fetchUserCardByUid(uid, engine().config.account?.cookie).catch(() => null);
+    if (card) {
+      if (!uname) uname = card.uname;
+      if (!face) face = fixFaceUrl(card.face);
+    }
   }
+  if (!uname) uname = `UID${uid}`;
   return { roomid, uname, face, title: room.title, live };
 }
 
@@ -1159,14 +1199,14 @@ async function collectHistoryRooms(): Promise<ScanRoom[]> {
   const now = Date.now();
   // 近年热度高的优先收集（单轮房间数有上限，冷门直播间可能轮不到）
   for (const h of [...e.history].sort((a, b) => effectiveHot(b, now) - effectiveHot(a, now))) {
-    const { ok, room } = await fetchRoomInfoByUid(h.uid);
+    const { ok, room } = await fetchRoomInfoSafe(h.uid);
     if (!ok || !room) continue;
     if (room.liveStatus !== 1) continue;
     out.push({
       roomid: room.roomId || h.roomid,
       uid: h.uid,
       uname: room.uname || h.uname || `UID${h.uid}`,
-      face: h.face,
+      face: room.face ? fixFaceUrl(room.face) : h.face,
       title: room.title,
       source: "history",
     });
@@ -1261,8 +1301,11 @@ function recordHistoryRedPacket(room: ScanRoom, lots: { lotId: number; value?: n
     entry.lastAt = now;
     entry.roomid = room.roomid;
     entry.uid = room.uid || entry.uid;
-    entry.uname = room.uname || entry.uname;
-    entry.face = room.face || entry.face;
+    // 只用真实昵称/头像覆盖历史记录：兜底 UID 占位符不能把之前解析好的昵称冲掉
+    if (room.uname && !/^UID\d+$/.test(room.uname) && !room.uname.startsWith("#")) {
+      entry.uname = room.uname;
+    }
+    if (room.face) entry.face = room.face;
     entry.lastLotIds = [...entry.lastLotIds, lotId].slice(-50);
   }
   pruneHistory();
