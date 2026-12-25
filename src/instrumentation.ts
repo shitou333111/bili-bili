@@ -13,12 +13,21 @@ export async function register() {
   } catch (err) {
     console.error("[bao] 启动飘屏监听失败", err);
   }
+  try {
+    const { ensureMedicalGuard } = await import("./lib/bao/medical-guard");
+    await ensureMedicalGuard();
+  } catch (err) {
+    console.error("[medical-guard] 启动医药费守护提醒失败", err);
+  }
   // 自愈看门狗：启动阶段任何瞬时失败（磁盘、热更新时的模块状态等）都不能让监听永久停摆。
   // ensureStarted 成功后是空操作；失败则每 60 秒重试一次。
   const watchdog = setInterval(() => {
     void import("./lib/bao/service")
       .then(({ ensureBaoService }) => ensureBaoService())
       .catch((err) => console.error("[bao] 监听自愈重试失败", err));
+    void import("./lib/bao/medical-guard")
+      .then(({ ensureMedicalGuard }) => ensureMedicalGuard())
+      .catch((err) => console.error("[medical-guard] 自愈重试失败", err));
   }, 60_000) as unknown as { unref?: () => void };
   watchdog.unref?.();
   try {

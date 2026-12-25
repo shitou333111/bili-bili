@@ -9,6 +9,7 @@ import SafeAreaStyler from "@/components/SafeAreaStyler";
 import WindowTitleBar from "@/components/WindowTitleBar";
 import LotteryScanAdmin from "@/components/LotteryScanAdmin";
 import BaoListenerAdmin from "@/components/BaoListenerAdmin";
+import MedicalGuardAdmin from "@/components/MedicalGuardAdmin";
 import MusicAccountAdmin from "@/components/MusicAccountAdmin";
 
 
@@ -2590,6 +2591,9 @@ export default function AdminPage() {
 
         {/* bao 飘屏监听：监听账号（主账号/备用）与数据异常时间段 */}
         <BaoListenerAdmin />
+
+        {/* 医药费守护提醒：监听指定主播的多人接力 PK，需要抢医药费时 Bark 提醒 */}
+        <MedicalGuardAdmin />
 
         {/* 点歌听「软件内播放」：服务器音乐账号（扫码登录） */}
         <MusicAccountAdmin />

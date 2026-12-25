@@ -95,6 +95,14 @@ const KIND_TEXT: Record<BaoAnomalyWindow["kind"], string> = {
   silent: "收不到飘屏",
 };
 
+const NOTIFY_EVENT_TEXT: Record<string, string> = {
+  account_invalid: "账号失效",
+  anonymous: "回退匿名",
+  login_restored: "恢复登录",
+  medical_guard: "医药费守护",
+  test: "测试",
+};
+
 /** 补录表单默认值：按北京时间取当前日期/时间 */
 const BJ_DAY_FMT = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Shanghai",
@@ -147,6 +155,10 @@ export default function BaoListenerAdmin() {
   /** 屏蔽用户/主播 */
   const [blockKind, setBlockKind] = useState<"user" | "anchor">("user");
   const [blockUid, setBlockUid] = useState("");
+  /** 失效推送（Bark）编辑态 */
+  const [notifyKeyInput, setNotifyKeyInput] = useState("");
+  const [notifyServerDraft, setNotifyServerDraft] = useState("");
+  const [notifyServerDirty, setNotifyServerDirty] = useState(false);
 
   /**
    * 记录本机「监听账号」名单（主账号 + 备用）。
@@ -306,6 +318,17 @@ export default function BaoListenerAdmin() {
     const ok = await post({ action: "addBlock", blockKind, uid });
     if (ok) setBlockUid("");
   }, [blockKind, blockUid, post]);
+
+  /** 添加 Bark 设备：可粘贴完整推送地址或纯设备 Key */
+  const submitNotifyKey = useCallback(async () => {
+    const key = notifyKeyInput.trim();
+    if (!key) {
+      showToast("请粘贴 Bark 推送地址或设备 Key", "error");
+      return;
+    }
+    const ok = await post({ action: "addNotifyKey", key });
+    if (ok) setNotifyKeyInput("");
+  }, [notifyKeyInput, post]);
 
   /** 取消屏蔽 */
   const removeBlock = useCallback(
@@ -813,6 +836,155 @@ export default function BaoListenerAdmin() {
                   ))}
               </div>
             )}
+          </div>
+
+          {/* 失效推送（Bark）：账号失效/回退匿名/恢复登录时推送到手机 */}
+          <div className="rounded-lg border border-black/10 p-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium">失效推送（Bark · iPhone）</span>
+              <button
+                type="button"
+                onClick={() =>
+                  void post({ action: "saveNotify", enabled: !data?.notify.enabled })
+                }
+                disabled={saving}
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] transition disabled:opacity-40 ${
+                  data?.notify.enabled
+                    ? "border-green-500/40 bg-green-500/10 text-green-600"
+                    : "border-black/10 bg-black/[0.02] text-black/50 hover:bg-black/5"
+                }`}
+              >
+                {data?.notify.enabled ? "已开启" : "已关闭"}
+              </button>
+            </div>
+            <p className="text-[10px] text-black/40">
+              监听账号凭证失效切备用、全部失效回退匿名、恢复登录态时，通过 Bark 推送到手机，方便及时手动补登账号。
+              iPhone 在 App Store 搜索「Bark」（绿色图标开源版，非安卓同名 App），打开后把首页的推送地址复制粘贴到下方即可。
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] text-black/50">服务器</span>
+              <input
+                type="text"
+                value={
+                  notifyServerDirty
+                    ? notifyServerDraft
+                    : (data?.notify.serverUrl ?? "https://api.day.app")
+                }
+                onChange={(e) => {
+                  setNotifyServerDraft(e.target.value);
+                  setNotifyServerDirty(true);
+                }}
+                placeholder="https://api.day.app"
+                className="min-w-0 flex-1 rounded border border-black/10 bg-white px-2 py-1 text-[10px] text-black/70 outline-none focus:border-black/25"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const value = (notifyServerDirty
+                    ? notifyServerDraft
+                    : (data?.notify.serverUrl ?? "https://api.day.app")
+                  ).trim();
+                  if (!value) {
+                    showToast("请填写 Bark 服务器地址", "error");
+                    return;
+                  }
+                  void post({ action: "saveNotify", serverUrl: value }).then((ok) => {
+                    if (ok) setNotifyServerDirty(false);
+                  });
+                }}
+                disabled={saving || !notifyServerDirty}
+                className="rounded border border-black/10 px-2 py-1 text-[10px] text-black/60 hover:bg-black/5 disabled:opacity-40"
+              >
+                保存
+              </button>
+            </div>
+            <p className="text-[10px] text-black/35">
+              默认使用 Bark 官方服务器 api.day.app；粘贴完整推送地址会自动识别，自建 Bark 服务时改成你的地址。
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] text-black/50">推送级别</span>
+              <select
+                value={data?.notify.level ?? "timeSensitive"}
+                onChange={(e) =>
+                  void post({ action: "saveNotify", level: e.target.value })
+                }
+                disabled={saving}
+                className="min-w-0 flex-1 rounded border border-black/10 bg-white px-1.5 py-1 text-[10px] text-black/70 outline-none focus:border-black/25 disabled:opacity-40"
+              >
+                <option value="active">正常通知（遵守静音 / 专注模式）</option>
+                <option value="timeSensitive">时效性通知（穿透专注模式，静音仍静音）</option>
+                <option value="critical">重要警告（静音也会响铃，需手机授权）</option>
+              </select>
+            </div>
+            <p className="text-[10px] text-black/35">
+              级别对全部推送（含测试推送）生效。选择「重要警告」前，请先在 iPhone 设置 → 通知 → Bark 中打开「重要警告」；服务端无需其他配置。
+            </p>
+            {data?.notify.keys.length ? (
+              <div className="flex flex-wrap gap-1">
+                {data.notify.keys.map((k) => (
+                  <span
+                    key={k.id}
+                    className="flex items-center gap-1 rounded-full border border-black/10 bg-black/[0.03] px-2 py-0.5 text-[10px] text-black/60"
+                  >
+                    设备 …{k.tail}（{k.id.slice(0, 6)}）
+                    <button
+                      type="button"
+                      onClick={() => void post({ action: "removeNotifyKey", id: k.id })}
+                      disabled={saving}
+                      className="text-black/35 hover:text-red-500 disabled:opacity-40"
+                      title="移除该设备"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[10px] text-black/35">尚未添加 Bark 设备。</p>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                value={notifyKeyInput}
+                onChange={(e) => setNotifyKeyInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void submitNotifyKey();
+                }}
+                placeholder="粘贴 Bark 首页推送地址（https://api.day.app/xxxx）或设备 Key"
+                className="min-w-0 flex-1 rounded border border-black/10 bg-white px-2 py-1 text-[11px] text-black/70 outline-none focus:border-black/25"
+              />
+              <button
+                type="button"
+                onClick={() => void submitNotifyKey()}
+                disabled={saving || !notifyKeyInput.trim()}
+                className="rounded border border-black/10 px-2.5 py-1 text-[11px] text-black/60 hover:bg-black/5 disabled:opacity-40"
+              >
+                添加设备
+              </button>
+              <button
+                type="button"
+                onClick={() => void post({ action: "testNotify" })}
+                disabled={saving || !data?.notify.keys.length}
+                className="rounded border border-[#00a1d6]/40 bg-[#00a1d6]/5 px-2.5 py-1 text-[11px] text-[#00a1d6] hover:bg-[#00a1d6]/10 disabled:opacity-40"
+              >
+                发送测试推送
+              </button>
+            </div>
+            {data?.notify.lastResult ? (
+              <p
+                className={`text-[10px] ${
+                  data.notify.lastResult.ok ? "text-green-600" : "text-red-500"
+                }`}
+              >
+                最近推送（
+                {NOTIFY_EVENT_TEXT[data.notify.lastResult.event] ?? data.notify.lastResult.event}
+                ）：{data.notify.lastResult.ok ? "成功" : "失败"} ·{" "}
+                {fmtClock(data.notify.lastResult.at)} · {data.notify.lastResult.message}
+              </p>
+            ) : null}
+            <p className="text-[10px] text-black/35">
+              设备 Key 属于敏感凭证：仅保存在服务器 .data/bao/notify-config.json，后台只展示尾号，请勿截图或外泄。
+            </p>
           </div>
 
           {/* 异常时间段 */}

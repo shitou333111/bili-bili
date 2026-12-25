@@ -5,6 +5,12 @@ import { baoStore, shanghaiDate } from "./store";
 import { loadListenerAccountPool } from "./accounts";
 import { credentialFingerprint, recordLoginState } from "./credential-log";
 import { baoMonitor } from "./monitor";
+import {
+  clearNotifiedAccount,
+  notifyAccountInvalid,
+  notifyAnonymous,
+  notifyLoginRestored,
+} from "./notify";
 import { startBaoHallScheduler } from "./hall";
 import {
   blocklistKey,
@@ -510,6 +516,29 @@ class RoomConnection {
     return this.riskCooldownUntil > Date.now() ? this.riskCooldownUntil : 0;
   }
 
+  /** 外部 API 检测到账号凭证失效：切到下一个可用账号并重建连接（保留失效标记） */
+  switchToNextAvailableAccount(pool: { cookie: string }[]) {
+    if (this.stopped) return;
+    this.useCookie = true;
+    this.accountIndex = this.pickAccountIndex(pool);
+    this.credentialStreak = 0;
+    this.credentialCookie = "";
+    this.usedCachedToken = false;
+    this.forceTokenRefresh = false;
+    this.riskStreak = 0;
+    this.riskCooldownUntil = 0;
+    this.probeDelay = PROBE_BASE_MS;
+    this.nextProbeAt = 0;
+    this.dropAndRetry(0);
+  }
+
+  /** 外部 API 检测到所有账号均失效：回退匿名并重建连接 */
+  fallbackToAnonymous(reason: string, accountLabels: string[]) {
+    if (this.stopped) return;
+    this.enterAnonymous(reason, accountLabels);
+    this.dropAndRetry(0);
+  }
+
   /** 从当前下标开始，选第一个未被标记失效的账号；全部都失效时返回当前下标 */
   private pickAccountIndex(pool: { cookie: string }[]): number {
     if (!pool.length) return 0;
@@ -581,16 +610,22 @@ class RoomConnection {
         this.authed = true;
         this.lastHeartbeat = Date.now();
         this.lastNotice = Date.now();
-        this.service.setAnonymous(this.anonymous);
+        const wasAnonymous = this.service.isAnonymous();
+        const accountRole = entry
+          ? this.accountIndex === 0
+            ? ("primary" as const)
+            : ("backup" as const)
+          : null;
         this.service.setActiveAccount(
-          entry
+          entry && accountRole
             ? {
                 label: entry.label,
                 source: entry.source,
-                role: this.accountIndex === 0 ? "primary" : "backup",
+                role: accountRole,
               }
             : null,
         );
+        this.service.setAnonymous(this.anonymous);
         if (entry) this.service.clearAccountFailure(entry.cookie);
         this.service.setRoomConnected(this.roomId, true);
         baoMonitor.markConnected(
@@ -598,6 +633,16 @@ class RoomConnection {
           this.anonymous,
           this.anonymous ? "未配置可用监听账号，暂以匿名连接" : undefined,
         );
+        if (this.anonymous) {
+          notifyAnonymous({
+            reason: pool.length
+              ? "当前无法使用登录账号连接，已以匿名方式监听"
+              : "未配置可用的监听账号，当前为匿名监听",
+            accounts: pool.map((e) => e.label),
+          });
+        } else if (wasAnonymous) {
+          notifyLoginRestored({ label: entry?.label ?? null, role: accountRole });
+        }
         if (this.anonymous && pool.length) {
           // 匿名只是兜底：安排一次恢复探测（失败后指数退避）
           this.nextProbeAt = Date.now() + this.probeDelay;
@@ -687,6 +732,8 @@ class RoomConnection {
             this.credentialStreak = 1;
           }
           if (this.credentialStreak >= CREDENTIAL_STRIKES) {
+            const failedRole: "primary" | "backup" =
+              this.accountIndex === 0 ? "primary" : "backup";
             this.service.markAccountFailed(entry.cookie, text);
             baoMonitor.log("auth_failed", "账号凭证失效，切换到备用账号", {
               roomId: this.roomId,
@@ -696,7 +743,20 @@ class RoomConnection {
             this.credentialCookie = "";
             this.accountIndex = this.nextAccountIndex(pool, entry.cookie);
             const remaining = pool.filter((e) => !this.service.isAccountFailed(e.cookie));
-            if (!remaining.length) this.enterAnonymous("所有监听账号均不可用");
+            if (!remaining.length) {
+              this.enterAnonymous(
+                `所有监听账号均不可用（${entry.label}：${text}）`,
+                pool.map((e) => e.label),
+              );
+            } else {
+              notifyAccountInvalid({
+                cookie: entry.cookie,
+                label: entry.label,
+                role: failedRole,
+                reason: text,
+                remaining: remaining.map((e) => e.label),
+              });
+            }
           }
           // 账号问题不该消耗「房间」的重试次数，否则会被误判为房间不可用
           this.retry = 0;
@@ -710,7 +770,12 @@ class RoomConnection {
           if (this.riskStreak >= 2) {
             this.accountIndex = (this.accountIndex + 1) % Math.max(1, pool.length);
             // 尚未连上时先匿名兜底，冷却结束再探测登录
-            if (!this.authed) this.enterAnonymous(`账号持续风控（${code ?? "risk"}）`);
+            if (!this.authed) {
+              this.enterAnonymous(
+                `账号持续风控（${code ?? "risk"}）`,
+                pool.map((e) => e.label),
+              );
+            }
           }
         }
       }
@@ -723,13 +788,14 @@ class RoomConnection {
    * 注意：这里只切换「下一次连接」的策略，真正的匿名连接仍由 connect() 建立；
    * 随后会按 probeDelay 指数退避地探测登录账号，恢复后立即沿用登录态。
    */
-  private enterAnonymous(reason: string) {
+  private enterAnonymous(reason: string, accountLabels: string[] = []) {
     this.useCookie = false;
     this.accountIndex = 0;
     this.probeIndex = 0;
     this.anonymous = true;
     this.nextProbeAt = Date.now() + Math.max(this.probeDelay, this.riskCooldownUntil - Date.now());
     this.service.setAnonymous(true);
+    notifyAnonymous({ reason, accounts: accountLabels });
     baoMonitor.log("anonymous", `回退匿名监听：${reason}`, { roomId: this.roomId });
   }
 
@@ -1034,10 +1100,64 @@ class BaoService {
 
   clearAccountFailure(cookie: string) {
     this.badAccounts.delete(cookie);
+    clearNotifiedAccount(cookie);
   }
 
   clearAccountFailures() {
     this.badAccounts.clear();
+  }
+
+  isAnonymous(): boolean {
+    return this.anonymous;
+  }
+
+  /** 供其他服务器任务（医药费守护）复用当前监听账号：优先当前登录连接，其次第一个可用账号 */
+  async pickListenerAccount(): Promise<{
+    cookie: string;
+    label: string;
+    role: "primary" | "backup";
+  } | null> {
+    const pool = await loadAccounts();
+    if (!pool.length) return null;
+    let idx = -1;
+    if (!this.anonymous && this.activeAccountLabel) {
+      idx = pool.findIndex((e, i) => {
+        if (this.isAccountFailed(e.cookie)) return false;
+        if (e.label !== this.activeAccountLabel) return false;
+        return this.activeAccountRole === "primary" ? i === 0 : i > 0;
+      });
+    }
+    if (idx < 0) idx = pool.findIndex((e) => !this.isAccountFailed(e.cookie));
+    if (idx < 0) return null;
+    const entry = pool[idx];
+    return { cookie: entry.cookie, label: entry.label, role: idx === 0 ? "primary" : "backup" };
+  }
+
+  /** 外部 API 发现监听账号凭证失效：复用切备用/回退匿名与 Bark 提醒逻辑 */
+  async reportListenerCredentialFailure(cookie: string, reason: string): Promise<void> {
+    if (!cookie || this.isAccountFailed(cookie)) return;
+    const pool = await loadAccounts();
+    const idx = pool.findIndex((e) => e.cookie === cookie);
+    if (idx < 0) return;
+    const entry = pool[idx];
+    const role: "primary" | "backup" = idx === 0 ? "primary" : "backup";
+    this.markAccountFailed(entry.cookie, reason);
+    const remaining = pool.filter((e) => !this.isAccountFailed(e.cookie));
+    if (!remaining.length) {
+      const msg = `所有监听账号均不可用（${entry.label}：${reason}）`;
+      if (this.active) this.active.fallbackToAnonymous(msg, pool.map((e) => e.label));
+      else notifyAnonymous({ reason: msg, accounts: pool.map((e) => e.label) });
+      return;
+    }
+    notifyAccountInvalid({
+      cookie: entry.cookie,
+      label: entry.label,
+      role,
+      reason,
+      remaining: remaining.map((e) => e.label),
+    });
+    if (this.active) this.active.switchToNextAvailableAccount(pool);
+    else if (this.state.enabled) this.connectNext();
   }
 
   setAnonymous(anonymous: boolean) {
@@ -1620,7 +1740,9 @@ export function getBaoService(): BaoService {
     typeof G.__baoService.replaySynthNotices !== "function" ||
     typeof G.__baoService.enrichSynthIdentities !== "function" ||
     typeof G.__baoService.refresh !== "function" ||
-    typeof G.__baoService.addRecord !== "function"
+    typeof G.__baoService.addRecord !== "function" ||
+    typeof G.__baoService.pickListenerAccount !== "function" ||
+    typeof G.__baoService.reportListenerCredentialFailure !== "function"
   ) {
     // Turbopack 热更新后缓存的实例还是旧类创建的：把新原型挂上去。
     // 只换原型不换实例，已建立的飘屏连接与全部状态都保留。

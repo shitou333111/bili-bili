@@ -11,6 +11,13 @@ import {
   setListenerPrimary,
 } from "@/lib/bao/accounts";
 import { baoMonitor } from "@/lib/bao/monitor";
+import {
+  addNotifyKey,
+  getNotifyStatus,
+  removeNotifyKey,
+  sendTestNotify,
+  setNotifyConfig,
+} from "@/lib/bao/notify";
 import { loadBaoBlocklist, loadBaoStartDate, setBaoBlockUid, setBaoStartDate } from "@/lib/bao/settings";
 import { shanghaiDate } from "@/lib/bao/store";
 import { getUserInfoByUid } from "@/lib/bilibili/gift-api";
@@ -148,6 +155,7 @@ async function snapshot(): Promise<BaoListenerAdminSnapshot> {
     config: await getListenerAccountConfigView(),
     health: service.health(),
     monitor: await baoMonitor.snapshot(),
+    notify: await getNotifyStatus(),
     startDate: await loadBaoStartDate(),
     synthTargets: targets.map((t) => ({
       activityId: t.activityId,
@@ -178,7 +186,11 @@ type Body = {
     | "setStartDate"
     | "addRecord"
     | "addBlock"
-    | "removeBlock";
+    | "removeBlock"
+    | "saveNotify"
+    | "addNotifyKey"
+    | "removeNotifyKey"
+    | "testNotify";
   cookie?: string;
   source?: "session" | "tv";
   id?: string;
@@ -190,6 +202,11 @@ type Body = {
   blockKind?: "user" | "anchor";
   /** 屏蔽/取消屏蔽的 UID */
   uid?: number;
+  /** 失效推送（Bark）：开关 / 服务器地址 / 推送级别 / 设备 Key */
+  enabled?: boolean;
+  serverUrl?: string;
+  level?: string;
+  key?: string;
 };
 
 /** 管理后台：设置监听主账号 / 备用账号、清空、立即按新账号重连 */
@@ -258,6 +275,43 @@ export async function POST(request: Request) {
       return NextResponse.json({
         code: changed.ok ? 0 : -1,
         message: changed.message,
+        data: await snapshot(),
+      });
+    }
+    case "saveNotify": {
+      // 推送配置改动与监听连接无关，不触发重连
+      const result = await setNotifyConfig({
+        enabled: body.enabled,
+        serverUrl: body.serverUrl,
+        level: body.level,
+      });
+      return NextResponse.json({
+        code: result.ok ? 0 : -1,
+        message: result.message,
+        data: await snapshot(),
+      });
+    }
+    case "addNotifyKey": {
+      const result = await addNotifyKey(body.key);
+      return NextResponse.json({
+        code: result.ok ? 0 : -1,
+        message: result.message,
+        data: await snapshot(),
+      });
+    }
+    case "removeNotifyKey": {
+      const result = await removeNotifyKey(String(body.id ?? ""));
+      return NextResponse.json({
+        code: result.ok ? 0 : -1,
+        message: result.message,
+        data: await snapshot(),
+      });
+    }
+    case "testNotify": {
+      const result = await sendTestNotify();
+      return NextResponse.json({
+        code: result.ok ? 0 : -1,
+        message: result.message,
         data: await snapshot(),
       });
     }

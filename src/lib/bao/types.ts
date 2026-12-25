@@ -149,10 +149,80 @@ export type BaoListenerHealth = {
   startDate: string | null;
 };
 
+/** 对外可见的 Bark 设备（不回传完整 Key） */
+export type BaoNotifyKeyView = {
+  /** Key 指纹：用于后台移除设备 */
+  id: string;
+  /** Key 末四位，便于管理员辨认设备 */
+  tail: string;
+};
+
+export type BaoNotifyLastResult = {
+  at: number;
+  ok: boolean;
+  /** account_invalid / anonymous / login_restored / test */
+  event: string;
+  message: string;
+};
+
+/** Bark 推送级别：active=正常、timeSensitive=穿透专注模式、critical=静音也响铃（需手机授权重要警告） */
+export type BaoNotifyLevel = "active" | "timeSensitive" | "critical";
+
+export type BaoNotifyStatus = {
+  enabled: boolean;
+  serverUrl: string;
+  level: BaoNotifyLevel;
+  keys: BaoNotifyKeyView[];
+  updatedAt: string;
+  lastResult: BaoNotifyLastResult | null;
+};
+
+/** 医药费守护提醒：监听状态 */
+export type MedicalGuardState =
+  | "idle"
+  | "error"
+  | "not-in-game"
+  | "not-formed"
+  | "fee"
+  | "need-grab";
+
+/** 医药费守护提醒：单个监听主播的当前状态 */
+export type MedicalGuardTargetStatus = {
+  uid: number;
+  uname: string;
+  roomId: number | null;
+  state: MedicalGuardState;
+  sessionId: string;
+  participants: number;
+  full: boolean;
+  firstScore: number;
+  secondScore: number;
+  targetRank: number | null;
+  targetScore: number | null;
+  expectedPerPerson: number;
+  expectedTotal: number;
+  pollIntervalMs: number;
+  lastCheckAt: number | null;
+  lastSuccessAt: number | null;
+  lastNotifyAt: number | null;
+  lastNotifyOk: boolean | null;
+  lastNotifyMessage: string;
+  lastError: string;
+  accountLabel: string | null;
+  accountRole: "primary" | "backup" | null;
+};
+
+export type MedicalGuardAdminSnapshot = {
+  targets: MedicalGuardTargetStatus[];
+  notify: BaoNotifyStatus;
+};
+
 export type BaoListenerAdminSnapshot = {
   config: BaoListenerAccountConfigView;
   health: BaoListenerHealth;
   monitor: BaoMonitorSnapshot;
+  /** 失效推送（Bark）配置与最近一次结果 */
+  notify: BaoNotifyStatus;
   /** 榜单起始日期（admin 可改） */
   startDate: string | null;
   /** 可补录的合成礼物目标（admin 勾选的活动 → 最大产物礼物） */
