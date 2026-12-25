@@ -555,13 +555,44 @@ export function isGiftBarWidth(v: unknown): v is GiftBarWidth {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(GIFT_BAR_SLOTS, v);
 }
 
-/** 礼物展示时间范围：今天（当日 0 点起）/ 最近一周（今天 + 前 6 天） */
-export type GiftRange = "today" | "week";
+/** 礼物展示时间范围：本场直播（B瓜打开时间与本次开播时间取较晚者）/ 最近一周（今天 + 前 6 天） */
+export type GiftRange = "session" | "week";
 
 /** 合法时间范围判定 */
 export function isGiftRange(v: unknown): v is GiftRange {
-  return v === "today" || v === "week";
+  return v === "session" || v === "week";
 }
+
+/** 自定义感谢语最大字数（按 Unicode 字符计，避免截断 emoji） */
+export const GIFT_SUMMARY_THANKS_MAX = 20;
+
+/** 礼物总结卡片配置（展示页「收到的礼物展示」卡片底部） */
+export interface GiftSummaryCardConfig {
+  /** 页面透明：true=透明背景；false（默认）=不透明，使用灰白色卡片底 */
+  transparent: boolean;
+  /** 是否显示霓虹彩虹边框（含下播撒花时的旋转流动动画），默认显示 */
+  rainbowBorder: boolean;
+  /** 是否在卡片顶部显示主播头像与昵称 */
+  showAnchor: boolean;
+  /** 是否在主播信息后显示礼物日期（跨天时显示范围，结束日期省略年份） */
+  showDate: boolean;
+  /** 是否显示所有礼物的汇总信息（送礼人数 / 礼物种类数 / 总金额，单位电池） */
+  showSummary: boolean;
+  /** 是否在卡片底部显示感谢语（取消勾选时不显示，无论是否有感谢词内容） */
+  showThanks: boolean;
+  /** 卡片底部自定义感谢语（留空不显示，限 20 字） */
+  thanks: string;
+}
+
+export const DEFAULT_GIFT_SUMMARY_CONFIG: GiftSummaryCardConfig = {
+  transparent: false,
+  rainbowBorder: true,
+  showAnchor: true,
+  showDate: true,
+  showSummary: true,
+  showThanks: true,
+  thanks: "",
+};
 
 /** 醒目留言（SC）按价位对应的圆形纯色背景色。阈值单位 = 电池。
  *  低于 500 / 500-999 / 1000-4999 / 5000-9999 / 10000-19999 / >=20000。 */
@@ -628,12 +659,14 @@ export interface DisplayConfig {
   animeOpening: AnimeOpening;
   /** 礼物单价阈值（元），单价 > 该值的礼物才显示 */
   giftPriceThreshold: number;
-  /** 礼物展示时间范围：今天 / 最近一周 */
+  /** 礼物展示时间范围：本场 / 最近一周 */
   giftRange: GiftRange;
   /** 礼物展示条方向：横条（礼物从右到左滚动）/ 竖条（礼物从下到上滚动） */
   giftBarOrientation: "horizontal" | "vertical";
   /** 礼物展示条宽度档位（短 3 位 / 中 4 位 / 长 5 位；条厚不变，整体缩放仍在画布中调整） */
   giftBarWidth: GiftBarWidth;
+  /** 礼物总结卡片配置（选项 + 自定义感谢语） */
+  giftSummary: GiftSummaryCardConfig;
   /** 单独条开关：开启后突出显示的礼物在画布上单独占一条（与常规礼物条并存），
    *  关闭时突出显示仍替换常规礼物条内容。 */
   giftSeparateBar: boolean;
@@ -723,6 +756,7 @@ export const DEFAULT_DISPLAY_CONFIG: DisplayConfig = {
   giftRange: "week", // 默认最近一周
   giftBarOrientation: "horizontal", // 默认横条（礼物从右到左滚动）
   giftBarWidth: "medium", // 默认中（4 个礼物位）
+  giftSummary: DEFAULT_GIFT_SUMMARY_CONFIG,
   giftSeparateBar: false, // 默认关闭：突出显示替换常规礼物条内容
   giftBadgeOpacity: 100, // 默认 100 = 原观感（底色/边框/阴影不缩放）
   animeList: [],

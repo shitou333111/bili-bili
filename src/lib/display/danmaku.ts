@@ -26,6 +26,7 @@ import {
   type GiftEffectFrameConfig,
   type GiftFlipConfig,
   type GiftBarWidth,
+  type GiftRange,
   type GiftHighlight,
   type InfoPanelConfig,
   type InfoPanelData,
@@ -52,8 +53,12 @@ import {
   appendGiftRecord,
   updateGiftRecordPrice,
   loadRecentQualifyingGifts,
+  loadGiftSummaryExtras,
+  buildGiftSummaryCardData,
   tryHandleBlindBoxQuery,
 } from "./gift-db";
+import type { GiftSummaryExtras, GiftSummaryFrame } from "./gift-summary";
+import { recordLiveSignal, refreshLiveRoomState } from "./live-session";
 import {
   EMPTY_INFO_PANEL_DATA,
   buildCollectView,
@@ -896,6 +901,8 @@ class DisplayDanmakuService {
   // ---- 信息面板（榜一 / PK任务 / 心动盲盒） ----
   /** 信息面板定时刷新器 */
   private infoPanelTimer: ReturnType<typeof setInterval> | null = null;
+  /** 本场直播会话（开播时间）定时刷新器：软件长期挂着时保证本场起点跟得上最新开播 */
+  private sessionRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** 最近一次组装好的信息面板数据（新画布连入时随 init 补推） */
   private infoPanelData: InfoPanelData = EMPTY_INFO_PANEL_DATA;
   private infoPanelLastRankAt = 0;
@@ -1406,6 +1413,24 @@ class DisplayDanmakuService {
     await this.broadcast({ type: "celebrate" });
   }
 
+  /**
+   * 触发「下播撒花」（面板按钮 / 主播弹幕精确匹配「下播撒花」共用）：
+   * 组装当前突出显示的礼物 badge + 主播信息 + 汇总统计 → 广播给画布；
+   * 画布负责展示总结卡片 30 秒（彩虹边框旋转流动）并在 15 秒后触发撒花动画。
+   */
+  async triggerGiftSummaryCard(): Promise<void> {
+    const mid = this.mid;
+    if (!mid) return;
+    const cfg = await loadDisplayConfig(mid);
+    const data = await buildGiftSummaryCardData({
+      mid,
+      threshold: cfg.giftPriceThreshold,
+      range: cfg.giftRange,
+      highlight: this.giftHighlight,
+    });
+    await this.broadcast({ type: "giftSummaryShow", data, config: cfg.giftSummary });
+  }
+
   /** 包装 broadcast_display：无服务/非 Tauri 时静默（Rust 端未启动同样是 no-op）。 */
   private async broadcast(json: unknown) {
     try {
@@ -1468,6 +1493,13 @@ class DisplayDanmakuService {
       this.live = new BiliLive(roomId, { key: token, uid: authUid, isBrowser: true });
 
       this.bindHandlers(mid);
+      // 本场直播会话：建立连接时刷新一次开播时间缓存（失败退回本地兜底），之后每 60s 刷新
+      void refreshLiveRoomState(mid);
+      if (!this.sessionRefreshTimer) {
+        this.sessionRefreshTimer = setInterval(() => {
+          if (this.active && this.mid) void refreshLiveRoomState(this.mid);
+        }, 60000);
+      }
       // 信息面板：配置已开启时启动定时拉取（榜一/PK/盲盒），关闭时不做任何请求
       void this.startInfoPanelLoop();
       // 捕获本次连接实例：短命连接判定成立时要 close 的必须是"制造问题的那个实例"，
@@ -1593,6 +1625,10 @@ class DisplayDanmakuService {
   }
 
   private stopListeners() {
+    if (this.sessionRefreshTimer) {
+      clearInterval(this.sessionRefreshTimer);
+      this.sessionRefreshTimer = null;
+    }
     this.removeHandlers.forEach((rm) => {
       try {
         rm();
@@ -1649,6 +1685,20 @@ class DisplayDanmakuService {
         }),
       );
     }
+
+    // ---- 本场直播会话信号：LIVE=开播 / PREPARING=下播（不依赖接口轮询，立即可用） ----
+    this.removeHandlers.push(
+      this.onRaw("LIVE", (raw: any) => {
+        recordLiveSignal(mid, "live", raw?.data?.live_time ?? raw?.data?.liveTime);
+        // 新开播：本场起点已更新，立即重推本场礼物清单清掉上一场的残留展示
+        void this.pushGiftUpdate(mid);
+      }),
+    );
+    this.removeHandlers.push(
+      this.onRaw("PREPARING", () => {
+        recordLiveSignal(mid, "end");
+      }),
+    );
 
     // ---- PK：识别随机PK / 结束后恢复 ----
     // 信息面板「PK任务」在平常状态显示自己的每日任务；随机PK时改为显示对方首胜状态。
@@ -1891,6 +1941,21 @@ class DisplayDanmakuService {
         if (!d || !d.user?.uid) return;
         const content = String(d.content || "").trim();
         if (!content) return;
+
+        // 「下播撒花」：仅监听主播本人发送的弹幕，精确匹配「下播撒花」→ 等同点击下播撒花按钮
+        // （不依赖任何配置开关，只要弹幕监听在运行即可用）。
+        if (Number(d.user.uid) === mid && content === "下播撒花") {
+          this.pushDebug("danmu", "下播撒花", {
+            uid: Number(d.user.uid),
+            uname: d.user.uname || "",
+          });
+          try {
+            await this.triggerGiftSummaryCard();
+          } catch (e) {
+            console.warn("[展示]下播撒花触发异常", (e as Error)?.message || e);
+          }
+          return;
+        }
 
         // 「B瓜版本」查询：弹幕内容精确匹配关键词 → 回复当前 APP 版本号（帮助页显示的版本号）。
         // 不依赖任何配置开关，只要有弹幕监听即可用；全局冷却防刷。
@@ -2879,6 +2944,15 @@ export async function getRecentQualifyingGifts(mid: number): Promise<DisplayGift
   }
   const config = await loadDisplayConfig(mid);
   return loadRecentQualifyingGifts(mid, config.giftPriceThreshold, config.giftRange);
+}
+
+/** 主窗口 UI 读取礼物总结卡片的汇总信息与日期范围（日期按选中的突出显示 badge 计算） */
+export async function getGiftSummaryExtras(
+  mid: number,
+  frames: GiftSummaryFrame[],
+  range: GiftRange,
+): Promise<GiftSummaryExtras> {
+  return loadGiftSummaryExtras(mid, range, frames);
 }
 
 /** 收礼事件（只读订阅点用）。`priceBattery` = 礼物单价，单位电池。 */

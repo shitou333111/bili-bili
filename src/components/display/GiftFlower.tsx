@@ -46,12 +46,14 @@ const HL_NAME_FILL_OTHER = 0.72;
 /**
  * 高亮帧昵称字号区间（收窄保留梯度）：上限压小短昵称的过大字号、下限抬高长昵称的过小字号，
  * 让不同长度昵称的字号更均匀。取值对应「中」档、中文昵称、有数量时的最终字号：
- * 竖条 1-4字=38 / 5字=37 / 6字=33；横条 1-4字=40 / 5字=38 / 6字=34。
+ * 竖条 ≤5字=37 / 6字=33；横条 ≤5字=38 / 6字=34。
  */
 const HL_NAME_FONT_MAX_V = 38;
 const HL_NAME_FONT_MIN_V = 33;
 const HL_NAME_FONT_MAX_H = 40;
 const HL_NAME_FONT_MIN_H = 34;
+/** 字号统一占格：昵称/礼物名称短于 5 字时按 5 字占格取字号（不再撑满），>5 字保持自适 */
+const HL_NAME_FIT_UNITS = 5;
 /** 高亮帧昵称超过该字数 → 在昵称区域内滚动显示（横条自右向左 / 竖条自下向上），不再截断 */
 const HL_NAME_MARQUEE_MIN_CHARS = 6;
 /** 滚动昵称两份之间的间距（px） */
@@ -262,7 +264,8 @@ function HighlightGiftIcon({ gift }: { gift: DisplayGiftItem }) {
  * 昵称字号自适：按实际字宽（em 折算）填满头像与礼物图标之间的空间（文字越少字号越大，
  * 西文昵称也能撑满），撑满后按填充系数调小一点（中文 0.95 稍大、其他 0.72 西文短名不过大），
  * 最后收窄进字号区间（竖条 33-38 / 横条 34-40，见 HL_NAME_FONT_* 常量）让各字数的字号更均匀；
- * 两行/两列同字号，因此字号还要同时受「礼物名称+数目」的占格约束（放不下时整体等比缩小）。
+ * 昵称/礼物名称短于 5 字时不再撑满：统一按 5 字占格取字号（HL_NAME_FIT_UNITS），各 badge 字号一致；
+ * 两行/两列同字号（数目 ×N 与礼物名称同大），字号同时受「礼物名称+数目」占格约束（放不下时整体等比缩小）。
  * 昵称超过 6 个字：不再截断，改为在昵称区域内滚动（横条自右向左、竖条自下向上），
  * 此时字号按"6 字基准"取（长昵称只滚动、不缩小到看不清）。
  */
@@ -311,9 +314,10 @@ function HighlightFrame({
     const countStr = fan.count > 1 ? `${gift.giftName}×${fan.count}` : gift.giftName;
     const countChars = Array.from(countStr).length;
     // 字号自适填满头像与礼物图标之间的空间：按实际字宽（em 折算）排布，西文昵称也能撑满。
-    // 长度方向取「昵称占格」与「礼物名称(+数目)字数」的较大者——两列同字号，都要放得下；
+    // 长度方向取「昵称占格」与「礼物名称(+数目)字数」的较大者——两列同字号（数目与礼物名称同大），都要放得下；
+    // 短于 5 字统一按 5 字占格取字号（HL_NAME_FIT_UNITS），各 badge 字号一致；
     // 厚度方向两列平分条厚（每列 ≈ (条厚-内边距-间距)/2），两列等宽、同字号
-    const units = Math.max(nameUnits, countChars, 0.5);
+    const units = Math.max(nameUnits, countChars, HL_NAME_FIT_UNITS);
     // 撑满后按填充系数调小一点（中文 0.95 稍大、其他 0.72 西文/纯数字昵称不过大），最小 12 保证可读
     const fill = hasCjk(name) ? HL_NAME_FILL_CJK : HL_NAME_FILL_OTHER;
     // 数目列始终显示（统一样式）：厚度方向恒定两列平分
@@ -321,13 +325,10 @@ function HighlightFrame({
     const fitted = Math.floor(Math.min(Math.floor(fontAvailH / units), thickDivV) * fill);
     // 收窄字号区间：上限压小小字号的过大值、下限抬高大字号的过小值（保留字数梯度更均匀）；
     // 下限抬高不突破几何容量（短档/超长昵称仍按实际空间收缩，避免压到头像/礼物图标上）
-    // 数目列逐字堆叠（长度 = 字数 × 字号）：按字数向下取整，保证不超出可用长度
-    const countLenBound = Math.floor(fontAvailH / countChars);
     const fontSize = Math.max(
       12,
       Math.min(
         Math.ceil(fontAvailH / units),
-        countLenBound,
         Math.min(HL_NAME_FONT_MAX_V, Math.max(HL_NAME_FONT_MIN_V, fitted)),
       ),
     );
@@ -389,7 +390,7 @@ function HighlightFrame({
               </div>
             )}
           </div>
-          {/* 礼物名称(+数目)：竖排逐字堆叠；数量为 1 时只显示礼物名称 */}
+          {/* 礼物名称(+数目)：竖排逐字堆叠，与昵称同字号；数量为 1 时只显示礼物名称 */}
           <div
             className="flex min-w-0 flex-1 flex-col items-center justify-center"
             style={{ ...countStyle, fontSize }}
@@ -407,12 +408,13 @@ function HighlightFrame({
   const availW = barLen - 16 - HL_AVATAR - HL_ICON - 16 - HL_TEXT_PAD * 2;
   // 字号可用宽度封顶到「中」档（「长」档字号不再增大）
   const fontAvailW = fontBarLen - 16 - HL_AVATAR - HL_ICON - 16 - HL_TEXT_PAD * 2;
-  // 数目行文案：礼物名称 + 数目（与昵称行同字号显示）；数量为 1 时只显示礼物名称，不带 ×N
+  // 数目行文案：礼物名称 + 数目（与昵称行同字号）；数量为 1 时只显示礼物名称，不带 ×N
   const countStr = fan.count > 1 ? `${gift.giftName} ×${fan.count}` : gift.giftName;
   // 字号自适填满头像与礼物图标之间的空间：按实际字宽（em 折算）排布，西文昵称也能撑满。
-  // 长度方向取「昵称占格」与「礼物名称(+数目)占格」的较大者——两行同字号，都要放得下；
+  // 长度方向取「昵称占格」与「礼物名称(+数目)占格」的较大者——两行同字号（数目与礼物名称同大），都要放得下；
+  // 短于 5 字统一按 5 字占格取字号（HL_NAME_FIT_UNITS），各 badge 字号一致；
   // 厚度方向两行平分条厚（每行 ≈ (条厚-间距)/2），两行等高、同字号
-  const units = Math.max(nameUnits, emWidth(countStr), 0.5);
+  const units = Math.max(nameUnits, emWidth(countStr), HL_NAME_FIT_UNITS);
   // 撑满后按填充系数调小一点（中文 0.95 稍大、其他 0.72 西文/纯数字昵称不过大），最小 12 保证可读
   const fill = hasCjk(name) ? HL_NAME_FILL_CJK : HL_NAME_FILL_OTHER;
   // 数目行始终显示（统一样式）：厚度方向恒定两行平分
@@ -420,13 +422,10 @@ function HighlightFrame({
   const fitted = Math.floor(Math.min(Math.floor(fontAvailW / units), thickDivH) * fill);
   // 收窄字号区间：上限压小小字号的过大值、下限抬高大字号的过小值（保留字数梯度更均匀）；
   // 下限抬高不突破几何容量（短档/超长昵称仍按实际空间收缩，避免压到头像/礼物图标上）
-  // 数目行按实际字宽向下取整，保证不超出头像与礼物图标之间的宽度
-  const countWidthBound = Math.floor(fontAvailW / Math.max(emWidth(countStr), 1));
   const fontSize = Math.max(
     12,
     Math.min(
       Math.ceil(fontAvailW / units),
-      countWidthBound,
       Math.min(HL_NAME_FONT_MAX_H, Math.max(HL_NAME_FONT_MIN_H, fitted)),
     ),
   );

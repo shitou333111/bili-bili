@@ -1,4 +1,9 @@
-@import "tailwindcss";
+/* source(none) + 显式 @source：禁用 Tailwind 自动源探测。
+   自动探测会扫到 gitignore 带尾斜杠规则漏掉的目录（src-tauri/target、.tools、.next 等数万文件），
+   导致 PostCSS 编译耗时数分钟、dev 的 loader 超时（globals.css 500）。
+   所有用到 Tailwind 类的源码都在 src 下，显式指定即可，编译耗时降至秒级。 */
+@import "tailwindcss" source(none);
+@source "../../src";
 
 :root {
   --background: #f5f5f5;

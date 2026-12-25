@@ -30,6 +30,7 @@ import {
   GIFT_FLIP_MAX_OPTIONS,
   GIFT_FLIP_MAX_TEXT_LEN,
   GIFT_FLIP_MIN_OPTIONS,
+  GIFT_SUMMARY_THANKS_MAX,
   scBackgroundColor,
   type AnimeOpacity,
   type AnimeEnding,
@@ -50,6 +51,7 @@ import {
   type GiftFlipPhase,
   type GiftHighlight,
   type GiftRange,
+  type GiftSummaryCardConfig,
   type InfoPanelConfig,
   type InfoPanelRankKey,
   type ScreenOrientation,
@@ -77,10 +79,19 @@ import {
 import {
   displayDanmaku,
   getRecentQualifyingGifts,
+  getGiftSummaryExtras,
   subscribeQualifyingGift,
   type DanmuDebugEvent,
   type DisplayServiceStatus,
 } from "@/lib/display/danmaku";
+import {
+  buildGiftSummaryFrames,
+  type GiftSummaryCardData,
+  type GiftSummaryExtras,
+} from "@/lib/display/gift-summary";
+import { recordLiveStateFromInfo, subscribeSessionChange } from "@/lib/display/live-session";
+import { saveMobileOrDownload } from "@/lib/save-image";
+import { saveToOutputFolder, usesOutputFolder, yyyymmdd } from "@/lib/output-folder";
 import { sendDanmakuWithRetry } from "@/lib/barrage";
 import { dataFetch } from "@/lib/client-fetch";
 import { getEffectiveBlindBoxConfig, getAllBlindBoxInfo } from "@/lib/stats-client";
@@ -93,6 +104,8 @@ import ColorBoard from "./ColorBoard";
 import GiftSearchInput, { type GiftPick } from "./GiftSearchInput";
 import GiftFlipCarousel, { GIFT_FLIP_STAGE } from "./GiftFlipCarousel";
 import GiftFlipReveal, { type GiftFlipActive } from "./GiftFlipReveal";
+import GiftSummaryCard, { ScaledGiftSummaryCard } from "./GiftSummaryCard";
+import FolderIconButton from "@/components/FolderIconButton";
 
 /** 信息面板 · 榜一日期勾选项顺序（与画布渲染顺序一致） */
 const INFO_PANEL_CHECK_KEYS: InfoPanelRankKey[] = [
@@ -263,6 +276,8 @@ export async function resolveRoomInfo(mid: number): Promise<RoomInfo> {
   const info = data?.data?.[String(mid)];
   const roomId = Number(info?.room_id);
   if (!roomId) throw new Error("未找到该账号对应的直播间（该账号不是开播主播或 UID 无效）");
+  // 顺带把开播状态 / 最近开播时间写入本场会话缓存（本场礼物范围判断用，避免重复请求）
+  recordLiveStateFromInfo(mid, info);
   return {
     roomId,
     uname: info?.uname || "",
@@ -288,6 +303,12 @@ const btnPrimary =
 /** 次按钮（白色磨砂底，适配各色卡片背景，无边框） */
 const btnGhost =
   "inline-flex items-center justify-center rounded-lg bg-white/80 px-3 py-1.5 text-xs font-medium text-black/70 shadow-sm transition hover:bg-white active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed";
+/** 胶囊次按钮（全圆角，用于下载/复制图片按钮；尺寸比 btnGhost 小两号） */
+const btnPillGhost =
+  "inline-flex items-center justify-center rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-medium text-black/70 shadow-sm transition hover:bg-white active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed";
+/** 胶囊主按钮（深色全圆角，尺寸比 btnPrimary 小一号，用于下播撒花按钮） */
+const btnPillPrimary =
+  "inline-flex items-center justify-center rounded-full bg-[#1f1c17] px-2.5 py-1 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#2c2822] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed";
 /** 输入/下拉基础样式（填充底色、无边框） */
 const inputBase =
   "rounded-lg bg-white/70 px-2.5 py-1.5 text-sm text-black/80 outline-none transition focus:bg-white focus:ring-2 focus:ring-[#1f1c17]/15";
@@ -738,9 +759,25 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
   const [debugEvents, setDebugEvents] = useState<DanmuDebugEvent[]>(() =>
     displayDanmaku.getDebugEvents(),
   );
-  // 主播昵称 + 开播状态（用于状态提示：已连接 <昵称>的直播间 · 绿/黄/红 状态点）
+  // 主播昵称 + 头像 + 开播状态（用于状态提示与礼物总结卡片的主播信息）
   const [anchorName, setAnchorName] = useState("");
+  const [anchorFace, setAnchorFace] = useState("");
   const [liveStatus, setLiveStatus] = useState(0);
+  // 礼物总结卡片：范围汇总信息（全量礼物）+ 编辑态自定义感谢语 + 下载/复制状态
+  const [summaryExtras, setSummaryExtras] = useState<GiftSummaryExtras | null>(null);
+  // 输入框编辑态（本地同步）：输入即时更新自身，绝不等待异步读写配置
+  const [summaryThanksText, setSummaryThanksText] = useState(
+    DEFAULT_DISPLAY_CONFIG.giftSummary.thanks,
+  );
+  // 预览卡片用文本：仅在非合成态随编辑态更新（中文输入法合成中不重渲染预览卡片，避免打断 IME）
+  const [summaryThanksPreview, setSummaryThanksPreview] = useState(
+    DEFAULT_DISPLAY_CONFIG.giftSummary.thanks,
+  );
+  const summaryThanksComposingRef = useRef(false);
+  const summaryThanksFocusedRef = useRef(false);
+  const [summaryDownloading, setSummaryDownloading] = useState(false);
+  const [summaryCopying, setSummaryCopying] = useState(false);
+  const summaryCardRef = useRef<HTMLDivElement | null>(null);
   // 弹幕调试日志卡片默认折叠
   const [debugOpen, setDebugOpen] = useState(false);
   // 「复制最后10条 / 清空」按钮的短暂反馈状态（点击后按钮变绿+改文案，1.5s 后自动复位）
@@ -835,6 +872,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
       try {
         const info = await withTimeout(resolveRoomInfo(mid), 6000, "解析直播间");
         setAnchorName(info.uname);
+        setAnchorFace(info.face);
         setLiveStatus(info.liveStatus);
         displayDanmaku.start(info.roomId, mid);
         void displayDanmaku.pushGiftUpdate(mid);
@@ -946,6 +984,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
         // 解析直播间信息：房间号 + 主播昵称 + 开播状态（失败直接报错，绝不回退用 uid 当房间号）
         const info = await withTimeout(resolveRoomInfo(mid), 6000, "解析房间号");
         setAnchorName(info.uname);
+        setAnchorFace(info.face);
         setLiveStatus(info.liveStatus);
         // 启动本地浏览器源 HTTP+WS 服务（Rust 端绑定 127.0.0.1:25100 起端口）。
         // 直播软件（如直播姬）添加浏览器源 http://127.0.0.1:<port>/display 透明叠加。
@@ -1777,6 +1816,172 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
     if (loaded && mid) refreshGifts();
   }, [loaded, mid, refreshGifts]);
 
+  // ==================== 礼物总结卡片 ====================
+
+  // 未运行监听时也解析一次主播信息，保证预览卡片顶部的主播头像/昵称有数据
+  useEffect(() => {
+    if (!loaded || isDanmakuPart || !mid || !isLocalAccount || !isNative) return;
+    if (anchorName || anchorFace) return;
+    let alive = true;
+    (async () => {
+      try {
+        const info = await withTimeout(resolveRoomInfo(mid), 6000, "解析主播信息");
+        if (!alive) return;
+        setAnchorName(info.uname);
+        setAnchorFace(info.face);
+        setLiveStatus(info.liveStatus);
+      } catch {
+        /* 无网络/非主播账号时保留占位头像 */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [loaded, isDanmakuPart, mid, isLocalAccount, isNative, anchorName, anchorFace]);
+
+  // 自定义感谢语：配置加载/外部更新时同步到编辑态（合成中 / 聚焦编辑期间不覆盖用户输入）
+  useEffect(() => {
+    if (summaryThanksComposingRef.current || summaryThanksFocusedRef.current) return;
+    setSummaryThanksText(config.giftSummary.thanks);
+    setSummaryThanksPreview(config.giftSummary.thanks);
+  }, [config.giftSummary.thanks]);
+
+  // 编辑态 → 预览文本：合成中跳过（不在输入法合成时重渲染预览卡片，避免打断 IME）；
+  // 合成结束立即同步（上屏后预览即时跟随）
+  useEffect(() => {
+    if (summaryThanksComposingRef.current) return;
+    setSummaryThanksPreview(
+      Array.from(summaryThanksText).slice(0, GIFT_SUMMARY_THANKS_MAX).join(""),
+    );
+  }, [summaryThanksText]);
+
+  // 编辑态 → 配置落盘（防抖 400ms，停笔后保存；失焦时立即提交）
+  useEffect(() => {
+    if (!loaded || summaryThanksComposingRef.current) return;
+    if (summaryThanksText === config.giftSummary.thanks) return;
+    const t = setTimeout(() => {
+      void update({ giftSummary: { ...config.giftSummary, thanks: summaryThanksText } });
+    }, 400);
+    return () => clearTimeout(t);
+  }, [loaded, summaryThanksText, config.giftSummary, update]);
+
+  const updateGiftSummary = useCallback(
+    (patch: Partial<GiftSummaryCardConfig>) => {
+      // 合并当前编辑态感谢语，避免用旧配置覆盖刚输入（尚未落盘）的文本
+      const thanks = Array.from(summaryThanksText).slice(0, GIFT_SUMMARY_THANKS_MAX).join("");
+      void update({ giftSummary: { ...config.giftSummary, thanks, ...patch } });
+    },
+    [config.giftSummary, summaryThanksText, update],
+  );
+
+  // 直接用输入框当前值提交（不读闭包里的旧 state：IME 上屏与失焦同帧时旧值会覆盖刚上屏的文字）
+  const commitSummaryThanks = useCallback(
+    (raw: string) => {
+      const text = Array.from(raw).slice(0, GIFT_SUMMARY_THANKS_MAX).join("");
+      setSummaryThanksText(text);
+      setSummaryThanksPreview(text);
+      if (text === config.giftSummary.thanks) return;
+      void update({ giftSummary: { ...config.giftSummary, thanks: text } });
+    },
+    [config.giftSummary, update],
+  );
+
+  // 卡片 badge 列表：与上方突出显示的选择完全一致
+  const summaryFrames = useMemo(
+    () => buildGiftSummaryFrames(qualityGifts, giftHighlight),
+    [qualityGifts, giftHighlight],
+  );
+
+  // 汇总信息（所有礼物）+ 日期范围（选中 badge 对应记录）：随选择/范围/礼物清单刷新
+  useEffect(() => {
+    if (!loaded || !mid) return;
+    let alive = true;
+    void getGiftSummaryExtras(mid, summaryFrames, config.giftRange)
+      .then((ex) => {
+        if (alive) setSummaryExtras(ex);
+      })
+      .catch(() => {
+        if (alive) setSummaryExtras(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [loaded, mid, summaryFrames, config.giftRange]);
+
+  const summaryCardData = useMemo<GiftSummaryCardData>(
+    () => ({
+      frames: summaryFrames,
+      anchor: { uname: anchorName || "", face: anchorFace || "" },
+      dateStart: summaryExtras?.dateStart || "",
+      dateEnd: summaryExtras?.dateEnd || "",
+      senderCount: summaryExtras?.senderCount ?? 0,
+      giftTypeCount: summaryExtras?.giftTypeCount ?? 0,
+      totalBattery: summaryExtras?.totalBattery ?? 0,
+    }),
+    [summaryFrames, anchorName, anchorFace, summaryExtras],
+  );
+
+  const summaryPreviewConfig = useMemo<GiftSummaryCardConfig>(
+    () => ({ ...config.giftSummary, thanks: summaryThanksPreview }),
+    [config.giftSummary, summaryThanksPreview],
+  );
+
+  /** 等一帧，确保 blur 提交的感谢语已渲染进预览卡片节点再做图片导出 */
+  const nextFrame = () =>
+    new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+  const downloadSummaryCard = useCallback(async () => {
+    const node = summaryCardRef.current;
+    if (!node || summaryDownloading) return;
+    setSummaryDownloading(true);
+    try {
+      await nextFrame();
+      const { toPng } = await import("html-to-image");
+      // 卡片原本就是 1080 宽设计稿：1 倍导出即得 1080px 宽 PNG（透明底仅在勾选透明时保留）
+      const dataUrl = await toPng(node, { pixelRatio: 1, cacheBust: true });
+      const filename = `礼物总结_${yyyymmdd()}.png`;
+      if (await usesOutputFolder()) {
+        const blob = await (await fetch(dataUrl)).blob();
+        await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), filename);
+        toast("图片已保存");
+      } else {
+        const res = await saveMobileOrDownload(dataUrl, filename);
+        if (res === "fallback") toast("未保存到相册，请长按图片保存", "error");
+      }
+    } catch (e: any) {
+      toast(`下载失败：${e?.message || e}`, "error");
+    } finally {
+      setSummaryDownloading(false);
+    }
+  }, [summaryDownloading, toast]);
+
+  const copySummaryCard = useCallback(async () => {
+    const node = summaryCardRef.current;
+    if (!node || summaryCopying) return;
+    setSummaryCopying(true);
+    try {
+      await nextFrame();
+      const { toBlob } = await import("html-to-image");
+      const blob = await toBlob(node, { pixelRatio: 1, cacheBust: true });
+      if (!blob) throw new Error("生成图片失败");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      toast("图片已复制");
+    } catch (e: any) {
+      toast(`复制失败：${e?.message || e}`, "error");
+    } finally {
+      setSummaryCopying(false);
+    }
+  }, [summaryCopying, toast]);
+
+  const triggerEndLiveParty = useCallback(async () => {
+    try {
+      await displayDanmaku.triggerGiftSummaryCard();
+      toast("已触发下播撒花");
+    } catch (e: any) {
+      toast(`下播撒花触发失败：${e?.message || e}`, "error");
+    }
+  }, [toast]);
+
   // 新礼物落盘后实时刷新卡片礼物列表：面板不在画布 WS 上收不到 emitTo 的 gift 广播，
   // 而 notifyQualifyingGift 在 appendGiftRecord 落盘之后触发，此时重读清单即可拿到新礼物。
   useEffect(() => {
@@ -1785,6 +1990,14 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
       void refreshGifts();
     });
     return unsub;
+  }, [loaded, mid, refreshGifts]);
+
+  // 主播开播（本场起点变化）时立即刷新本场礼物预览
+  useEffect(() => {
+    if (!loaded || !mid) return;
+    return subscribeSessionChange(() => {
+      void refreshGifts();
+    });
   }, [loaded, mid, refreshGifts]);
 
   // 已连接时每 60s 刷新一次开播状态（未开播=黄点 / 直播中=绿点），断线重连也会重新刷新
@@ -1796,6 +2009,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
         const info = await withTimeout(resolveRoomInfo(mid), 6000, "刷新开播状态");
         if (alive) {
           setAnchorName(info.uname);
+          setAnchorFace(info.face);
           setLiveStatus(info.liveStatus);
         }
       } catch {
@@ -2303,7 +2517,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
           {/* 第一行：日期范围按钮组（最左）+ 说明文字 + 显示单价大于（最右） */}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              {/* 日期范围：今天（当日 0 点起）/ 一周（最近 7 个自然日），兼作范围选择与显示 */}
+              {/* 时间范围：本场（本次直播，起点取 B瓜打开与开播时间较晚者）/ 一周（最近 7 个自然日） */}
               <div
                 className="flex shrink-0 items-center gap-0.5 rounded-full bg-white/50 p-0.5 shadow-sm"
                 role="radiogroup"
@@ -2311,7 +2525,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
               >
                 {(
                   [
-                    ["today", "今天"],
+                    ["session", "本场"],
                     ["week", "一周"],
                   ] as Array<[GiftRange, string]>
                 ).map(([key, label]) => {
@@ -2459,8 +2673,11 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
               />
             </div>
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-black/60">
-            <span className="text-black/35">点击下方礼物突出显示（显示用户）</span>
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-black/10 pt-3 text-xs text-black/60">
+            <span>
+              <span className="text-black">点击下方礼物突出显示</span>
+              <span className="text-black/35">（显示用户）</span>
+            </span>
             <button
               type="button"
               onClick={selectAllGifts}
@@ -2564,6 +2781,165 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
               )}
             </div>
           )}
+
+          {/* 礼物总结卡片：与上方元素同层级（仅横向分割线，不套卡片）；展示上方突出显示的礼物 badge
+              （固定中档横条 / 透明度 100）+ 可选信息，支持下载/复制图片 */}
+          <div className="mt-3 border-t border-black/10 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-baseline gap-1.5">
+                <span className="text-xs font-semibold text-black/70">礼物总结卡片</span>
+                <span className="text-[11px] text-black/40">通过上面选择礼物↑</span>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <FolderIconButton />
+                <button
+                  type="button"
+                  onClick={() => void downloadSummaryCard()}
+                  disabled={summaryDownloading}
+                  className={btnPillGhost}
+                >
+                  {summaryDownloading ? "生成中…" : "下载图片"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copySummaryCard()}
+                  disabled={summaryCopying}
+                  className={btnPillGhost}
+                >
+                  {summaryCopying ? "复制中…" : "复制图片"}
+                </button>
+              </div>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-black/65">
+              <Check
+                checked={config.giftSummary.transparent}
+                onChange={(v) => updateGiftSummary({ transparent: v })}
+                label="页面透明"
+                muted
+              />
+              <Check
+                checked={config.giftSummary.rainbowBorder}
+                onChange={(v) => updateGiftSummary({ rainbowBorder: v })}
+                label="彩虹边框"
+                muted
+              />
+              <Check
+                checked={config.giftSummary.showAnchor}
+                onChange={(v) => updateGiftSummary({ showAnchor: v })}
+                label="主播信息"
+                muted
+              />
+              <Check
+                checked={config.giftSummary.showDate}
+                onChange={(v) => updateGiftSummary({ showDate: v })}
+                label="日期"
+                muted
+              />
+              <Check
+                checked={config.giftSummary.showSummary}
+                onChange={(v) => updateGiftSummary({ showSummary: v })}
+                label="汇总信息"
+                muted
+              />
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <Check
+                checked={config.giftSummary.showThanks !== false}
+                onChange={(v) => updateGiftSummary({ showThanks: v })}
+                label="显示"
+                muted
+              />
+              <input
+                type="text"
+                value={summaryThanksText}
+                placeholder="自定义感谢语，留空不显示，限20字"
+                spellCheck={false}
+                autoComplete="off"
+                onFocus={() => {
+                  summaryThanksFocusedRef.current = true;
+                }}
+                onCompositionStart={() => {
+                  summaryThanksComposingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  summaryThanksComposingRef.current = false;
+                  setSummaryThanksText(
+                    Array.from(e.currentTarget.value).slice(0, GIFT_SUMMARY_THANKS_MAX).join(""),
+                  );
+                }}
+                onChange={(e) => {
+                  // 合成中（拼音未上屏）原样保留不截断；确认后的输入才限长 20 字
+                  const native = e.nativeEvent as Event & { isComposing?: boolean };
+                  const composing = !!native.isComposing || summaryThanksComposingRef.current;
+                  setSummaryThanksText(
+                    composing
+                      ? e.target.value
+                      : Array.from(e.target.value).slice(0, GIFT_SUMMARY_THANKS_MAX).join(""),
+                  );
+                }}
+                onBlur={(e) => {
+                  summaryThanksFocusedRef.current = false;
+                  // 合成中失焦交给 compositionend / 防抖保存处理，避免把未上屏的拼音当成感谢语
+                  if (summaryThanksComposingRef.current) return;
+                  commitSummaryThanks(e.currentTarget.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+                className={`${inputBase} min-w-0 flex-1 py-1 text-xs`}
+              />
+              <span className="shrink-0 text-[11px] text-black/35">
+                {Array.from(summaryThanksText).length}/{GIFT_SUMMARY_THANKS_MAX}
+              </span>
+            </div>
+            {summaryFrames.length === 0 && (
+              <p className="mt-2 text-[11px] text-black/40">
+                在上方点选突出显示的礼物后，卡片会显示对应的 badge
+              </p>
+            )}
+            {/* 预览区：卡片按 1080 设计稿等比缩放、限制最大高度且完整展示不滚动（仅预览显示，导出尺寸不变）；
+                限宽避免双列时按宽度撑满显得过宽；棋盘格底便于辨认透明背景 */}
+            <div
+              className="mt-2 max-w-[440px] rounded-xl p-2"
+              style={{
+                backgroundImage:
+                  "linear-gradient(45deg, rgba(0,0,0,0.05) 25%, transparent 25%, transparent 75%, rgba(0,0,0,0.05) 75%), linear-gradient(45deg, rgba(0,0,0,0.05) 25%, transparent 25%, transparent 75%, rgba(0,0,0,0.05) 75%)",
+                backgroundSize: "16px 16px",
+                backgroundPosition: "0 0, 8px 8px",
+              }}
+            >
+              <ScaledGiftSummaryCard maxHeight={420}>
+                <GiftSummaryCard
+                  ref={summaryCardRef}
+                  data={summaryCardData}
+                  config={summaryPreviewConfig}
+                />
+              </ScaledGiftSummaryCard>
+            </div>
+            {/* 下播撒花：按钮充当标题 + 精简描述同一行；画布展示总结卡片 30s（彩虹边框旋转流动），
+                15s 后自动触发横幅撒花；主播发送弹幕精确匹配「下播撒花」等效点击本按钮 */}
+            <div className="mt-3 border-t border-black/10 pt-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-black/70">
+                <button
+                  type="button"
+                  disabled={status.state !== "connected"}
+                  title={
+                    status.state === "connected"
+                      ? "在画布展示总结卡片 30 秒，15 秒后自动撒花"
+                      : "需要先开启弹幕监听"
+                  }
+                  onClick={() => void triggerEndLiveParty()}
+                  className={btnPillPrimary}
+                >
+                  下播撒花
+                </button>
+                <p className="text-[11px] font-normal leading-relaxed text-black/45">
+                  直播姬中显示礼物总结 30 秒、中途撒花；主播发弹幕「下播撒花」也触发
+                </p>
+              </div>
+            </div>
+          </div>
         </Card>
 
         {/* 粉丝选择弹窗：点击多粉丝礼物后弹出，可多选；选中顺序 = 画布循环展示顺序 */}

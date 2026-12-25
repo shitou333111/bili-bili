@@ -6,6 +6,7 @@
  *   属于本地运行配置，不上传服务器。
  */
 import { getPlatform } from "@/lib/platform";
+import { normalizeGiftSummaryConfig } from "./gift-summary";
 import {
   DEFAULT_DISPLAY_CONFIG,
   DEFAULT_ENTRY_SAMPLE,
@@ -431,8 +432,13 @@ export function normalizeConfig(raw: unknown): DisplayConfig {
       r.giftPriceThreshold >= 0
         ? r.giftPriceThreshold
         : d.giftPriceThreshold,
-    // 礼物展示时间范围：仅接受 today/week，其余（含旧配置缺失）回退最近一周
-    giftRange: isGiftRange(r.giftRange) ? r.giftRange : d.giftRange,
+    // 礼物展示时间范围：旧配置 "today" 迁移为 "session"（本场）；其余非法/缺失回退最近一周
+    giftRange:
+      (r as any).giftRange === "today"
+        ? "session"
+        : isGiftRange(r.giftRange)
+          ? r.giftRange
+          : d.giftRange,
     // 礼物展示条方向：仅接受 "vertical"，其余（含旧配置缺失）回退横条
     giftBarOrientation: r.giftBarOrientation === "vertical" ? "vertical" : "horizontal",
     // 礼物展示条宽度档位：仅接受三档之一，其余（含旧配置缺失）回退短（旧版宽度）
@@ -446,6 +452,8 @@ export function normalizeConfig(raw: unknown): DisplayConfig {
       r.giftBadgeOpacity >= 0
         ? Math.min(100, Math.round(r.giftBadgeOpacity))
         : d.giftBadgeOpacity,
+    // 礼物总结卡片配置（缺失字段回退默认：不透明底、显示主播/日期/汇总、感谢语空）
+    giftSummary: normalizeGiftSummaryConfig((r as any).giftSummary),
     animeList: Array.isArray(r.animeList)
       ? r.animeList.map((a) => {
           // 兼容旧配置字段 videoPath：作为横屏视频迁移

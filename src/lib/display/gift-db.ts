@@ -32,7 +32,14 @@ import {
 } from "@/lib/stats-client";
 
 import { getGiftImgAnimated } from "@/lib/gift-catalog-client";
-import type { DisplayGiftItem, GiftRange } from "./types";
+import {
+  buildGiftSummaryFrames,
+  type GiftSummaryCardData,
+  type GiftSummaryExtras,
+  type GiftSummaryFrame,
+} from "./gift-summary";
+import { getLiveRoomState, getSessionStartMs } from "./live-session";
+import type { DisplayGiftItem, GiftHighlight, GiftRange } from "./types";
 
 // ==================== 礼物逐条记录文件 ====================
 
@@ -179,25 +186,30 @@ export async function loadGiftRecordsByRange(
 }
 
 /**
- * "达标礼物"清单（供"礼物展示"模块数据来源）：
- * 从礼物逐条记录聚合指定范围的记录（today = 今天；week = 最近 7 个自然日：今天 + 前 6 天），
- * 仅保留单价 > threshold（0=全部）、且能配上图标者。
- * 每组按 giftId 汇总数量，并聚合送礼粉丝列表（fans，按数量降序，供突出显示选择）。
- * 空记录 → 空数组（画布清空）。
+ * 礼物展示时间范围的起止点：
+ *  - session（本场）：起点 = max(B瓜打开时间, 本次开播时间)，终点 = 当前（+1s 兜住同秒记录）
+ *  - week（最近一周）：今天 + 前 6 天的 0 点起，至明天 0 点
  */
-export async function loadRecentQualifyingGifts(
+export async function giftRangeBounds(
   mid: number,
-  threshold: number,
   range: GiftRange = "week",
-): Promise<DisplayGiftItem[]> {
-  // 起始：[今天 0 点] 或 [今天往前 6 天的 0 点]；结束：明天 0 点
-  const start = new Date();
+): Promise<{ start: Date; end: Date }> {
+  const now = new Date();
+  if (range === "session") {
+    const startMs = await getSessionStartMs(mid);
+    return { start: new Date(startMs), end: new Date(now.getTime() + 1000) };
+  }
+  const start = new Date(now);
   start.setHours(0, 0, 0, 0);
-  if (range === "week") start.setDate(start.getDate() - 6);
-  const end = new Date();
+  start.setDate(start.getDate() - 6);
+  const end = new Date(now);
   end.setHours(0, 0, 0, 0);
   end.setDate(end.getDate() + 1);
-  const rows = await loadGiftRecordsByRange(mid, { start, end });
+  return { start, end };
+}
+
+/** 从范围内的逐条记录聚合「达标礼物」清单（单价 > threshold；SC 每条单独成项） */
+function aggregateQualifyingGifts(rows: GiftLogEntry[], threshold: number): DisplayGiftItem[] {
   const map = new Map<number, { giftName: string; price: number; count: number; img: string }>();
   // 每礼物的粉丝聚合：giftId → uid → 累计数量
   const fanMaps = new Map<number, Map<number, { uname: string; face: string; count: number }>>();
@@ -257,6 +269,105 @@ export async function loadRecentQualifyingGifts(
     out.push({ giftId, giftName: v.giftName, price: v.price, count: v.count, img: v.img, fans });
   }
   return [...out, ...scItems];
+}
+
+/**
+ * "达标礼物"清单（供"礼物展示"模块数据来源）：
+ * 从礼物逐条记录聚合指定范围的记录（session = 本场直播；week = 最近 7 个自然日），
+ * 仅保留单价 > threshold（0=全部）、且能配上图标者。
+ * 每组按 giftId 汇总数量，并聚合送礼粉丝列表（fans，按数量降序，供突出显示选择）。
+ * 空记录 → 空数组（画布清空）。
+ */
+export async function loadRecentQualifyingGifts(
+  mid: number,
+  threshold: number,
+  range: GiftRange = "week",
+): Promise<DisplayGiftItem[]> {
+  const rows = await loadGiftRecordsByRange(mid, await giftRangeBounds(mid, range));
+  return aggregateQualifyingGifts(rows, threshold);
+}
+
+/** 选中 badge 是否对应某条礼物记录（用于确定选中礼物的日期范围） */
+function frameMatchesRecord(f: GiftSummaryFrame, r: GiftLogEntry): boolean {
+  if (f.fan.uid > 0 && r.uid !== f.fan.uid) return false;
+  if (typeof f.scBattery === "number") {
+    return typeof r.scBattery === "number" && Math.round(r.scBattery) === Math.round(f.scBattery);
+  }
+  return typeof r.scBattery !== "number" && r.giftId === f.giftId;
+}
+
+/**
+ * 汇总信息：统计范围内【所有】礼物（不受单价阈值/突出选择影响）：
+ *  - 送礼人数：按 uid 去重（无 uid 时退化为昵称）
+ *  - 礼物种类数：普通礼物按 giftId 去重，SC 归为一种
+ *  - 总金额：Σ price × num（电池）
+ *  - 日期范围：优先取选中 badge 对应记录的最早/最晚日期；未选中或匹配不到时退回全部记录
+ */
+function computeGiftSummaryExtras(rows: GiftLogEntry[], frames: GiftSummaryFrame[]): GiftSummaryExtras {
+  const senders = new Set<string>();
+  const types = new Set<string>();
+  let totalBattery = 0;
+  for (const r of rows) {
+    if (r.uid > 0) senders.add(`u:${r.uid}`);
+    else if (r.uname) senders.add(`n:${r.uname}`);
+    types.add(typeof r.scBattery === "number" ? "sc" : `g:${r.giftId || r.giftName}`);
+    totalBattery += (Number(r.price) || 0) * (Number(r.num) || 1);
+  }
+  let dateRows = rows;
+  if (frames.length > 0) {
+    const matched = rows.filter((r) => frames.some((f) => frameMatchesRecord(f, r)));
+    if (matched.length > 0) dateRows = matched;
+  }
+  let dateStart = "";
+  let dateEnd = "";
+  for (const r of dateRows) {
+    const ds = r.date || localDayStr(new Date(r.ts * 1000));
+    if (!ds) continue;
+    if (!dateStart || ds < dateStart) dateStart = ds;
+    if (!dateEnd || ds > dateEnd) dateEnd = ds;
+  }
+  return {
+    senderCount: senders.size,
+    giftTypeCount: types.size,
+    totalBattery: Math.round(totalBattery * 100) / 100,
+    dateStart,
+    dateEnd,
+  };
+}
+
+/** 面板预览用：加载范围内的汇总信息（日期范围基于当前选中 badge） */
+export async function loadGiftSummaryExtras(
+  mid: number,
+  range: GiftRange,
+  frames: GiftSummaryFrame[],
+): Promise<GiftSummaryExtras> {
+  const rows = await loadGiftRecordsByRange(mid, await giftRangeBounds(mid, range));
+  return computeGiftSummaryExtras(rows, frames);
+}
+
+/** 构建完整总结卡片数据（面板下载/画布「下播撒花」共用同一口径） */
+export async function buildGiftSummaryCardData(params: {
+  mid: number;
+  threshold: number;
+  range: GiftRange;
+  highlight: GiftHighlight;
+  anchor?: { uname: string; face: string } | null;
+}): Promise<GiftSummaryCardData> {
+  const rows = await loadGiftRecordsByRange(params.mid, await giftRangeBounds(params.mid, params.range));
+  const gifts = aggregateQualifyingGifts(rows, params.threshold);
+  const frames = buildGiftSummaryFrames(gifts, params.highlight);
+  const extras = computeGiftSummaryExtras(rows, frames);
+  let anchor =
+    params.anchor && (params.anchor.uname || params.anchor.face) ? params.anchor : null;
+  if (!anchor) {
+    const state = await getLiveRoomState(params.mid);
+    if (state && (state.uname || state.face)) anchor = { uname: state.uname, face: state.face };
+  }
+  return {
+    frames,
+    anchor: anchor ?? { uname: "", face: "" },
+    ...extras,
+  };
 }
 
 // ==================== 收入记录读取（anchor-gifts-records.json） ====================

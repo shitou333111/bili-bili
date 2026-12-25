@@ -35,6 +35,7 @@ import {
   type GiftFlipConfig,
   type GiftFlipPhase,
   type GiftHighlight,
+  type GiftSummaryCardConfig,
   type InfoPanelConfig,
   type InfoPanelData,
   type LayoutElementId,
@@ -62,6 +63,8 @@ import BannerButton from "./BannerButton";
 import InfoPanel from "./InfoPanel";
 import GiftFlipCarousel from "./GiftFlipCarousel";
 import GiftFlipReveal, { type GiftFlipActive } from "./GiftFlipReveal";
+import { GiftSummaryCardOverlay } from "./GiftSummaryCard";
+import type { GiftSummaryCardData } from "@/lib/display/gift-summary";
 
 type AnimeEvent = Extract<DisplayEvent, { type: "anime" }>;
 type GiftEffectEvent = Extract<DisplayEvent, { type: "giftEffect" }>;
@@ -228,6 +231,7 @@ type ServerMsg =
   | { type: "giftFlipReset" }
   | { type: "infoPanelConfig"; infoPanel: InfoPanelConfig }
   | { type: "infoPanelData"; infoPanelData: InfoPanelData }
+  | { type: "giftSummaryShow"; data: GiftSummaryCardData; config: GiftSummaryCardConfig }
   | { type: "celebrate" };
 
 /** 入场队列条目：进场用户 + 可选官方动画负载（entryStyle 选中官方项时由服务端随事件附带） */
@@ -417,6 +421,11 @@ export default function DisplayCanvas() {
   const [entrySeq, setEntrySeq] = useState(0);
   const [, setEntryQueue] = useState<EntryItem[]>([]);
   const [gifts, setGifts] = useState<DisplayGiftItem[]>([]);
+  // 下播撒花 · 礼物总结卡片叠加展示（收到 giftSummaryShow 后显示 30s，20s 时自动触发撒花）
+  const [summaryShow, setSummaryShow] = useState<{
+    data: GiftSummaryCardData;
+    config: GiftSummaryCardConfig;
+  } | null>(null);
   // 礼物飘入动画：收到达标礼物时图标从固定起点飘向礼物条落点（null = 无飞行）
   const [flyingGift, setFlyingGift] = useState<FlyingGift | null>(null);
   // 礼物条"吸收"闪烁代际（自增 → GiftFlower 的 flash 层重放动画）
@@ -539,7 +548,14 @@ export default function DisplayCanvas() {
   // 用最新 ref 保存事件处理函数（applyEvent 在下方声明），避免 connect 依赖它导致 TDZ / 反复重建连接
   const applyEventRef = useRef<(p: DisplayEvent) => void>(() => {});
   // 撒花调度（面板 celebrate 消息 → 画布播放）：同样经 ref 转发，connect 内直接引用不进依赖
-  const startPartyRef = useRef<() => void>(() => {});
+  const startPartyRef = useRef<(force?: boolean) => void>(() => {});
+  // 下播撒花调度（总结卡片 30s + 20s 后撒花）：ref 转发避免 connect 依赖重建
+  const showGiftSummaryRef = useRef<(data: GiftSummaryCardData, config: GiftSummaryCardConfig) => void>(
+    () => {},
+  );
+  const summaryHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const summaryPartyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const summaryShowSeqRef = useRef(0);
 
   // 服务端不可达判定：断线超过宽限仍连不上 → 判定本地服务/应用已关闭，浏览器源清空不再显示
   const [serverDown, setServerDown] = useState(false);
@@ -698,6 +714,8 @@ export default function DisplayCanvas() {
         setInfoPanelData(msg.infoPanelData ?? null);
       } else if (msg.type === "giftFlipReset") {
         // 面板「重置」：仅清空面板侧记录；画布侧待播/播放中的翻卡不作处理（主进程已复位调度）
+      } else if (msg.type === "giftSummaryShow") {
+        if (msg.data && msg.config) showGiftSummaryRef.current(msg.data, msg.config);
       } else if (msg.type === "celebrate") {
         // 面板"撒花"按钮：模块开关关闭时不播放
         if (flagsRef.current.banner) startPartyRef.current();
@@ -786,9 +804,10 @@ export default function DisplayCanvas() {
     for (const t of partyTimersRef.current) clearTimeout(t);
     partyTimersRef.current = [];
   }, []);
-  const startParty = useCallback(() => {
-    // 模块开关关闭 / 正在庆祝中：忽略（一次性效果，开关只控制"能否触发"）
-    if (!flagsRef.current.banner || partyingRef.current) return;
+  const startParty = useCallback((force = false) => {
+    // 模块开关关闭 / 正在庆祝中：忽略（一次性效果，开关只控制"能否触发"；
+    // 下播撒花来自独立功能，force=true 时不受横幅模块开关限制）
+    if ((!force && !flagsRef.current.banner) || partyingRef.current) return;
     partyingRef.current = true;
     partyTimersRef.current = [];
     const seq = ++partySeqRef.current;
@@ -838,9 +857,34 @@ export default function DisplayCanvas() {
   }, []);
   startPartyRef.current = startParty;
 
-  // 页面卸载：中断撒花定时循环（防御性清理，避免卸载后仍向引擎派发粒子）
+  // 下播撒花：显示总结卡片 30s，并在第 15s 自动触发横幅撒花（重复触发重置计时）
+  const showGiftSummary = useCallback(
+    (data: GiftSummaryCardData, config: GiftSummaryCardConfig) => {
+      const seq = ++summaryShowSeqRef.current;
+      if (summaryHideTimerRef.current) clearTimeout(summaryHideTimerRef.current);
+      if (summaryPartyTimerRef.current) clearTimeout(summaryPartyTimerRef.current);
+      setSummaryShow({ data, config });
+      summaryPartyTimerRef.current = setTimeout(() => {
+        if (seq !== summaryShowSeqRef.current) return;
+        startPartyRef.current(true);
+      }, 15_000);
+      summaryHideTimerRef.current = setTimeout(() => {
+        if (seq !== summaryShowSeqRef.current) return;
+        setSummaryShow(null);
+      }, 30_000);
+    },
+    [],
+  );
+  showGiftSummaryRef.current = showGiftSummary;
+
+  // 页面卸载：中断撒花 / 下播撒花定时循环（防御性清理，避免卸载后仍向引擎派发粒子）
   useEffect(() => {
-    return () => stopParty();
+    return () => {
+      stopParty();
+      summaryShowSeqRef.current += 1;
+      if (summaryHideTimerRef.current) clearTimeout(summaryHideTimerRef.current);
+      if (summaryPartyTimerRef.current) clearTimeout(summaryPartyTimerRef.current);
+    };
   }, [stopParty]);
 
   // 动画队列
@@ -1594,6 +1638,22 @@ export default function DisplayCanvas() {
             />
           ) : null}
         </MovableBox>
+      )}
+
+      {/* 下播撒花：总结卡片叠加在画布最上层居中展示（30s，彩虹边框旋转流动；
+          第 15s 自动触发上方撒花粒子的 startParty(true)）。 */}
+      {summaryShow && (
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+          style={{ zIndex: 60 }}
+        >
+          <GiftSummaryCardOverlay
+            data={summaryShow.data}
+            config={summaryShow.config}
+            canvasWidth={canvas.w}
+            canvasHeight={canvas.h}
+          />
+        </div>
       )}
     </div>
   );

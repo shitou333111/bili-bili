@@ -1636,36 +1636,44 @@ pub fn run() {
     // 变化则清空 hotswap 缓存目录 → 插件解析不到 current → 直接用新包内嵌前端。
     // 仅清缓存，不影响后续正常热更新（插件下次启动会重新按 manifest 判断下载）。
     // 目录计算必须与 tauri-plugin-hotswap 内部 resolve_base_dir 完全一致。
-    const NATIVE_BUILD_DATE: &str = env!("BILI_BUILD_DATE");
-    let hotswap_app_id = context.config().identifier.clone();
-    let hotswap_base = {
-        #[cfg(not(target_os = "android"))]
-        {
-            let base = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-            base.join(&hotswap_app_id).join("hotswap")
+    //
+    // 仅 release（正式包）执行：`tauri dev` 编译的是 debug 构建，BILI_BUILD_DATE 是"今天"，
+    // 与正式包构建日期必然不同；而 dev 与正式包共用同一个 identifier / AppData 目录，
+    // 若 dev 也执行清理，会把正式包已下载的 OTA bundle 删掉并写回 dev 的日期戳，
+    // 之后正式包启动又因日期戳不匹配再次清缓存 → 正式包热更新被撤销、版本回退（内嵌旧前端）。
+    // dev 走 devUrl 本地开发服务器，本就不使用 hotswap 缓存，直接跳过即可。
+    if !cfg!(debug_assertions) {
+        const NATIVE_BUILD_DATE: &str = env!("BILI_BUILD_DATE");
+        let hotswap_app_id = context.config().identifier.clone();
+        let hotswap_base = {
+            #[cfg(not(target_os = "android"))]
+            {
+                let base = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+                base.join(&hotswap_app_id).join("hotswap")
+            }
+            #[cfg(target_os = "android")]
+            {
+                // Android 包名不允许含 '-'，tauri 生成工程时会替换为 '_'（与插件/Manifest 约定一致）
+                let pkg = hotswap_app_id.replace('-', "_");
+                std::path::PathBuf::from("/data/data").join(pkg).join("files/hotswap")
+            }
+        };
+        if let Some(stamp) = hotswap_base.parent().map(|p| p.join(".native-build-date")) {
+            let prev = std::fs::read_to_string(&stamp).ok();
+            if prev.as_deref() != Some(NATIVE_BUILD_DATE) {
+                eprintln!(
+                    "[hotswap] 原生包日期 {:?} -> {}，清空陈旧热更新缓存: {}",
+                    prev,
+                    NATIVE_BUILD_DATE,
+                    hotswap_base.display()
+                );
+                let _ = std::fs::remove_dir_all(&hotswap_base);
+            }
+            if let Some(dir) = stamp.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&stamp, NATIVE_BUILD_DATE);
         }
-        #[cfg(target_os = "android")]
-        {
-            // Android 包名不允许含 '-'，tauri 生成工程时会替换为 '_'（与插件/Manifest 约定一致）
-            let pkg = hotswap_app_id.replace('-', "_");
-            std::path::PathBuf::from("/data/data").join(pkg).join("files/hotswap")
-        }
-    };
-    if let Some(stamp) = hotswap_base.parent().map(|p| p.join(".native-build-date")) {
-        let prev = std::fs::read_to_string(&stamp).ok();
-        if prev.as_deref() != Some(NATIVE_BUILD_DATE) {
-            eprintln!(
-                "[hotswap] 原生包日期 {:?} -> {}，清空陈旧热更新缓存: {}",
-                prev,
-                NATIVE_BUILD_DATE,
-                hotswap_base.display()
-            );
-            let _ = std::fs::remove_dir_all(&hotswap_base);
-        }
-        if let Some(dir) = stamp.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&stamp, NATIVE_BUILD_DATE);
     }
 
     let (hotswap, context) =

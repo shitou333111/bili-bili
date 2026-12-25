@@ -101,7 +101,7 @@ export default function WindowTitleBar() {
         {/* 刷新按钮：效果等同 F5（location.reload()，重新加载页面）；点击与加载过程中转圈 */}
         <button
           type="button"
-          title="刷新软件，相当于重启。通常用于显示新活动，刷新数据是下面的绿色按钮"
+          title="刷新软件界面，相当于重启。通常用于显示新活动，刷新数据是下面的绿色按钮"
           onClick={control(async () => {
             setSpinning(true); // 立即给出点击反馈
             // 稍候 120ms 让转圈动画先绘制出来，再执行等价 F5 的刷新

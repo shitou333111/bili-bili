@@ -112,7 +112,7 @@ function GuideContent({
       >
         {/* 标题栏 */}
         <div className="flex shrink-0 items-center justify-between border-b border-black/5 px-4 py-2.5">
-          <h3 className="text-[14px] font-semibold text-[#1f1c17]">导入表格文件，补全历史消费记录</h3>
+          <h3 className="text-[14px] font-semibold text-[#1f1c17]">导入表格文件，补全历史消费记录（步骤）</h3>
           <button
             type="button"
             onClick={onClose}

@@ -590,8 +590,8 @@ const MEDAL_CLEAN_TOOL: ToolDef = { icon: "/fans-icon.png", title: "粉丝牌清
 const MEDALS_MAX_PAGES = 100;
 /** 关注列表全量拉分页的安全上限（接口每页 50 条，即最多 20000 个关注） */
 const FOLLOWINGS_MAX_PAGES = 400;
-/** 帮助页「数据补全丨数据备份丨数据导入」卡片暂时屏蔽（后续开放改回 false 即可恢复） */
-const DATA_BACKUP_IMPORT_DISABLED = true;
+/** 帮助页「数据补全丨数据备份丨数据导入」卡片开关（false = 已开放显示） */
+const DATA_BACKUP_IMPORT_DISABLED = false;
 const REVIVE_SHOT_TOOL: ToolDef = { icon: "📸", title: "复活曲截图", desc: "复活曲倒计时投屏 + 自动截图，直播多人局必备工具", needsLogin: false };
 const MEDICAL_TOOL: ToolDef = { icon: "💊", title: "多人接力PK医药费", desc: "多人接力PK结算医药费，自动检测、发收与归档", needsLogin: false };
 const YEAR_VIP_TOOL: ToolDef = { icon: "🎁", title: "年度大会员领B币换电池", desc: "领取年度会员每月赠送的5个B币，可分别开启自动领取与自动兑换。注意，兑换的是全部B币余额", needsLogin: true };
