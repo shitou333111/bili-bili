@@ -247,9 +247,13 @@ async function sendToDevice(
   cfg: StoredNotifyConfig,
   deviceKey: string,
   message: BarkMessage,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; message: string }> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), PUSH_TIMEOUT_MS);
+  const onAbort = () => ctrl.abort();
+  signal?.addEventListener("abort", onAbort);
+  if (signal?.aborted) ctrl.abort();
   try {
     const res = await fetch(`${cfg.serverUrl}/push`, {
       method: "POST",
@@ -289,13 +293,16 @@ async function sendToDevice(
   } catch (err) {
     const msg =
       err instanceof Error
-        ? err.name === "AbortError"
-          ? "请求超时"
+        ? err.name === "AbortError" || err.name === "TimeoutError"
+          ? signal?.aborted
+            ? "推送已取消"
+            : "请求超时"
           : err.message
         : String(err);
     return { ok: false, message: msg.slice(0, 100) };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -303,7 +310,7 @@ async function pushAll(
   cfg: StoredNotifyConfig,
   event: string,
   message: BarkMessage,
-  opts?: { ignoreEnabled?: boolean },
+  opts?: { ignoreEnabled?: boolean; signal?: AbortSignal },
 ): Promise<PushOutcome> {
   if (!opts?.ignoreEnabled && !cfg.enabled) {
     return { ok: false, message: "未开启失效推送", successCount: 0, totalCount: cfg.keys.length };
@@ -311,7 +318,9 @@ async function pushAll(
   if (!cfg.keys.length) {
     return { ok: false, message: "未配置 Bark 设备", successCount: 0, totalCount: 0 };
   }
-  const results = await Promise.all(cfg.keys.map((key) => sendToDevice(cfg, key, message)));
+  const results = await Promise.all(
+    cfg.keys.map((key) => sendToDevice(cfg, key, message, opts?.signal)),
+  );
   const successCount = results.filter((r) => r.ok).length;
   const totalCount = results.length;
   const ok = successCount === totalCount;
@@ -441,11 +450,12 @@ export function clearNotifiedAccount(cookie: string): void {
 export async function sendBarkNotice(
   event: string,
   message: BarkMessage,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; message: string }> {
   const cfg = await readConfig();
   if (!cfg.enabled) return { ok: false, message: "未开启 Bark 推送" };
   if (!cfg.keys.length) return { ok: false, message: "未配置 Bark 设备" };
-  const result = await pushAll(cfg, event, message);
+  const result = await pushAll(cfg, event, message, { signal });
   return { ok: result.ok, message: result.message };
 }
 

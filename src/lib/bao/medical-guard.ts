@@ -21,6 +21,7 @@ import { sendBarkNotice } from "./notify";
 import {
   evaluateMedicalGuard,
   type MedicalGuardEvaluation,
+  type MedicalGuardPkInfo,
   type MedicalGuardRawData,
 } from "./medical-guard-core";
 import type { MedicalGuardState, MedicalGuardTargetStatus } from "./types";
@@ -82,6 +83,8 @@ type TargetRuntime = {
   notifyAttempts: number;
   notifyInFlight: boolean;
   notifyRetryTimer: ReturnType<typeof setTimeout> | null;
+  /** 进行中的 Bark 推送（删除目标时中止，避免删除后仍送达） */
+  notifyAbort: AbortController | null;
 };
 
 type GuardRuntime = {
@@ -231,6 +234,7 @@ function createRuntimeTarget(target: StoredTarget): TargetRuntime {
     notifyAttempts: 0,
     notifyInFlight: false,
     notifyRetryTimer: null,
+    notifyAbort: null,
   };
 }
 
@@ -363,6 +367,44 @@ async function fetchUniversalWithCookie(
   }
 }
 
+type RoomInfoResp = {
+  code?: number | string;
+  message?: string;
+  data?: { pk_info_v2?: MedicalGuardPkInfo | null } | null;
+};
+
+/** 拉取房间信息里的 pk_info_v2（多人接力 PK 倒计时来源，实证字段） */
+async function fetchPkInfoWithCookie(
+  roomId: number,
+  cookie: string,
+): Promise<MedicalGuardPkInfo | null> {
+  const buvid = await getBiliCookie().catch(() => "");
+  const fullCookie =
+    buvid && !/buvid3=/i.test(cookie) ? `${buvid}; ${cookie}` : cookie;
+  const url =
+    "https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom" +
+    `?room_id=${encodeURIComponent(String(roomId))}`;
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": UA,
+        Referer: `https://live.bilibili.com/${roomId}`,
+        Accept: "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        Cookie: fullCookie,
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as RoomInfoResp;
+    if (Number(json.code) !== 0) return null;
+    return json.data?.pk_info_v2 ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function buildAccountAttempts(): Promise<ApiAccount[]> {
   const service = getBaoService();
   const preferred = await service.pickListenerAccount().catch(() => null);
@@ -417,7 +459,12 @@ async function checkWithAccounts(
     const result = await fetchUniversalWithCookie(roomId, rt.uid, account.cookie);
     if (result.ok) {
       runtime.credentialStreaks.delete(account.cookie);
-      const evaluation = evaluateMedicalGuard(result.data, rt.uid);
+      // 多人会话中再取 pk_info_v2 拿本局倒计时；失败不影响判定（消息改显示连线时长）
+      let pkInfo: MedicalGuardPkInfo | null = null;
+      if (String(result.data?.biz_session_id ?? "").trim()) {
+        pkInfo = await fetchPkInfoWithCookie(roomId, account.cookie);
+      }
+      const evaluation = evaluateMedicalGuard(result.data, rt.uid, pkInfo);
       if (evaluation.target?.name) rt.uname = evaluation.target.name;
       return { account, evaluation };
     }
@@ -457,6 +504,23 @@ function applyEvaluation(
   rt.accountRole = account.role;
 }
 
+/** 倒计时格式："X 小时 X 分 X 秒" */
+function formatCountdown(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rest = s % 60;
+  return h > 0 ? `${h} 小时 ${m} 分 ${rest} 秒` : m > 0 ? `${m} 分 ${rest} 秒` : `${rest} 秒`;
+}
+
+/** 连线时长格式："X 小时 X 分" */
+function formatElapsed(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${h} 小时 ${m} 分` : `${m} 分`;
+}
+
 function buildNeedGrabMessage(
   rt: TargetRuntime,
   ev: MedicalGuardEvaluation,
@@ -467,13 +531,23 @@ function buildNeedGrabMessage(
     const marker = anchor.uid === rt.uid ? "（监听主播）" : "";
     return `${idx + 1}. ${name}${marker} ${formatScore(anchor.score)} 分`;
   });
+  // 计时行：本局倒计时未结束显示倒计时；结束后显示连线时长（都取不到则不显示该行）
+  const timingLine =
+    ev.timing.countdownSec != null && ev.timing.countdownSec > 0
+      ? `本局倒计时：${formatCountdown(ev.timing.countdownSec)}`
+      : ev.timing.connectedSec != null
+        ? `连线时长：${formatElapsed(ev.timing.connectedSec)}`
+        : "";
   const body = [
     `每人预期医药费：${formatAmount(ev.perPerson)} 元（总额 ${formatAmount(ev.total)} 元，${ev.participants} 人${ev.full ? " · 已打满" : " · 未打满"}）`,
+    timingLine,
     "本局分数：",
     ...ranking,
     "请尽快前往直播间守护医药费。",
     stamp(),
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
   return { title, body };
 }
 
@@ -481,6 +555,38 @@ function clearNotifyRetryTimer(rt: TargetRuntime): void {
   if (rt.notifyRetryTimer) {
     clearTimeout(rt.notifyRetryTimer);
     rt.notifyRetryTimer = null;
+  }
+}
+
+/** 停止并移除目标运行时：清理轮询/重试定时器并中止进行中的推送 */
+function stopTarget(rt: TargetRuntime): void {
+  const runtime = getRuntime();
+  if (rt.timer) {
+    clearTimeout(rt.timer);
+    rt.timer = null;
+  }
+  clearNotifyRetryTimer(rt);
+  rt.notifyAbort?.abort();
+  rt.notifyAbort = null;
+  runtime.targets.delete(rt.uid);
+}
+
+/** 目标是否仍在配置文件中；读取失败返回 null（未知，不能作为移除依据，避免误杀） */
+async function isTargetConfigured(uid: number): Promise<boolean | null> {
+  let text: string;
+  try {
+    text = await fs.readFile(FILE, "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!Array.isArray(parsed?.targets)) return null;
+    return parsed.targets.some(
+      (item) => Math.floor(Number((item as Record<string, unknown>)?.uid)) === uid,
+    );
+  } catch {
+    return null;
   }
 }
 
@@ -493,15 +599,26 @@ async function attemptNotify(
   if (runtime.targets.get(rt.uid) !== rt) return;
   if (rt.needEpisodeSession !== sidKey || rt.needEpisodeActive) return;
   if (rt.notifyAttempts >= MAX_NOTIFY_ATTEMPTS) return;
+  // 删除后兜底：配置文件里已不存在该目标（可能被其他实例/外部删除）→ 不再推送并自我停止
+  const configured = await isTargetConfigured(rt.uid);
+  if (runtime.targets.get(rt.uid) !== rt) return;
+  if (configured === false) {
+    stopTarget(rt);
+    return;
+  }
   rt.notifyInFlight = true;
   clearNotifyRetryTimer(rt);
   rt.notifyAttempts += 1;
   rt.lastNotifyAt = Date.now();
-  const result = await sendBarkNotice("medical_guard", msg).catch((err) => ({
+  // 删除目标时中止进行中的推送，避免删除后仍送达手机
+  const ac = new AbortController();
+  rt.notifyAbort = ac;
+  const result = await sendBarkNotice("medical_guard", msg, ac.signal).catch((err) => ({
     ok: false,
     message: errorText(err),
   }));
   rt.notifyInFlight = false;
+  if (rt.notifyAbort === ac) rt.notifyAbort = null;
   if (runtime.targets.get(rt.uid) !== rt) return;
   if (rt.needEpisodeSession !== sidKey) return;
   rt.lastNotifyOk = result.ok;
@@ -546,6 +663,11 @@ async function runCheck(rt: TargetRuntime): Promise<void> {
   rt.checking = true;
   const now = Date.now();
   try {
+    // 多实例/外部删除兜底：配置里已不存在该目标时自我停止（读取失败返回 null 不处理）
+    if ((await isTargetConfigured(rt.uid)) === false) {
+      stopTarget(rt);
+      return;
+    }
     const { account, evaluation } = await checkWithAccounts(rt);
     if (runtime.targets.get(rt.uid) !== rt) return;
     applyEvaluation(rt, evaluation, account);
@@ -650,11 +772,7 @@ export async function removeMedicalGuardTarget(
     await writeConfig(cfg);
     const runtime = getRuntime();
     const rt = runtime.targets.get(uid);
-    if (rt) {
-      if (rt.timer) clearTimeout(rt.timer);
-      clearNotifyRetryTimer(rt);
-      runtime.targets.delete(uid);
-    }
+    if (rt) stopTarget(rt);
     runtime.credentialStreaks.clear();
     return { ok: true, message: "已移除监听" };
   });

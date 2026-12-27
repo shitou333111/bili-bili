@@ -79,6 +79,13 @@ _probe_js/
 # test scratch files
 .fttest/
 
+# 本地验证截图与调试产物（不随仓库分发）
+/.screenshots/
+/.dbg/
+
+# 弹幕库调研/探测的临时产物（脚本已清理，采样数据仅本地保留）
+/.data/danmaku-probe/
+
 # 测试/调试脚本目录（测试脚本统一放 scripts/tests/，不进 git；构建脚本 scripts/*.mjs 仍需跟踪）
 /scripts/tests/
 /scripts/output/

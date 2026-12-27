@@ -34,6 +34,41 @@ export type MedicalGuardRawData = {
   biz_session_id?: string;
   members?: MedicalGuardRawMember[];
   channel_users?: Array<string | number>;
+  /** 连线时长（秒）：本房间自 room_start_at 起的已连线时长，对应直播间「连线中 mm:ss」计时 */
+  room_start_at_ts?: number;
+  /** 会话时长（秒）：自 session_start_at 起（整个多人会话，非本房间连线时长） */
+  session_start_at_ts?: number;
+  /** 服务器当前时间（秒） */
+  system_time_unix?: number;
+  [key: string]: unknown;
+};
+
+/** getInfoByRoom → data.pk_info_v2.pk_basic（多人接力 PK 倒计时来源，实证字段） */
+export type MedicalGuardPkBasic = {
+  pk_id?: number | string;
+  biz_session_id?: string;
+  status?: number | string;
+  type?: number | string;
+  sub_type?: number | string;
+  start_time?: number | string;
+  begin_start_time?: number | string;
+  end_time?: number | string;
+  punish_end_time?: number | string;
+  template_id?: string;
+};
+
+/** getInfoByRoom → data.pk_info_v2（实测 2026-12-27 生产环境字段） */
+export type MedicalGuardPkInfo = {
+  pk_basic?: MedicalGuardPkBasic | null;
+  /** 服务器当前时间（秒） */
+  timestamp?: number | string;
+  pk_play?: { final_conf?: { end_time?: number | string } | null } | null;
+};
+
+/** 本局计时：倒计时（剩余秒）与连线时长（已连秒） */
+export type EpisodeTiming = {
+  countdownSec: number | null;
+  connectedSec: number | null;
 };
 
 export type EvaluatedAnchor = {
@@ -59,7 +94,58 @@ export type MedicalGuardEvaluation = {
   grabberUids: number[];
   total: number;
   perPerson: number;
+  /** 本局倒计时 / 连线时长（用于推送消息） */
+  timing: EpisodeTiming;
 };
+
+/**
+ * 本局倒计时 / 连线时长（均为实证字段，2026-12-27 生产环境验证）：
+ * - 倒计时：getInfoByRoom → pk_info_v2.pk_basic，按 PK 状态取结束时间减服务器时间，
+ *   与 B 站前端 pkComposite 计时完全一致：
+ *   101（等待开始）到 begin_start_time||start_time、201（PK 中）到 end_time、
+ *   301（最后冲刺）到 pk_play.final_conf.end_time、601/602（惩罚）到 punish_end_time；
+ * - 连线时长：UniversalInfoForAudience → room_start_at_ts（自 room_start_at 起的已连线秒数，
+ *   B 站前端 line-template-time 的「连线中 mm:ss」即用它）。
+ * 倒计时已结束（剩余 <= 0）或没有进行中的 PK 时 countdownSec = null，消息改显示连线时长。
+ */
+export function extractEpisodeTiming(
+  universal: MedicalGuardRawData | null | undefined,
+  pkInfo: MedicalGuardPkInfo | null | undefined,
+  nowMs = Date.now(),
+): EpisodeTiming {
+  const connectedRaw = Number(universal?.room_start_at_ts);
+  const sessionRaw = Number(universal?.session_start_at_ts);
+  const connectedSec =
+    Number.isFinite(connectedRaw) && connectedRaw > 0
+      ? connectedRaw
+      : Number.isFinite(sessionRaw) && sessionRaw > 0
+        ? sessionRaw
+        : null;
+
+  let countdownSec: number | null = null;
+  const pb = pkInfo?.pk_basic ?? null;
+  if (pb) {
+    const pkSession = String(pb.biz_session_id ?? "").trim();
+    const uniSession = String(universal?.biz_session_id ?? "").trim();
+    // PK 需归属同一多人会话才采用（避免旧局残留数据）
+    if (!pkSession || !uniSession || pkSession === uniSession) {
+      const status = Number(pb.status);
+      let endSec = 0;
+      if (status === 101) endSec = Number(pb.begin_start_time) || Number(pb.start_time) || 0;
+      else if (status === 201) endSec = Number(pb.end_time) || 0;
+      else if (status === 301)
+        endSec = Number(pkInfo?.pk_play?.final_conf?.end_time) || Number(pb.end_time) || 0;
+      else if (status === 601 || status === 602) endSec = Number(pb.punish_end_time) || 0;
+      const serverNowRaw = Number(pkInfo?.timestamp) || Number(universal?.system_time_unix) || 0;
+      const serverNowSec = serverNowRaw > 0 ? serverNowRaw : nowMs / 1000;
+      if (endSec > 0) {
+        const remain = Math.round(endSec - serverNowSec);
+        if (remain > 0) countdownSec = remain;
+      }
+    }
+  }
+  return { countdownSec, connectedSec };
+}
 
 function toScore(value: unknown): number {
   const raw = Number(value);
@@ -67,10 +153,12 @@ function toScore(value: unknown): number {
   return Math.round((raw / 100) * 100) / 100;
 }
 
-/** 把 UniversalInfoForAudience 的 data 解析成守护判定结果 */
+/** 把 UniversalInfoForAudience 的 data（+ getInfoByRoom 的 pk_info_v2）解析成守护判定结果 */
 export function evaluateMedicalGuard(
   raw: MedicalGuardRawData | null | undefined,
   targetUid: number,
+  pkInfo: MedicalGuardPkInfo | null = null,
+  now = Date.now(),
 ): MedicalGuardEvaluation {
   const data = raw ?? {};
   const sessionId = String(data.biz_session_id ?? "").trim();
@@ -116,6 +204,7 @@ export function evaluateMedicalGuard(
     grabberUids: [],
     total: 0,
     perPerson: 0,
+    timing: extractEpisodeTiming(data, pkInfo, now),
   };
 
   if (!sessionId || participants === 0 || !target) {

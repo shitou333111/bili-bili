@@ -198,6 +198,27 @@ export async function GET(request: NextRequest) {
 
       const savedSession = await saveSession(session);
 
+      // 弹幕共享库：刚扫码登录的账号，服务端登录态必然有效，即时刷新该账号的主播有效性记录，
+      // 并在后台自动同步近 30 天直播弹幕（登录后的自动化更新，无需手动触发；新主播也由此入库）。
+      try {
+        const [{ markAnchorLoginValid }, { readIndex }, { startSync }, { sessionCanSyncBilibili }] =
+          await Promise.all([
+            import("@/lib/danmu/anchor-validity"),
+            import("@/lib/danmu/store"),
+            import("@/lib/danmu/sync"),
+            import("@/lib/danmu/auth"),
+          ]);
+        await markAnchorLoginValid(savedSession.mid, { uname: savedSession.uname });
+        if (sessionCanSyncBilibili(savedSession)) {
+          const index = await readIndex();
+          const inLibrary = Boolean(index.anchors[String(savedSession.mid)]);
+          // 非库内账号暂不做 UID 补全（避免普通用户登录时触发限速搜索）；入库后的每日同步会补全
+          startSync(savedSession, { force: false, skipUidEnrich: !inLibrary });
+        }
+      } catch (err) {
+        console.warn("[QR Login] 弹幕库登录后自动同步失败:", err);
+      }
+
       const localResponse = NextResponse.json<ApiResponse<QRPollResult & { sid?: string; userToken?: string }>>(
         {
           code: data.code,

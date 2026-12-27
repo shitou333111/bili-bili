@@ -37,4 +37,11 @@ export async function register() {
   } catch (err) {
     console.error("[keepalive] 启动会话保活失败", err);
   }
+  try {
+    // 弹幕共享库：每天北京时间 05:00 校验库内主播登录态，并对有效主播增量同步近 30 天弹幕
+    const { startDanmuDailyTask } = await import("./lib/danmu/daily");
+    startDanmuDailyTask();
+  } catch (err) {
+    console.error("[danmu-daily] 启动每日任务失败", err);
+  }
 }

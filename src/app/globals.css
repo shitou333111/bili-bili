@@ -49,6 +49,56 @@ body {
   display: none; /* Chrome/Safari/Edge */
 }
 
+/* 弹幕共享库页面（.danmu-page）：恢复页面与内部滚动容器的滚动条，其余页面仍全局隐藏。
+   必须写在下方 .scrollbar-none 之前，保证带有 .scrollbar-none 的元素仍可单独隐藏。 */
+html:has(.danmu-page) {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(31, 36, 40, 0.32) transparent;
+}
+html:has(.danmu-page)::-webkit-scrollbar,
+body:has(.danmu-page)::-webkit-scrollbar {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+html:has(.danmu-page)::-webkit-scrollbar-thumb,
+body:has(.danmu-page)::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(31, 36, 40, 0.28);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+html:has(.danmu-page)::-webkit-scrollbar-thumb:hover,
+body:has(.danmu-page)::-webkit-scrollbar-thumb:hover {
+  background: rgba(31, 36, 40, 0.45);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+html:has(.danmu-page)::-webkit-scrollbar-track,
+body:has(.danmu-page)::-webkit-scrollbar-track {
+  background: transparent;
+}
+.danmu-page,
+.danmu-page * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(31, 36, 40, 0.28) transparent;
+}
+.danmu-page ::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 8px;
+}
+.danmu-page ::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(31, 36, 40, 0.26);
+}
+.danmu-page ::-webkit-scrollbar-thumb:hover {
+  background: rgba(31, 36, 40, 0.42);
+}
+.danmu-page ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 /* 内容最大宽度约束（所有页面统一使用） */
 /* --page-max-width 由 layout.ts 的 PAGE_MAX_WIDTH_NUM 在页面启动时注入 */
 .content-wrapper {

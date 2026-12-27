@@ -110,7 +110,7 @@ export default function SponsorCard() {
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-bold text-black/85">扫码赞助</h3>
             <p className="mt-0.5 text-justify text-sm text-black/70 leading-relaxed [text-justify:inter-ideograph]">
-              服务器每年花费2000，作者很需要这笔钱。但自愿赞赏，5块不嫌少，100不嫌多
+              服务器每年花2000，作者需要这笔钱。但自愿赞赏，5块不嫌少，100不嫌多
             </p>
           </div>
         </div>
