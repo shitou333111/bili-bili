@@ -11,6 +11,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# build.rs 在 tauri dev 模式向 TAURI_CONFIG 注入 dev identifier（serde_json 合并配置用）
+serde_json = "1"
 
 # 仅 Android：用于 JNI 调用 Activity.finish()，让面板 Activity 真正结束并从返回栈移除
 [target.'cfg(target_os = "android")'.dependencies]
@@ -25,8 +27,9 @@ tauri-plugin-ios-webview-insets = "=0.1.0"
 
 # 仅 Windows：原地替换更新（绿色单文件免安装方案的持久化更新）。
 # 用 OpenProcess/WaitForSingleObject 等待旧进程退出，之后才能替换被锁定的 exe 文件。
+# Win32_Security：单实例锁 CreateMutexW 的 SECURITY_ATTRIBUTES 参数类型（见 lib.rs ensure_single_instance）。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 # 仅 Windows：展示模块"选择入场动画视频"用原生文件选择框。
 rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
 # 仅 Windows：「原始录屏」用 Windows Graphics Capture 抓 WSA 里的 B 站 APP 窗口纹理，

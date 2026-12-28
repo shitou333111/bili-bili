@@ -6,7 +6,7 @@
  * - 单一搜索框同时搜索直播间与用户，搜索结果分为「直播间」「用户」两个折叠卡片
  *   （默认展开，各默认显示前 2 行匹配结果，可点击图标展开全部 / 收起卡片）
  * - 点击直播间 / 搜索结果主播 / 我的直播间：打开单独的直播间场次列表页面（同用户时间线）
- * - 最近查看：横向滚动（不换行）；场次只显示主播名 + 开播月-日
+ * - 最近查看：单行横向滚动（不换行，桌面可拖拽）；蓝/橙背景色区分场次与用户，不显示类型标签与单条删除，仅保留清空全部；场次只显示主播名 + 开播月-日
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -25,7 +25,6 @@ type Props = {
   onOpenLive: (key: string, meta?: { title?: string; sub?: string }) => void;
   onOpenUser: (name: string, meta?: { count?: number; lives?: number }) => void;
   onOpenAnchor: (uid: number, info?: { name?: string; face?: string }) => void;
-  onRemoveRecent: (item: DanmuRecentItem) => void;
   onClearRecent: () => void;
 };
 
@@ -113,7 +112,6 @@ export default function DanmuBrowse({
   onOpenLive,
   onOpenUser,
   onOpenAnchor,
-  onRemoveRecent,
   onClearRecent,
 }: Props) {
   // ---------- 统一搜索 ----------
@@ -339,7 +337,7 @@ export default function DanmuBrowse({
     <section className="mt-4 rounded-3xl border border-black/[0.06] bg-white/80 shadow-sm backdrop-blur">
       {/* 最近查看：单行横向滚动；清空按钮固定在滚动区外 */}
       {recent.length > 0 ? (
-        <div className="flex items-center gap-2 border-b border-black/[0.06] px-4 py-2">
+        <div className="flex items-center gap-2 border-b border-black/[0.06] px-2.5 py-2 sm:px-4">
           <span className="shrink-0 text-[11px] text-black/40">最近查看</span>
           <div
             ref={recentScrollRef}
@@ -359,42 +357,31 @@ export default function DanmuBrowse({
           >
             <div className="flex w-max items-center gap-1.5">
               {recent.map((r) => {
-                const liveDate = r.type === "live" ? recentLiveDate(r.sub) : "";
-                const displayTitle = r.type === "live" ? recentLiveTitle(r.title) : r.title;
+                const isLive = r.type === "live";
+                const liveDate = isLive ? recentLiveDate(r.sub) : "";
+                const displayTitle = isLive ? recentLiveTitle(r.title) : r.title;
+                const toneClass = isLive
+                  ? "border-[#c3dfe9] bg-[#f1f9fc] text-[#27566a] hover:border-[#7fc3d6] hover:bg-[#e5f4fa] hover:text-[#123c4d]"
+                  : "border-[#f0d9b5] bg-[#fdf6ea] text-[#8a5a12] hover:border-[#e3c98a] hover:bg-[#fbf0dc] hover:text-[#6d4510]";
                 return (
-                  <span
+                  <button
                     key={`${r.type}:${r.target}`}
-                    className="inline-flex shrink-0 items-center rounded-full border border-[#c3dfe9] bg-[#f1f9fc] text-[12px] text-[#27566a]"
+                    type="button"
+                    onClick={() =>
+                      isLive
+                        ? onOpenLive(r.target, { title: r.title, sub: r.sub })
+                        : onOpenUser(r.target)
+                    }
+                    title={liveDate ? `${displayTitle} ${liveDate}` : displayTitle}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-left text-[12px] transition ${toneClass}`}
                   >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        r.type === "live"
-                          ? onOpenLive(r.target, { title: r.title, sub: r.sub })
-                          : onOpenUser(r.target)
-                      }
-                      title={liveDate ? `${displayTitle} ${liveDate}` : displayTitle}
-                      className="flex min-w-0 items-center gap-1 py-1 pl-2.5 pr-1.5 text-left transition hover:text-[#123c4d]"
-                    >
-                      <span className="shrink-0 text-[10px] text-black/35">
-                        {r.type === "live" ? "场次" : "用户"}
+                    <span className="max-w-[180px] truncate">{displayTitle}</span>
+                    {liveDate ? (
+                      <span className="shrink-0 text-[10.5px] opacity-55 tabular-nums">
+                        {liveDate}
                       </span>
-                      <span className="max-w-[150px] truncate">{displayTitle}</span>
-                      {liveDate ? (
-                        <span className="shrink-0 text-[10.5px] text-black/45 tabular-nums">
-                          {liveDate}
-                        </span>
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveRecent(r)}
-                      aria-label={`移除最近查看 ${displayTitle}`}
-                      className="px-1.5 py-1 text-[12px] leading-none text-black/30 transition hover:text-black/60"
-                    >
-                      ×
-                    </button>
-                  </span>
+                    ) : null}
+                  </button>
                 );
               })}
             </div>
@@ -409,7 +396,7 @@ export default function DanmuBrowse({
         </div>
       ) : null}
 
-      <div className="p-3 sm:p-4">
+      <div className="p-2.5 sm:p-4">
         {/* 单一搜索框：同时查询直播间与用户 */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-0 flex-1">

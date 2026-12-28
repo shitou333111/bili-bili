@@ -84,6 +84,26 @@ export type MedicalUnameResult = {
   data?: { uid: number; uname: string } | null;
 };
 
+/** pk_info_v2.members[]：B站页面实际展示的 PK 分数是这里的 votes（与 universal 的 price 可能不同） */
+export type MedicalPkMember = {
+  uid?: number | string;
+  uname?: string;
+  votes?: number | string;
+  votes_text?: string;
+  room_id?: number | string;
+};
+
+export type MedicalPkData = {
+  pk_basic?: { pk_id?: number | string; biz_session_id?: string; status?: number | string } | null;
+  members?: MedicalPkMember[] | null;
+};
+
+export type MedicalPkResult = {
+  code: number;
+  message?: string;
+  data?: MedicalPkData | null;
+};
+
 // ==================== 获取 room_id ====================
 
 /**
@@ -182,6 +202,45 @@ export async function fetchMedicalUniversal(
     return r;
   } catch {
     return { code: -1, message: "获取接力信息失败", data: null };
+  }
+}
+
+// ==================== 获取 PK 分数 ====================
+
+/**
+ * 获取直播间 getInfoByRoom 里的 pk_info_v2（含官方页面显示的 PK 分数 pk_info_v2.members[].votes）。
+ * 仅当 pk_basic.biz_session_id 与当前多人会话一致时，调用方才能采用其中的 votes。
+ * GET https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id=...
+ */
+export async function fetchMedicalPk(roomId: number): Promise<MedicalPkResult> {
+  const platform: Platform = await getPlatform();
+  if (platform.isNative) {
+    const buvid = await getBuvid();
+    try {
+      const data = await platform.fetchBilibiliJson<{
+        code: number;
+        message?: string;
+        data?: { pk_info_v2?: MedicalPkData | null } | null;
+      }>({
+        url: `https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id=${roomId}`,
+        cookie: buvid,
+        live: true,
+      });
+      if (data?.code !== 0) {
+        return { code: data?.code ?? -1, message: data?.message ?? "未获取到 PK 信息", data: null };
+      }
+      return { code: 0, data: data?.data?.pk_info_v2 ?? null };
+    } catch (err) {
+      console.error("[MedicalClient] 直连获取 PK 信息失败:", err);
+      return { code: -1, message: "直连获取 PK 信息失败", data: null };
+    }
+  }
+  // Web：走服务器代理
+  try {
+    const r = (await serverFetch(`/api/medical/pk?room_id=${roomId}`)) as MedicalPkResult;
+    return r;
+  } catch {
+    return { code: -1, message: "获取 PK 信息失败", data: null };
   }
 }
 

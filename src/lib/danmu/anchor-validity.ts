@@ -58,11 +58,14 @@ export type AnchorEval = {
   reason?: string;
 };
 
-let writeLock: Promise<void> = Promise.resolve();
+// 写锁挂在 globalThis（同 store.ts 的锁）：不同路由 chunk 各自打包本模块时也能串行写盘，
+// 避免登录标记与同步结果并发写入时丢更新。
+const validityLockState = ((globalThis as unknown as { __danmuValidityLock?: { tail: Promise<void> } })
+  .__danmuValidityLock ??= { tail: Promise.resolve() });
 function withValidityLock<T>(fn: () => Promise<T>): Promise<T> {
-  const prev = writeLock;
+  const prev = validityLockState.tail;
   let release!: () => void;
-  writeLock = new Promise<void>((r) => {
+  validityLockState.tail = new Promise<void>((r) => {
     release = r;
   });
   return prev.then(fn).finally(() => release());

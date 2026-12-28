@@ -117,6 +117,12 @@ const others: { title: string; path: string; desc: string; bg: string }[] = [
     desc: "在线试玩最新活动模拟器：工坊类与盲盒类合集，点击即可直接进入游玩。",
     bg: "#f5d54a",
   },
+  {
+    title: "弹幕共享库",
+    path: "/danmu",
+    desc: "查看B站直播间近 30 天弹幕，如果粉丝没时间观看爱播，可以事后浏览弹幕快速了解概况。主播扫码登录后自动上传，粉丝凭灯牌权益按直播间或用户搜索。",
+    bg: "#e3edf3",
+  },
 ];
 
 export default function LandingPage() {

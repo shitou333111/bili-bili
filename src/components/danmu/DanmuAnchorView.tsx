@@ -73,7 +73,7 @@ export default function DanmuAnchorView({
     return (
       <div className="mt-4">
         <BackButton onClick={onBack} />
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-16 text-center text-[13px] text-black/35 shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-16 text-center text-[13px] text-black/35 shadow-sm backdrop-blur">
           正在读取直播间场次…
         </div>
       </div>
@@ -84,7 +84,7 @@ export default function DanmuAnchorView({
     return (
       <div className="mt-4">
         <BackButton onClick={onBack} />
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-12 text-center shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-12 text-center shadow-sm backdrop-blur">
           <div className="text-[14px] font-medium text-[#1f2428]">{state.message}</div>
           {state.auth ? (
             <button
@@ -121,7 +121,7 @@ export default function DanmuAnchorView({
     <div className="mt-4">
       <BackButton onClick={onBack} />
 
-      <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 p-4 shadow-sm backdrop-blur sm:p-5">
+      <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 p-3 shadow-sm backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center gap-3">
           <Avatar face={face} name={name} size={44} />
           <div className="min-w-0 flex-1">
@@ -145,7 +145,7 @@ export default function DanmuAnchorView({
       </section>
 
       {lives.length === 0 ? (
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-14 text-center text-[13px] text-black/40 shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-14 text-center text-[13px] text-black/40 shadow-sm backdrop-blur">
           这位主播在库里暂时没有场次
         </div>
       ) : (
@@ -161,7 +161,7 @@ export default function DanmuAnchorView({
                     sub: formatDanmuMonthDay(live.start_time),
                   })
                 }
-                className="flex w-full items-center gap-3 rounded-2xl border border-black/[0.06] bg-white/85 px-3 py-2.5 text-left shadow-sm transition hover:border-[#7fc3d6] hover:bg-[#f4fafc] sm:px-4"
+                className="flex w-full items-center gap-3 rounded-2xl border border-black/[0.06] bg-white/85 px-2.5 py-2.5 text-left shadow-sm transition hover:border-[#7fc3d6] hover:bg-[#f4fafc] sm:px-4"
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-medium text-[#1f2428]">

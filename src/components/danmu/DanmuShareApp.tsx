@@ -42,7 +42,6 @@ type View =
 const POLL_INTERVAL_MS = 2500;
 
 const R = DANMU_RULES;
-const DAILY_HOUR = String(R.dailyCheckHour).padStart(2, "0");
 const SUBTITLE = `弹幕来源于主播 · 粉丝借助爱播的权益才可以查询 · 仅可查看最近 ${R.windowDays} 天弹幕 · 数据更新延迟一天`;
 
 // ==================== 主容器 ====================
@@ -63,6 +62,8 @@ export default function DanmuShareApp() {
   const recentRef = useRef<DanmuRecentItem[]>([]);
   recentRef.current = recent;
   const handledJobsRef = useRef<Set<string>>(new Set());
+  /** 同步进行中按进度节流刷新权益：场次陆续入库时（≥1000 条即可成为有效主播）尽早识别，不必等任务全部结束 */
+  const progressRefreshRef = useRef<{ key: string; at: number }>({ key: "", at: 0 });
   const tipBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const refreshStats = useCallback(async () => {
@@ -106,7 +107,8 @@ export default function DanmuShareApp() {
           const key = `${next.id}:${next.status}`;
           if (!handledJobsRef.current.has(key)) {
             handledJobsRef.current.add(key);
-            void refreshMe();
+            // 强制重拉灯牌（同「刷新灯牌」）：避免同步完成后仍命中之前缓存的不完整灯牌数据
+            void refreshMe(true);
             void refreshStats();
             setDataVersion((v) => v + 1);
             if (next.status === "error") {
@@ -117,9 +119,22 @@ export default function DanmuShareApp() {
               showToast(next.message || "直播弹幕已自动更新");
             }
           }
+        } else {
+          // 同步进行中：场次/消息数有变化时节流重算权益（登录后前几场入库即可能达标）
+          const progressKey = `${next.newLives}:${next.updatedLives}:${next.totalMessages}`;
+          const now = Date.now();
+          if (
+            progressKey !== progressRefreshRef.current.key &&
+            now - progressRefreshRef.current.at >= 4000
+          ) {
+            progressRefreshRef.current = { key: progressKey, at: now };
+            void refreshMe();
+          }
         }
       } else if (res.code === 404) {
+        // 任务丢失（如服务重启）：刷新一次权益，避免页面停在没有权益的旧状态
         setSyncJob(null);
+        void refreshMe(true);
       }
     };
     const timer = window.setInterval(() => void tick(), POLL_INTERVAL_MS);
@@ -142,7 +157,8 @@ export default function DanmuShareApp() {
 
   const handleLoginSuccess = useCallback(() => {
     setLoginOpen(false);
-    void refreshMe();
+    // 刚扫码登录：强制重拉一次灯牌（忽略缓存），同时拿到同步任务状态进入进度轮询
+    void refreshMe(true);
     void refreshStats();
     setDataVersion((v) => v + 1);
   }, [refreshMe, refreshStats]);
@@ -196,15 +212,6 @@ export default function DanmuShareApp() {
     [],
   );
 
-  const removeRecent = useCallback((item: DanmuRecentItem) => {
-    const next = recentRef.current.filter(
-      (r) => !(r.type === item.type && r.target === item.target),
-    );
-    recentRef.current = next;
-    setRecent(next);
-    saveRecent(next);
-  }, []);
-
   const clearRecent = useCallback(() => {
     recentRef.current = [];
     setRecent([]);
@@ -247,7 +254,7 @@ export default function DanmuShareApp() {
           "radial-gradient(1100px 600px at 8% -10%, rgba(120,200,220,0.30), transparent 60%), radial-gradient(900px 600px at 100% 0%, rgba(150,170,255,0.26), transparent 55%), #dde5eb",
       }}
     >
-      <div className="mx-auto w-full max-w-[1100px] px-4 pb-6 pt-5 sm:px-6">
+      <div className="mx-auto w-full max-w-[1100px] px-2 pb-6 pt-5 sm:px-6">
         {/* 页头横幅：标题独占一行；宽屏副标题随行显示；窄屏灯泡弹出提示；整行不换行 */}
         <header className="flex flex-nowrap items-center gap-2 sm:gap-3">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
@@ -338,7 +345,7 @@ export default function DanmuShareApp() {
 
         {/* 内容区 */}
         {me === null ? (
-          <div className="mt-4 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-16 text-center text-[13px] text-black/40 shadow-sm backdrop-blur">
+          <div className="mt-4 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-16 text-center text-[13px] text-black/40 shadow-sm backdrop-blur">
             正在读取账号信息…
           </div>
         ) : view.kind === "live" && loggedInMe ? (
@@ -390,12 +397,11 @@ export default function DanmuShareApp() {
                 onOpenLive={openLive}
                 onOpenUser={openUser}
                 onOpenAnchor={openAnchor}
-                onRemoveRecent={removeRecent}
                 onClearRecent={clearRecent}
               />
             ) : (
               /* 未登录：登录提示卡片 */
-              <section className="mt-4 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-9 text-center shadow-sm backdrop-blur sm:px-6 sm:py-11">
+              <section className="mt-4 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-9 text-center shadow-sm backdrop-blur sm:px-6 sm:py-11">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#eef5f8] text-[#27566a]">
                   <LockIcon className="h-6 w-6" />
                 </div>
@@ -403,8 +409,10 @@ export default function DanmuShareApp() {
                   登录后才可以查询弹幕内容
                 </h2>
                 <p className="mx-auto mt-1.5 max-w-[600px] text-[12.5px] leading-6 text-black/55">
-                  扫码登录 B站 账号即可使用本页，本人是有效主播或持有任一有效主播 ≥ {R.minMedalLevel}{" "}
-                  级粉丝灯牌，即可查看全部弹幕。主播登录后会自动上传其直播间弹幕。
+                  主播扫码登录后会上传其直播间弹幕，自动获得权益。
+                  <br />
+                  粉丝灯牌 ≥ {R.minMedalLevel}{" "}
+                  级的粉丝，也获得查看全站弹幕的权益。
                 </p>
                 <button
                   type="button"
@@ -437,6 +445,7 @@ export default function DanmuShareApp() {
       {loggedInMe && entitlementOpen ? (
         <DanmuEntitlementModal
           me={loggedInMe}
+          syncJob={syncJob}
           refreshing={refreshingEntitlement}
           onRefresh={() => void handleRefreshEntitlement()}
           onClose={() => setEntitlementOpen(false)}

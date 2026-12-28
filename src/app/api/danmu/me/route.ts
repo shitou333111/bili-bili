@@ -20,17 +20,33 @@ export async function GET(request: Request) {
     }
     const url = new URL(request.url);
     const refreshMedals = url.searchParams.get("refresh") === "1";
-    const entitlement = await evaluateEntitlement({
+    // 竞态保护：若在本请求评估权益期间同步任务刚好从 running 变为 done，
+    // 评估结果可能仍基于同步前的库数据（返回「无权益 + sync done」，前端因此不再轮询，
+    // 页面会一直停在「暂无权益」，必须手动点刷新才恢复）。此时重算一次权益。
+    const startedAt = Date.now();
+    const jobBefore = getLatestJobForMid(session.mid);
+    const entArgs = {
       mid: session.mid,
       uname: session.uname,
       session,
       refreshMedals,
-    });
+    };
+    let entitlement = await evaluateEntitlement(entArgs);
+    let sync = getLatestJobForMid(session.mid);
+    const justFinished =
+      sync !== null &&
+      sync.status !== "running" &&
+      ((jobBefore !== null && jobBefore.id === sync.id && jobBefore.status === "running") ||
+        (jobBefore === null && sync.finishedAt !== null && sync.finishedAt >= startedAt));
+    if (justFinished) {
+      entitlement = await evaluateEntitlement(entArgs);
+      sync = getLatestJobForMid(session.mid);
+    }
     const data: DanmuMeData = {
       loggedIn: true,
       user: { mid: session.mid, uname: session.uname, face: session.face ?? "" },
       entitlement,
-      sync: getLatestJobForMid(session.mid),
+      sync,
       canSync: sessionCanSyncBilibili(session),
     };
     return danmuJson(0, "ok", data);

@@ -8,7 +8,28 @@ import { useEffect, useState } from "react";
 import { faceThumb } from "@/lib/face-thumb";
 import { formatDanmuTime } from "@/lib/danmu/format";
 import { DANMU_GUARD_NAMES, guardIconUrl, parseDanmuContent } from "@/lib/danmu/emojis";
+import { DANMU_RULES } from "@/lib/danmu/rules";
 import type { DanmuMessage } from "@/lib/danmu/types";
+
+/**
+ * 弹幕库权益获得方式说明
+ * 「我的权益」模态框与无权益提示页共用同一份文案，避免多处说明不一致
+ */
+export function DanmuEntitlementHelp() {
+  const R = DANMU_RULES;
+  return (
+    <>
+      <div className="mt-1">
+        获得权益的方式：① 本人是有效主播（近 {R.windowDays} 天弹幕 ≥{" "}
+        {R.anchorMinMessages30d} 条且登录态有效）；② 持有任一有效主播的 ≥ {R.minMedalLevel}{" "}
+        级粉丝灯牌。
+      </div>
+      <div className="mt-1">
+        邀请你的爱播登录本页：主播会自动上传弹幕，粉丝凭灯牌即可一起获得查询权益。
+      </div>
+    </>
+  );
+}
 
 /** 纯数字显示，不使用千分位分隔符 */
 export function formatCount(n: number): string {
@@ -192,7 +213,7 @@ export function DanmuMessageRow({
   const showType = Boolean(message.type && message.type !== "普通弹幕");
   const segments = parseDanmuContent(message.content);
   return (
-    <div className={`px-3 py-[6px] transition hover:bg-[#f5fafc] sm:px-4 ${className}`}>
+    <div className={`px-2 py-[6px] transition hover:bg-[#f5fafc] sm:px-4 ${className}`}>
       <div className="sm:flex sm:gap-2.5">
         <span
           className={`hidden shrink-0 pt-[3px] text-right tabular-nums text-black/35 sm:block ${

@@ -2,11 +2,11 @@
  * Tauri 平台实现 - 通过 Tauri 插件调用原生能力
  * 使用 @tauri-apps/plugin-http 解决 CORS
  * 使用 @tauri-apps/plugin-fs 读写本地文件
- * 使用 @tauri-apps/plugin-store 管理会话
+ * 使用 Rust 命令 client_state_* 管理会话（原子写 + 凭证单调合并，不再走 plugin-store）
  */
 
 import type { Platform, FetchJsonOptions, RawResponse } from "./types";
-import type { AuthSession } from "../auth/session";
+import type { SessionState } from "../auth/session";
 
 const BILIBILI_WEB_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -284,19 +284,34 @@ export const tauriPlatform: Platform = {
   },
 
   // ========== 会话管理 ==========
+  // 由 Rust client_state 命令读写（原子写 + 按 updatedAt 凭证单调合并 + 回读校验）。
+  // 不用 plugin-store：它每个进程只在首次 load 时读一次盘、之后 save() 用整份内存快照
+  // 覆盖磁盘且退出时无条件自动 save —— 多进程共存时会把刚轮换的 Cookie 盖回已作废旧值。
 
   async getSessionState() {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load("bili-live-state.json", { autoSave: false });
-    const state = await store.get<{ currentSid: string | null; sessions: AuthSession[] }>("state");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const state = await invoke<SessionState>("client_state_get");
     return state ?? { currentSid: null, sessions: [] };
   },
 
   async setSessionState(state) {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load("bili-live-state.json", { autoSave: false });
-    await store.set("state", state);
-    await store.save();
+    const { invoke } = await import("@tauri-apps/api/core");
+    const merged = await invoke<SessionState>("client_state_set", { state });
+    // 若磁盘上同一 sid 的凭证比本次写入更新（例如续期刚完成），Rust 会保留磁盘凭证；
+    // 凭证与期望不一致时打告警日志便于排查（不影响主流程）。
+    const expected = new Map((state.sessions ?? []).map((s) => [s.sid, s]));
+    for (const actual of merged?.sessions ?? []) {
+      const exp = expected.get(actual.sid);
+      if (
+        exp &&
+        (exp.biliSessdata !== actual.biliSessdata ||
+          exp.biliRefreshToken !== actual.biliRefreshToken)
+      ) {
+        console.warn(
+          `[session] 写入 ${actual.sid} 的凭证被磁盘上更新的版本取代（已保留磁盘凭证）`,
+        );
+      }
+    }
   },
 
   // ========== 配置/数据 ==========

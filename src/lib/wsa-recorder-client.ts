@@ -31,19 +31,16 @@ export type RawRecordOutput = {
   at: number;
 };
 
-/** 「自启动」开关在 store 里的键（全账号共用）。 */
+/** 「自启动」开关的键（全账号共用，存在 Rust client_prefs_* 管理的 bili-live-prefs.json）。 */
 const AUTOSTART_KEY = "rawRecordAutoStart";
-/** 「阈值档位（电池）」在 store 里的键（全账号共用）。 */
+/** 「阈值档位（电池）」的键（全账号共用）。 */
 const THRESHOLD_KEY = "rawRecordThreshold";
-/** 会话/配置所在的 store 文件（与 platform/tauri.ts 的 getSessionState 同一份）。 */
-const STORE_FILE = "bili-live-state.json";
 
 /** 读「软件启动即自动开始监听」开关。 */
 export async function isAutoStartEnabled(): Promise<boolean> {
   try {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load(STORE_FILE, { autoSave: false });
-    return (await store.get<boolean>(AUTOSTART_KEY)) ?? false;
+    const v = await invokeCmd<boolean | null>("client_prefs_get", { key: AUTOSTART_KEY });
+    return v ?? false;
   } catch {
     return false;
   }
@@ -51,10 +48,7 @@ export async function isAutoStartEnabled(): Promise<boolean> {
 
 /** 写「自启动」开关。 */
 export async function setAutoStartEnabled(on: boolean): Promise<void> {
-  const { load } = await import("@tauri-apps/plugin-store");
-  const store = await load(STORE_FILE, { autoSave: false });
-  await store.set(AUTOSTART_KEY, on);
-  await store.save();
+  await invokeCmd("client_prefs_set", { key: AUTOSTART_KEY, value: on });
 }
 
 /** 尾窗：最后一个达标礼物之后继续录 15 秒。 */
@@ -74,9 +68,7 @@ function isKnownThreshold(v: unknown): v is number {
 /** 读落盘的阈值档位（不认识的值 / 读失败一律回落到默认档）。 */
 export async function loadThreshold(): Promise<number> {
   try {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load(STORE_FILE, { autoSave: false });
-    const v = await store.get<number>(THRESHOLD_KEY);
+    const v = await invokeCmd<number | null>("client_prefs_get", { key: THRESHOLD_KEY });
     return isKnownThreshold(v) ? v : RAW_RECORD_DEFAULT_THRESHOLD;
   } catch {
     return RAW_RECORD_DEFAULT_THRESHOLD;
@@ -86,10 +78,7 @@ export async function loadThreshold(): Promise<number> {
 /** 写阈值档位。落盘失败只影响下次启动，不影响本次会话内的选择。 */
 async function saveThreshold(v: number): Promise<void> {
   try {
-    const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load(STORE_FILE, { autoSave: false });
-    await store.set(THRESHOLD_KEY, v);
-    await store.save();
+    await invokeCmd("client_prefs_set", { key: THRESHOLD_KEY, value: v });
   } catch {
     /* 忽略 */
   }

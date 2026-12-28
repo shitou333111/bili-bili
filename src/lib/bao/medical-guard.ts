@@ -83,6 +83,8 @@ type TargetRuntime = {
   notifyAttempts: number;
   notifyInFlight: boolean;
   notifyRetryTimer: ReturnType<typeof setTimeout> | null;
+  /** 最近一次判定结果（重试推送时用它重新生成最新分数消息） */
+  lastEvaluation: MedicalGuardEvaluation | null;
   /** 进行中的 Bark 推送（删除目标时中止，避免删除后仍送达） */
   notifyAbort: AbortController | null;
 };
@@ -234,6 +236,7 @@ function createRuntimeTarget(target: StoredTarget): TargetRuntime {
     notifyAttempts: 0,
     notifyInFlight: false,
     notifyRetryTimer: null,
+    lastEvaluation: null,
     notifyAbort: null,
   };
 }
@@ -502,6 +505,7 @@ function applyEvaluation(
   rt.expectedPerPerson = ev.perPerson;
   rt.accountLabel = account.label;
   rt.accountRole = account.role;
+  rt.lastEvaluation = ev;
 }
 
 /** 倒计时格式："X 小时 X 分 X 秒" */
@@ -590,15 +594,14 @@ async function isTargetConfigured(uid: number): Promise<boolean | null> {
   }
 }
 
-async function attemptNotify(
-  rt: TargetRuntime,
-  sidKey: string,
-  msg: { title: string; body: string },
-): Promise<void> {
+async function attemptNotify(rt: TargetRuntime, sidKey: string): Promise<void> {
   const runtime = getRuntime();
   if (runtime.targets.get(rt.uid) !== rt) return;
   if (rt.needEpisodeSession !== sidKey || rt.needEpisodeActive) return;
   if (rt.notifyAttempts >= MAX_NOTIFY_ATTEMPTS) return;
+  // 重试时若最新判定已不再是「需要抢」（或已切局），不再推送过期提醒
+  if (rt.state !== "need-grab" || !rt.lastEvaluation) return;
+  const msg = buildNeedGrabMessage(rt, rt.lastEvaluation);
   // 删除后兜底：配置文件里已不存在该目标（可能被其他实例/外部删除）→ 不再推送并自我停止
   const configured = await isTargetConfigured(rt.uid);
   if (runtime.targets.get(rt.uid) !== rt) return;
@@ -636,7 +639,7 @@ async function attemptNotify(
     rt.notifyRetryTimer = null;
     if (runtime.targets.get(rt.uid) !== rt) return;
     if (rt.needEpisodeActive || rt.needEpisodeSession !== sidKey) return;
-    void attemptNotify(rt, sidKey, msg);
+    void attemptNotify(rt, sidKey);
   }, NOTIFY_RETRY_DELAY_MS);
   (rt.notifyRetryTimer as unknown as { unref?: () => void }).unref?.();
 }
@@ -654,7 +657,7 @@ async function maybeNotify(rt: TargetRuntime, ev: MedicalGuardEvaluation): Promi
   if (rt.needEpisodeActive) return;
   if (rt.notifyInFlight || rt.notifyRetryTimer) return;
   if (rt.notifyAttempts >= MAX_NOTIFY_ATTEMPTS) return;
-  await attemptNotify(rt, sidKey, buildNeedGrabMessage(rt, ev));
+  await attemptNotify(rt, sidKey);
 }
 
 async function runCheck(rt: TargetRuntime): Promise<void> {

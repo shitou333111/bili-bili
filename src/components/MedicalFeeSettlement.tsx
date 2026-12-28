@@ -5,7 +5,12 @@ import { createPortal } from "react-dom";
 import { serverApiUrl, serverFetch } from "@/lib/server-api";
 import { getPlatform } from "@/lib/platform";
 import { encryptUploadPayload } from "@/lib/upload-crypto";
-import { fetchMedicalRoomId, fetchMedicalUniversal, fetchMedicalUname } from "@/lib/medical-client";
+import {
+  fetchMedicalRoomId,
+  fetchMedicalUniversal,
+  fetchMedicalUname,
+  fetchMedicalPk,
+} from "@/lib/medical-client";
 import { showToast } from "@/lib/toast";
 
 type Member = {
@@ -204,6 +209,45 @@ function QrThumb({ uid, name }: { uid: number; name: string }) {
   );
 }
 
+/** 解析 pk_info_v2.members[].votes（与官方前端一致：优先数字 votes，其次 votes_text） */
+function parsePkVotes(votes: unknown, votesText: unknown): number | null {
+  if (votes !== undefined && votes !== null && votes !== "") {
+    const raw = Number(votes);
+    if (Number.isFinite(raw) && raw >= 0) return Math.round(raw * 100) / 100;
+  }
+  const cleaned = String(votesText ?? "").replace(/[^\d.-]/g, "");
+  if (cleaned) {
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed * 100) / 100;
+  }
+  return null;
+}
+
+/**
+ * 拉取当前多人会话的 PK 官方分数（pk_info_v2.members[].votes）。
+ * B站页面显示的是 votes，与 universal 的 multi_conn.price/100 可能不一致；
+ * 失败、无 PK 或 pk_basic.biz_session_id 与当前会话不一致时返回 null（调用方回退 price）。
+ */
+async function fetchPkScores(roomId: number, sessionId: string): Promise<Map<number, number> | null> {
+  if (!sessionId) return null;
+  try {
+    const r = await fetchMedicalPk(roomId);
+    const pk = r?.code === 0 ? r.data : null;
+    const pkSession = String(pk?.pk_basic?.biz_session_id ?? "").trim();
+    if (!pk || pkSession !== sessionId || !Array.isArray(pk.members) || !pk.members.length) return null;
+    const map = new Map<number, number>();
+    for (const m of pk.members) {
+      const uid = Number(m?.uid);
+      if (!Number.isFinite(uid) || uid <= 0) continue;
+      const v = parsePkVotes(m.votes, m.votes_text);
+      if (v != null) map.set(uid, v);
+    }
+    return map.size ? map : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function MedicalFeeSettlement({ currentUid, currentUname, onBack }: Props) {
   const [uidInput, setUidInput] = useState(String(currentUid || ""));
   const [queriedUid, setQueriedUid] = useState<number>(currentUid || 0);
@@ -267,6 +311,8 @@ export default function MedicalFeeSettlement({ currentUid, currentUname, onBack 
     if (!json || json.code !== 0 || !json.data) return;
     const d = json.data;
     const sessionId = d.biz_session_id ?? "";
+    // 分数以 B站页面显示的 PK 票数为准（pk_info_v2.members[].votes），拉取失败才回退 multi_conn.price/100
+    const pkVotesByUid = await fetchPkScores(rid, sessionId);
     if (st.bizSessionId && sessionId && st.bizSessionId !== sessionId) {
       // 新一局：重置历史参与人
       setBizSessionId(sessionId);
@@ -290,13 +336,14 @@ export default function MedicalFeeSettlement({ currentUid, currentUname, onBack 
       const member = members.find((m: any) => Number(m.uid) === uid);
       if (member) {
         const priceRaw = member?.biz_extra_data?.multi_conn?.price ?? 0;
+        const pkVotes = pkVotesByUid?.get(uid);
         map.set(uid, {
           uid,
           uname: member.uname ?? "",
           face: member.face ?? "",
           position: member.position ?? 0,
           room_id: member.room_id ?? 0,
-          price: priceRaw / 100,
+          price: pkVotes != null ? pkVotes : priceRaw / 100,
           exited: false,
         });
       } else {

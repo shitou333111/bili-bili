@@ -142,16 +142,19 @@ export function startSync(
   reg.byMid.set(session.mid, job.id);
 
   // 后台执行，不阻塞 HTTP 响应
-  void runSyncJob(job, session, opts).catch((e) => {
+  void runSyncJob(job, session, opts).catch(async (e) => {
     const msg = e instanceof Error ? e.message : String(e);
+    job.errors.push(msg);
+    // 先落盘同步失败结果再置 error，避免前端刚看到任务结束就读取有效性记录时读到旧值
+    await recordAnchorSyncOutcome(session.mid, {
+      uname: session.uname,
+      ok: false,
+      message: msg,
+    }).catch(() => {});
     job.status = "error";
     job.message = `同步失败：${msg}`;
-    job.errors.push(msg);
     job.finishedAt = Date.now();
     if (job.uidEnrich) job.uidEnrich.running = false;
-    void recordAnchorSyncOutcome(session.mid, { uname: session.uname, ok: false, message: msg }).catch(
-      () => {},
-    );
   });
 
   return snapshot(job);
@@ -265,20 +268,23 @@ async function runSyncJob(
   }
 
   // ---------- 4. 完成 ----------
-  job.stage = "done";
-  job.status = "done";
-  job.finishedAt = Date.now();
   const errTip = job.errors.length ? `，${job.errors.length} 条提示` : "";
-  job.message =
+  const finalMessage =
     `同步完成：新增 ${job.newLives} 场、更新 ${job.updatedLives} 场、跳过 ${job.skippedLives} 场，` +
     `共收录 ${job.totalMessages} 条弹幕${errTip}`;
-  if (job.uidEnrich) job.uidEnrich.running = false;
-  // 同步成功即证明该账号登录态仍有效（顺带更新有效主播状态）
+  // 同步成功即证明该账号登录态仍有效（顺带更新有效主播状态）。
+  // 必须先落盘有效性记录，再把任务状态置为 done：前端轮询到 done 后会立即重新评估权益，
+  // 若此时记录尚未写入，可能返回「同步已完成但仍无权益」。
   await recordAnchorSyncOutcome(session.mid, {
     uname: session.uname,
     ok: true,
-    message: job.message,
+    message: finalMessage,
   }).catch(() => {});
+  job.stage = "done";
+  job.status = "done";
+  job.finishedAt = Date.now();
+  job.message = finalMessage;
+  if (job.uidEnrich) job.uidEnrich.running = false;
 }
 
 // ==================== UID 补全 ====================

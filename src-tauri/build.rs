@@ -1,4 +1,49 @@
 fn main() {
+    // ==================== 仅 `tauri dev` 模式使用独立 identifier ====================
+    // 正式包 identifier：com.bili-live.app（tauri.conf.json）。
+    // Tauri 的 dev 模式由 `tauri/custom-protocol` feature 区分：
+    //   · `tauri dev`（npm run tauri dev）：CLI 不启用 custom-protocol → `cfg(dev)` 为真
+    //   · `tauri build`（含 `--debug`）与 release：CLI 启用 custom-protocol → `cfg(dev)` 为假
+    // 因此“构建后的 debug 版”和 release 一样都是 com.bili-live.app（与生产版互相排斥），
+    // 只有 `tauri dev` 运行时才改为 com.bili-live.app.dev：
+    //   · 数据目录（AppData）与会话文件、缓存、热更新缓存、诊断日志均与正式包隔离
+    //   · 单实例互斥体名称随 identifier 不同 → tauri dev 开发版 + 生产版可同时运行、互不覆盖；
+    //     两个生产版（含 cargo build 的 debug 产物）仍共用同一个互斥体，不允许双开。
+    // 通过 TAURI_CONFIG（tauri-build 与 tauri::generate_context! 都读取并合并它）实现。
+    // 移动端（Android/iOS 包名）不做覆盖。
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    // `DEP_TAURI_DEV` 由 tauri crate 的 build script 按 custom-protocol feature 输出，
+    // 与 tauri-build::is_dev() 来源一致（即 app crate 里的 `cfg(dev)`）。
+    let is_dev = tauri_build::is_dev();
+    let is_dev_desktop = is_dev && target_os != "android" && target_os != "ios";
+    let identifier = if is_dev_desktop {
+        "com.bili-live.app.dev"
+    } else {
+        "com.bili-live.app"
+    };
+    // 编译期常量：给不拿 AppHandle 的模块（如 wsa.rs 诊断日志）拼数据目录用
+    println!("cargo:rustc-env=BILI_APP_IDENTIFIER={}", identifier);
+    // tauri dev ↔ tauri build 切换会改变该环境变量，确保本脚本重跑并重新注入 identifier
+    println!("cargo:rerun-if-env-changed=DEP_TAURI_DEV");
+    if is_dev_desktop {
+        let mut patch: serde_json::Value = std::env::var("TAURI_CONFIG")
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .filter(|v: &serde_json::Value| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = patch.as_object_mut() {
+            obj.insert(
+                "identifier".to_string(),
+                serde_json::Value::String(identifier.to_string()),
+            );
+        }
+        let merged = patch.to_string();
+        // 本 build script 进程内：供后续 tauri_build::try_build 读取
+        std::env::set_var("TAURI_CONFIG", &merged);
+        // 本 crate 编译（proc-macro generate_context!）也能读到
+        println!("cargo:rustc-env=TAURI_CONFIG={}", merged);
+    }
+
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
             // 列在这里的命令会由 tauri-build 自动生成 ACL 权限文件
@@ -8,6 +53,11 @@ fn main() {
             tauri_build::AppManifest::new().commands(&[
                 "fetch_json",
                 "debug_acl",
+                // 客户端会话状态/偏好（Rust 原子写 + 凭证单调合并，替代 plugin-store 整份快照覆写）
+                "client_state_get",
+                "client_state_set",
+                "client_prefs_get",
+                "client_prefs_set",
                 // 录屏环境初始化（检测 + 一键安装）
                 "wsa_setup_status",
                 "wsa_setup_install",

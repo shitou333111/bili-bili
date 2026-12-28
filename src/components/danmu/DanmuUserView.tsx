@@ -14,14 +14,13 @@ import {
   formatDanmuShort,
   formatLiveRange,
 } from "@/lib/danmu/format";
-import { DANMU_RULES } from "@/lib/danmu/rules";
 import type {
   DanmuUserLockedData,
   DanmuUserSummary,
   DanmuUserTimelineGroup,
   DanmuUserUnlockedData,
 } from "@/lib/danmu/types";
-import { Avatar, DanmuMessageRow, LockIcon, formatCount } from "./DanmuCommon";
+import { Avatar, DanmuEntitlementHelp, DanmuMessageRow, LockIcon, formatCount } from "./DanmuCommon";
 import { danmuGet } from "./danmu-client";
 
 type Props = {
@@ -110,7 +109,7 @@ function LiveGroupCard({
           return (
             <div key={`${m.ts}-${idx}`}>
               {showDay ? (
-                <div className="mt-1 flex items-center gap-2 px-3 py-1">
+                <div className="mt-1 flex items-center gap-2 px-2.5 py-1">
                   <span className="text-[13px] font-medium text-[#27566a] tabular-nums">{day}</span>
                   <span className="h-px flex-1 bg-black/[0.05]" />
                 </div>
@@ -175,7 +174,7 @@ export default function DanmuUserView({ name, onBack, onOpenLive, onRequireLogin
     return (
       <div className="mt-4">
         <BackButton onClick={onBack} />
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-16 text-center text-[13px] text-black/35 shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-16 text-center text-[13px] text-black/35 shadow-sm backdrop-blur">
           正在读取用户时间线…
         </div>
       </div>
@@ -186,7 +185,7 @@ export default function DanmuUserView({ name, onBack, onOpenLive, onRequireLogin
     return (
       <div className="mt-4">
         <BackButton onClick={onBack} />
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-12 text-center shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-12 text-center shadow-sm backdrop-blur">
           <div className="text-[14px] font-medium text-[#1f2428]">{state.message}</div>
           {state.auth ? (
             <button
@@ -230,7 +229,7 @@ export default function DanmuUserView({ name, onBack, onOpenLive, onRequireLogin
             <span className="text-[12px] text-black/45">按时间顺序展示 TA 在各直播间的发言</span>
           </div>
 
-          <div className="p-4 sm:p-6">
+          <div className="p-3 sm:p-6">
             <div className="flex flex-wrap items-center gap-3">
               <Avatar face={preview.face} name={preview.nickname} size={44} />
               <div className="min-w-0 flex-1">
@@ -252,18 +251,16 @@ export default function DanmuUserView({ name, onBack, onOpenLive, onRequireLogin
               </div>
             </div>
 
-            <div className="mt-5 rounded-2xl border border-dashed border-black/[0.1] bg-[#fbfdfe] px-4 py-7 text-center">
+            <div className="mt-5 rounded-2xl border border-dashed border-black/[0.1] bg-[#fbfdfe] px-3 py-7 text-center">
               <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#eef5f8] text-[#27566a]">
                 <LockIcon className="h-[22px] w-[22px]" />
               </div>
               <div className="mt-3 text-[14px] font-semibold text-[#1f2428]">
                 当前账号暂无弹幕库权益
               </div>
-              <p className="mx-auto mt-1.5 max-w-[540px] text-[12px] leading-5 text-black/50">
-                获得权益：本人是有效主播（近 {DANMU_RULES.windowDays} 天弹幕 ≥{" "}
-                {DANMU_RULES.anchorMinMessages30d} 条且登录态有效），或持有任一有效主播的 ≥{" "}
-                {DANMU_RULES.minMedalLevel} 级粉丝灯牌；自己的时间线始终免费查看。有权益后可直接查看 TA 的发言时间线。
-              </p>
+              <div className="mx-auto mt-1.5 max-w-[540px] text-[12px] leading-5 text-black/50">
+                <DanmuEntitlementHelp />
+              </div>
             </div>
 
             {inactive.length > 0 ? (
@@ -300,19 +297,6 @@ export default function DanmuUserView({ name, onBack, onOpenLive, onRequireLogin
                 本人主播评定：{ent.selfAnchor.hint}
               </div>
             ) : null}
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#f7fafb] px-4 py-3">
-              <div className="text-[12px] leading-5 text-black/60">
-                建议邀请你的爱播登录弹幕共享库：主播扫码登录后会自动同步弹幕，每天自动校验保持有效，粉丝凭灯牌即可一起获得权益。
-              </div>
-              <button
-                type="button"
-                onClick={onBack}
-                className="shrink-0 rounded-full bg-[#1f2428] px-5 py-2.5 text-[13px] font-medium text-white shadow-sm transition hover:opacity-90 active:scale-[0.98]"
-              >
-                返回首页查看我的权益
-              </button>
-            </div>
           </div>
         </section>
       </div>
@@ -328,7 +312,7 @@ export default function DanmuUserView({ name, onBack, onOpenLive, onRequireLogin
       <BackButton onClick={onBack} />
 
       {/* 用户头部：头像来自昵称 → UID 映射缓存；不显示权益来源 */}
-      <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 p-4 shadow-sm backdrop-blur sm:p-5">
+      <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 p-3 shadow-sm backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center gap-3">
           <Avatar face={data.face} name={data.nickname} size={44} />
           <div className="min-w-0 flex-1">
@@ -357,7 +341,7 @@ export default function DanmuUserView({ name, onBack, onOpenLive, onRequireLogin
 
       {/* 分组列表 */}
       {groupCount === 0 ? (
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-14 text-center text-[13px] text-black/40 shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-14 text-center text-[13px] text-black/40 shadow-sm backdrop-blur">
           这位用户在库里没有发言记录
         </div>
       ) : (

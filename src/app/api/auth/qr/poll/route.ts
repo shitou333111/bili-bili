@@ -30,41 +30,47 @@ function extractCookieValues(response: Response) {
 }
 
 async function followRedirectAndGetCookies(redirectUrl: string, existingCookies: string[]): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-    Referer: "https://www.bilibili.com/",
-  };
-  if (existingCookies.length > 0) {
-    headers["Cookie"] = existingCookies.join("; ");
+  // 把已有 cookie 解析成 map，并沿整条重定向链累积 Set-Cookie：
+  // 此前递归只返回最后一跳的 cookies，中间跳下发的登录凭证会被丢弃。
+  const cookieMap: Record<string, string> = {};
+  for (const c of existingCookies) {
+    const idx = c.indexOf("=");
+    if (idx <= 0) continue;
+    cookieMap[c.slice(0, idx).trim()] = c.slice(idx + 1).trim();
   }
 
-  const response = await fetch(redirectUrl, {
-    redirect: "manual",
-    headers,
-    cache: "no-store",
-  });
+  let currentUrl = redirectUrl;
+  for (let hop = 0; hop < 5; hop++) {
+    const headers: Record<string, string> = {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      Referer: "https://www.bilibili.com/",
+    };
+    const cookieHeader = Object.entries(cookieMap)
+      .map(([name, value]) => `${name}=${value}`)
+      .join("; ");
+    if (cookieHeader) headers["Cookie"] = cookieHeader;
 
-  const cookies = extractCookieValues(response);
-
-  // 如果响应是重定向，继续跟随直到拿到最终Cookie
-  const location = response.headers.get("location");
-  if (location && (response.status === 302 || response.status === 301)) {
-    const mergedCookies = existingCookies.map((c) => {
-      const [name] = c.split("=", 1);
-      return cookies[name] ? `${name}=${cookies[name]}` : c;
+    const response = await fetch(currentUrl, {
+      redirect: "manual",
+      headers,
+      cache: "no-store",
     });
+
+    const cookies = extractCookieValues(response);
     for (const [name, value] of Object.entries(cookies)) {
-      if (!mergedCookies.some((c) => c.startsWith(`${name}=`))) {
-        mergedCookies.push(`${name}=${value}`);
-      }
+      cookieMap[name] = value;
     }
-    return followRedirectAndGetCookies(
-      location.startsWith("http") ? location : new URL(location, redirectUrl).toString(),
-      mergedCookies,
-    );
+
+    // 如果响应是重定向，继续跟随直到拿到最终Cookie
+    const location = response.headers.get("location");
+    if (location && (response.status === 302 || response.status === 301)) {
+      currentUrl = location.startsWith("http") ? location : new URL(location, currentUrl).toString();
+      continue;
+    }
+    break;
   }
 
-  return cookies;
+  return cookieMap;
 }
 
 export async function GET(request: NextRequest) {

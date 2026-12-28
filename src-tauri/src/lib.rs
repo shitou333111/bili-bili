@@ -656,6 +656,9 @@ mod setup;
 // 点歌机本地音乐控制桥：常驻 PowerShell worker 读状态/播放（酷狗 / QQ音乐 / 网易云）
 mod music;
 
+// 客户端会话状态 / 偏好的本地持久化（原子写 + 凭证单调合并 + 回读校验，见文件头说明）
+mod client_state;
+
 // 网易云桌面宠物帧中转（内置本地 HTTP 服务，供画布投影）
 mod pet_relay;
 
@@ -745,28 +748,107 @@ async fn check_native_update(app: tauri::AppHandle, server_url: String) -> Resul
     }))
 }
 
-/// 清理 app cache 中的旧原生更新安装包，仅保留当前版本文件。
-/// - 匹配旧格式 `update.<ext>` 与版本化格式 `update-<version>.<ext>`
-/// - keep 为 None 时清理全部；为 Some 时保留该文件（当前下载目标）
-/// 仅 Android/iOS 使用（Windows 改走当前文件夹下载，不经过 cache）
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn cleanup_native_update_cache(cache_dir: &std::path::Path, ext: &str, keep: Option<&str>) {
-    if let Ok(entries) = std::fs::read_dir(cache_dir) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let is_legacy = name == format!("update.{}", ext);
-            let is_versioned = name.starts_with("update-") && name.ends_with(&format!(".{}", ext));
-            if (is_legacy || is_versioned) && Some(name.as_str()) != keep {
-                let _ = std::fs::remove_file(entry.path());
+/// 更新缓存文件名统一前缀：带上产品名，与 cache 目录里其它文件（WebView 缓存、其它模块）
+/// 明确区分；cleanup 只认这个前缀，绝不会误删别的文件。
+const UPDATE_FILE_PREFIX: &str = "B瓜-更新-";
+
+/// 把版本号清洗成可用于文件名的片段：只保留 ASCII 字母数字与 `.` `-` `+` `_`，
+/// 其它字符（路径分隔符、Windows 非法字符、空白等）一律替换成 `_`，截断到 64 字符；
+/// 避免 `update-<version>` 直接拼名带来的路径穿越（`..\`）、非法文件名等问题。
+fn sanitize_update_version(version: Option<&str>) -> String {
+    let raw = version.map(|s| s.trim()).unwrap_or("");
+    let replaced: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_') {
+                c
+            } else {
+                '_'
             }
+        })
+        .collect();
+    let cleaned: String = replaced
+        .trim_matches('.')
+        .chars()
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 构造更新缓存文件名：`B瓜-更新-<版本>.<ext>`（如 `B瓜-更新-0.3.8.exe.download`）。
+fn update_cache_file_name(version: Option<&str>, ext: &str) -> String {
+    format!("{}{}.{}", UPDATE_FILE_PREFIX, sanitize_update_version(version), ext)
+}
+
+/// 校验内存中的 Windows PE 文件头（`MZ` + `e_lfanew` 处 `PE\0\0`），
+/// 防止把错误页 HTML / 截断文件当成安装包替换正式 exe。
+#[cfg(target_os = "windows")]
+fn is_valid_pe_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return false;
+    }
+    let off = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    match off.checked_add(4) {
+        Some(end) if end <= bytes.len() => &bytes[off..end] == b"PE\0\0",
+        _ => false,
+    }
+}
+
+/// 校验磁盘上的文件是否为有效 Windows PE（只读文件头，不加载整文件）。
+#[cfg(target_os = "windows")]
+fn is_valid_pe_file(path: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut dos = [0u8; 0x40];
+    if f.read_exact(&mut dos).is_err() || &dos[0..2] != b"MZ" {
+        return false;
+    }
+    let off = u32::from_le_bytes([dos[0x3C], dos[0x3D], dos[0x3E], dos[0x3F]]);
+    let mut sig = [0u8; 4];
+    if f.seek(SeekFrom::Start(off as u64)).is_err() || f.read_exact(&mut sig).is_err() {
+        return false;
+    }
+    &sig == b"PE\0\0"
+}
+
+/// 清理 app cache 中的旧原生更新安装包，仅保留当前版本文件。
+/// 只匹配本产品自己生成的缓存文件名：`B瓜-更新-<版本>.<ext>` 以及对应的 `.tmp` 残留，
+/// 其它文件（WebView 缓存、其它插件/模块写进来的文件）一律不动。
+/// - keep 为 None 时清理全部；为 Some 时保留该文件（当前下载目标）
+/// 三端共用：Android/iOS 的 apk/ipa 与 Windows 的 exe.download 均下载到 app cache。
+fn cleanup_native_update_cache(cache_dir: &std::path::Path, ext: &str, keep: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else { return };
+    let suffix = format!(".{}", ext);
+    let tmp_suffix = format!(".{}.tmp", ext);
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
         }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(UPDATE_FILE_PREFIX) {
+            continue;
+        }
+        let is_final = name.ends_with(&suffix);
+        let is_tmp = name.ends_with(&tmp_suffix);
+        if !(is_final || is_tmp) {
+            continue;
+        }
+        if is_final && Some(name.as_str()) == keep {
+            continue;
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
 
 /// Android：仅下载 APK 到 app cache 目录，返回文件路径
 /// 前端拿到路径后交给 tauri-plugin-android-installer 的 install() 触发系统安装器。
 /// 拆分原因：支持"静默后台先下载，用户点击按钮再安装"的统一用户体验。
-/// 缓存策略：按版本号命名（update-<version>.apk），同版本已存在则直接复用，避免每次检查重复下载。
+/// 缓存策略：按版本号命名（B瓜-更新-<version>.apk，带产品前缀），同版本已存在则直接复用，避免每次检查重复下载。
 #[cfg(target_os = "android")]
 #[tauri::command]
 async fn download_apk(app: tauri::AppHandle, url: String, version: Option<String>) -> Result<String, String> {
@@ -777,11 +859,8 @@ async fn download_apk(app: tauri::AppHandle, url: String, version: Option<String
         .map_err(|e| format!("获取缓存目录失败: {}", e))?;
     std::fs::create_dir_all(&cache_dir).map_err(|e| format!("创建缓存目录失败: {}", e))?;
 
-    // 版本化文件名：同版本复用本地缓存，避免每次检查更新重复下载
-    let file_name = match version.as_deref() {
-        Some(v) if !v.trim().is_empty() => format!("update-{}.apk", v.trim()),
-        _ => "update.apk".to_string(),
-    };
+    // 版本化文件名（带产品前缀，避免与其它文件混淆且 cleanup 不会误删）：同版本复用本地缓存
+    let file_name = update_cache_file_name(version.as_deref(), "apk");
     let apk_path = cache_dir.join(&file_name);
 
     // 已有同版本缓存（非空文件）→ 直接复用，跳过重复下载
@@ -813,7 +892,7 @@ async fn download_apk(app: tauri::AppHandle, url: String, version: Option<String
     // 2. 保存到 app cache 目录
     std::fs::write(&apk_path, &bytes).map_err(|e| format!("写入 APK 文件失败: {}", e))?;
 
-    // 3. 清理旧版本缓存（仅保留当前版本，含旧格式 update.apk）
+    // 3. 清理旧版本缓存（仅清本产品前缀 B瓜-更新-* 的文件，保留当前版本）
     cleanup_native_update_cache(&cache_dir, "apk", Some(&file_name));
 
     Ok(apk_path.to_string_lossy().to_string())
@@ -1006,7 +1085,7 @@ async fn download_apk(_app: tauri::AppHandle, _url: String, _version: Option<Str
 /// iOS：仅下载 IPA 到 app cache 目录，返回文件路径
 /// 前端拿到路径后可再次调用或直接用 openPath 触发"Open In"面板。
 /// 拆分与 download_apk 相同的目的：静默下载，用户点击按钮再打开面板。
-/// 缓存策略：按版本号命名（update-<version>.ipa），同版本已存在则直接复用，避免重复下载。
+/// 缓存策略：按版本号命名（B瓜-更新-<version>.ipa，带产品前缀），同版本已存在则直接复用，避免重复下载。
 #[cfg(target_os = "ios")]
 #[tauri::command]
 async fn download_ipa(app: tauri::AppHandle, url: String, version: Option<String>) -> Result<String, String> {
@@ -1017,11 +1096,8 @@ async fn download_ipa(app: tauri::AppHandle, url: String, version: Option<String
         .map_err(|e| format!("获取缓存目录失败: {}", e))?;
     std::fs::create_dir_all(&cache_dir).map_err(|e| format!("创建缓存目录失败: {}", e))?;
 
-    // 版本化文件名：同版本复用本地缓存，避免每次检查更新重复下载
-    let file_name = match version.as_deref() {
-        Some(v) if !v.trim().is_empty() => format!("update-{}.ipa", v.trim()),
-        _ => "update.ipa".to_string(),
-    };
+    // 版本化文件名（带产品前缀，避免与其它文件混淆且 cleanup 不会误删）：同版本复用本地缓存
+    let file_name = update_cache_file_name(version.as_deref(), "ipa");
     let ipa_path = cache_dir.join(&file_name);
 
     // 已有同版本缓存（非空文件）→ 直接复用，跳过重复下载
@@ -1053,7 +1129,7 @@ async fn download_ipa(app: tauri::AppHandle, url: String, version: Option<String
     // 2. 保存到 app cache 目录
     std::fs::write(&ipa_path, &bytes).map_err(|e| format!("写入 IPA 文件失败: {}", e))?;
 
-    // 3. 清理旧版本缓存（仅保留当前版本，含旧格式 update.ipa）
+    // 3. 清理旧版本缓存（仅清本产品前缀 B瓜-更新-* 的文件，保留当前版本）
     cleanup_native_update_cache(&cache_dir, "ipa", Some(&file_name));
 
     Ok(ipa_path.to_string_lossy().to_string())
@@ -1065,61 +1141,82 @@ async fn download_ipa(_app: tauri::AppHandle, _url: String, _version: Option<Str
     Err("download_ipa 仅在 iOS 平台可用".into())
 }
 
-/// Windows：仅下载新版本 EXE 到当前文件夹（应用所在目录），返回文件路径。
+/// Windows：仅下载新版本 EXE 到 app cache 的 updates 目录，返回文件路径。
 /// 与 Android download_apk 同模式：静默后台先下载，用户点击按钮再原地替换安装。
-/// 不经过缓存目录：新版本与正式 exe 同目录，替换时同目录 rename 原子可靠；
-/// 文件名为 <原名>-<版本>.exe，同版本已存在则复用，避免重复下载。
+/// 不在应用所在目录生成可双击的 `<原名>-<版本>.exe`：同目录残留的新版 exe 很容易被用户
+/// 直接双击运行，与正在运行的旧版形成「双进程共用同一数据目录」互相覆盖会话状态
+/// （B站 refresh_token 一次性轮换 → 新 Cookie 被旧进程快照盖回 → 全账号 -101）。
+/// 文件名带产品前缀 `B瓜-更新-<版本>.exe.download`（无 .exe 后缀，防误双击；也避免
+/// cleanup 误删 cache 目录里其它文件），版本号会先清洗成安全字符，同版本已存在则复用。
 #[cfg(target_os = "windows")]
 #[tauri::command]
-async fn download_exe(_app: tauri::AppHandle, url: String, version: Option<String>) -> Result<String, String> {
-    // 0. 目标 EXE（用户启动的绿色单文件）所在目录 = 当前文件夹
-    let target = std::env::current_exe().map_err(|e| format!("获取当前 exe 路径失败: {}", e))?;
-    let target_dir = target
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(std::env::temp_dir);
+async fn download_exe(app: tauri::AppHandle, url: String, version: Option<String>) -> Result<String, String> {
+    // 0. 目标目录：app cache/updates（%LOCALAPPDATA%\com.bili-live.app\updates），用户不可见
+    let updates_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("获取缓存目录失败: {}", e))?
+        .join("updates");
+    std::fs::create_dir_all(&updates_dir).map_err(|e| format!("创建更新缓存目录失败: {}", e))?;
 
-    // 版本化临时文件名：<原名>-<版本>.exe，与正式 exe 同目录（与旧版本备份命名风格统一）
-    let exe_stem = target
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("bili-live")
-        .to_string();
-    let file_name = match version.as_deref() {
-        Some(v) if !v.trim().is_empty() => format!("{}-{}.exe", exe_stem, v.trim()),
-        _ => format!("{}-update.exe", exe_stem),
-    };
-    let exe_path = target_dir.join(&file_name);
+    // 版本化文件名：B瓜-更新-<版本>.exe.download，同版本复用，避免重复下载
+    let file_name = update_cache_file_name(version.as_deref(), "exe.download");
+    let exe_path = updates_dir.join(&file_name);
 
-    // 已有同版本文件（非空）→ 直接复用，跳过重复下载
-    if exe_path.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+    // 已有同版本缓存且是有效 PE 文件 → 直接复用（损坏/截断的缓存会删除重下）
+    if is_valid_pe_file(&exe_path) {
+        cleanup_native_update_cache(&updates_dir, "exe.download", Some(&file_name));
         return Ok(exe_path.to_string_lossy().to_string());
     }
+    let _ = std::fs::remove_file(&exe_path);
 
     // 1. 下载新版本 EXE（复用全局 client；600s 整体超时）
-    let (status, bytes) = with_timeout(600, async {
+    let (status, content_len, bytes) = with_timeout(600, async {
         let resp = shared_client()
             .get(&url)
             .send()
             .await
             .map_err(|e| format!("下载新版本失败: {}", e))?;
         let status = resp.status();
+        let content_len = resp.content_length();
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("读取新版本数据失败: {}", e))?;
-        Ok((status, bytes))
+        Ok((status, content_len, bytes))
     })
     .await?;
 
-    // 保存前校验 HTTP 状态（下载失败时不写入损坏文件）
+    // 保存前校验 HTTP 状态与包完整性（失败/截断/错误页不落盘）
     if !status.is_success() {
         return Err(format!("下载新版本失败: HTTP {}", status.as_u16()));
     }
+    if let Some(expected) = content_len {
+        if expected != bytes.len() as u64 {
+            return Err(format!(
+                "下载新版本不完整: 期望 {} 字节，实际 {} 字节",
+                expected,
+                bytes.len()
+            ));
+        }
+    }
+    if !is_valid_pe_bytes(&bytes) {
+        return Err("下载的文件不是有效的 Windows 程序（PE 头校验失败）".into());
+    }
 
-    // 2. 写入当前文件夹（应用目录需可写，原地替换同样要求）
-    std::fs::write(&exe_path, &bytes)
-        .map_err(|e| format!("写入新版本文件失败（请确认应用所在文件夹可写）: {}", e))?;
+    // 2. 写入更新缓存目录：先写临时名再改名，避免半截文件被当作已下载完成复用
+    let tmp_path = updates_dir.join(format!("{}.tmp", file_name));
+    if let Err(e) = std::fs::write(&tmp_path, &bytes) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("写入新版本文件失败: {}", e));
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, &exe_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("写入新版本文件失败: {}", e));
+    }
+
+    // 3. 清理旧版本下载缓存（仅清本产品前缀且同后缀的文件，保留当前版本）
+    cleanup_native_update_cache(&updates_dir, "exe.download", Some(&file_name));
 
     Ok(exe_path.to_string_lossy().to_string())
 }
@@ -1135,19 +1232,21 @@ async fn download_exe(_app: tauri::AppHandle, _url: String, _version: Option<Str
 /// 背景：官方 tauri-plugin-updater 只支持 NSIS/MSI 安装包，裸 exe 更新会"假成功"——
 /// 新 exe 被从临时目录直接运行，关闭后消失，旧 exe 原封不动。此命令解决该问题。
 ///
-/// 更新策略：不经过缓存目录，直接在应用所在文件夹完成——
-///   · 新版本文件 <原名>-<版本>.exe 与正式 exe 同目录（download_exe 已下载）
-///   · 旧版本重命名为 <原名>-旧版本-<版本>.exe 保留，用户可随时找回/回退
-///   · 新版本 rename 为正式名，重启即生效
+/// 更新策略：
+///   · 新版本由 download_exe 下载到 app cache/updates 的 B瓜-更新-<版本>.exe.download
+///   · 新包自身就是更新器：旧进程直接以 --in-place-update 参数启动它，然后旧进程退出
+///   · 更新器等旧进程退出 → 旧版本改名为 <原名>-旧版本.exe.bak（固定一份，不可执行）
+///     → 复制自身到同目录 staging → 原子 rename 替换原 exe → 重启新版本
 ///
-/// 流程：
-///  1. 把当前运行中的 exe 复制一份到 %TEMP% 作为 helper（正在运行的 exe 可被复制）
-///  2. 以 --in-place-update <new_exe> <target_exe> <parent_pid> <old_version> 启动 helper
-///  3. 立即退出当前进程，释放 exe 文件锁
-///  4. helper 等待当前进程退出 → 旧版本改名保留 → 用新 exe 替换原 exe → 重启新版本
+/// 流程（无需把旧 exe 复制到 %TEMP% 做临时 helper）：
+///  1. 以 --in-place-update <new_exe> <target_exe> <parent_pid> 启动下载好的新包
+///  2. 当前进程立即退出，释放 exe 文件锁
+///  3. 新包（更新器模式）等旧进程退出 → 复制自身到同目录 staging → 旧版本改名备份
+///     → staging 原子替换原 exe → 启动正式 exe → 自己退出
+///  4. 新版本启动后（setup）删除缓存里与自己同版本的安装包
 #[cfg(target_os = "windows")]
 #[tauri::command]
-fn apply_in_place_update(new_exe_path: String, old_version: String) -> Result<(), String> {
+fn apply_in_place_update(new_exe_path: String) -> Result<(), String> {
     use std::path::PathBuf;
 
     let current = std::env::current_exe().map_err(|e| format!("获取当前 exe 路径失败: {}", e))?;
@@ -1155,37 +1254,30 @@ fn apply_in_place_update(new_exe_path: String, old_version: String) -> Result<()
     if !new_exe.is_file() {
         return Err(format!("新版本文件不存在: {}", new_exe_path));
     }
+    if !is_valid_pe_file(&new_exe) {
+        return Err("新版本文件不是有效的 Windows 程序（PE 头校验失败）".into());
+    }
     if current.canonicalize().ok() == new_exe.canonicalize().ok() {
         return Err("新版本文件与当前文件相同".into());
     }
 
-    // helper 放临时目录（独立副本，可自由操作被锁的原 exe）
-    let exe_stem = current
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("bili-live")
-        .to_string();
-    let helper_dir = std::env::temp_dir().join(format!("{}-updater-{}", exe_stem, std::process::id()));
-    std::fs::create_dir_all(&helper_dir).map_err(|e| format!("创建临时目录失败: {}", e))?;
-    let helper = helper_dir.join(format!("{}-updater.exe", exe_stem));
-    std::fs::copy(&current, &helper).map_err(|e| format!("复制更新器失败: {}", e))?;
-
-    std::process::Command::new(&helper)
+    // 直接让下载好的新包以更新器模式启动（CreateProcess 不要求 .exe 后缀），
+    // 替换逻辑随新版本一起走，旧进程无需复制自身到 %TEMP%。
+    std::process::Command::new(&new_exe)
         .arg("--in-place-update")
         .arg(&new_exe)
         .arg(&current)
         .arg(std::process::id().to_string())
-        .arg(&old_version)
         .spawn()
         .map_err(|e| format!("启动更新器失败: {}", e))?;
 
-    // 当前进程立即退出，释放 exe 文件锁，helper 等待退出后替换
+    // 当前进程立即退出，释放 exe 文件锁，更新器等待退出后替换
     std::process::exit(0);
 }
 
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
-fn apply_in_place_update(_new_exe_path: String, _old_version: String) -> Result<(), String> {
+fn apply_in_place_update(_new_exe_path: String) -> Result<(), String> {
     Err("apply_in_place_update 仅在 Windows 平台可用".into())
 }
 
@@ -1536,10 +1628,10 @@ async fn commit_material_file(
     Err("素材文件夹仅在 Windows 桌面端可用".into())
 }
 
-/// Windows：原地替换更新 helper 主逻辑。
-/// 由旧进程复制自身到 %TEMP% 后以
-/// --in-place-update <new_exe> <target_exe> <parent_pid> <old_version> 启动。
-/// 等待旧进程退出 → 旧版本重命名为 <原名>-旧版本-<版本>.exe 保留 → 新版本替换 → 重启新版本。
+/// Windows：原地替换更新器主逻辑（由下载好的新版本包自身以更新器模式运行）。
+/// 参数：`--in-place-update <new_exe> <target_exe> <parent_pid>`。
+/// 等旧进程退出 → 复制自身到同目录 staging → 旧版本改名为 <原名>-旧版本.exe.bak（固定一份）
+/// → staging 原子替换原 exe → 启动新版本正式 exe；失败时重启旧版本。
 #[cfg(target_os = "windows")]
 fn run_in_place_update() -> i32 {
     use std::path::PathBuf;
@@ -1557,8 +1649,8 @@ fn run_in_place_update() -> i32 {
     if args.get(1).map(|s| s.as_str()) != Some("--in-place-update") {
         return 1;
     }
-    let (Some(new_exe), Some(target), Some(pid_str), Some(old_version)) =
-        (args.get(2), args.get(3), args.get(4), args.get(5))
+    let (Some(new_exe), Some(target), Some(pid_str)) =
+        (args.get(2), args.get(3), args.get(4))
     else {
         return 1;
     };
@@ -1575,32 +1667,44 @@ fn run_in_place_update() -> i32 {
         }
     }
 
-    // 2. 旧版本重命名保留：<原名>-旧版本-<版本>.exe（与应用同目录，用户可找回/回退）
-    //    与 target 同目录 rename，保证原子成功；同名备份残留时先清理避免覆盖失败。
+    // 2. 准备 staging（此时 target 原样不动；固定名，单实例下无并发，copy 覆盖历史残留）
     let stem = target
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("bili-live");
-    let backup = target.with_file_name(format!("{}-旧版本-{}.exe", stem, old_version));
+    let staging = target.with_file_name(format!(".{}.staging", stem));
+    if let Err(e) = std::fs::copy(&new_exe, &staging) {
+        eprintln!("[BILI-UPDATE] 复制新版本到同目录临时文件失败: {e}");
+        let _ = Command::new(&target).spawn(); // 旧版本未被动过，直接重启
+        return 6;
+    }
+
+    // 3. 旧版本重命名为不可执行备份（固定一份，每次更新覆盖上一次备份）
+    //    用 .bak 而不是 .exe：旧版本没有单实例锁，留在同目录的旧 exe 被误双击就会与新版
+    //    双进程共存并互相覆盖会话状态（B站 refresh_token 一次性轮换 → 全账号 -101）。
+    let backup = target.with_file_name(format!("{}-旧版本.exe.bak", stem));
     if backup.exists() {
         let _ = std::fs::remove_file(&backup);
     }
     if let Err(e) = std::fs::rename(&target, &backup) {
         eprintln!("[BILI-UPDATE] 重命名旧版本失败: {e}");
+        let _ = std::fs::remove_file(&staging);
         let _ = Command::new(&target).spawn(); // 尽力重启旧版本
         return 3;
     }
 
-    // 3. 新版本替换为正式名（与应用同目录，rename 原子成功）
-    if let Err(e) = std::fs::rename(&new_exe, &target) {
+    // 4. 同目录 rename 原子替换为正式名（target 缺失窗口仅一个 rename 的时间）
+    if let Err(e) = std::fs::rename(&staging, &target) {
         eprintln!("[BILI-UPDATE] 替换 exe 失败: {e}");
+        let _ = std::fs::remove_file(&staging);
         // 恢复旧版本，避免用户"打不开应用"
         let _ = std::fs::rename(&backup, &target);
         let _ = Command::new(&target).spawn();
         return 4;
     }
+    // 更新器自身正从缓存包运行，无法删除自身；新版本启动时在 setup 里删除同版本缓存包。
 
-    // 4. 重启新版本（helper 为独立进程，自身退出后新版本继续运行）
+    // 5. 重启新版本（更新器退出后新版本继续运行）
     if let Err(e) = Command::new(&target).spawn() {
         eprintln!("[BILI-UPDATE] 重启失败: {e}");
         return 5;
@@ -1609,10 +1713,61 @@ fn run_in_place_update() -> i32 {
     0
 }
 
+/// Windows 单实例锁：同一 identifier 只允许一个进程存活。
+/// 用命名互斥体（`Local\bili-live-single-instance-<identifier>`）判断是否已有实例：
+/// 首实例持有互斥体继续启动；第二实例把已运行实例的主窗口拉到前台后立即退出。
+/// 互斥体名称包含 identifier：生产包（含 tauri build --debug 产物）都是 `com.bili-live.app`
+/// → 互相排斥；仅 `tauri dev` 运行时由 build.rs 注入 `com.bili-live.app.dev` → 与生产版可并存。
+#[cfg(target_os = "windows")]
+fn ensure_single_instance(identifier: &str) {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+
+    let name = format!("Local\\bili-live-single-instance-{}", identifier);
+    let name_w = to_wide(&name);
+    // SAFETY: 传入合法的以 NUL 结尾的宽字符串指针。句柄故意不关闭：进程存活期间持有互斥体，
+    // 进程退出时由系统回收；显式置 LastError=0 后按 ERROR_ALREADY_EXISTS 判断是否已有实例。
+    let handle = unsafe {
+        SetLastError(0);
+        CreateMutexW(std::ptr::null(), 0, name_w.as_ptr())
+    };
+    if handle.is_null() {
+        // 创建互斥体失败（系统异常）时放行启动，不能因此让用户打不开应用
+        return;
+    }
+    let already_running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if !already_running {
+        return;
+    }
+
+    // 第二实例：把已运行实例的主窗口（窗口类名见 tauri.conf.json 的 windowClassname）拉前
+    let class_w = to_wide("BguaMainWindow");
+    unsafe {
+        let hwnd = FindWindowW(class_w.as_ptr(), std::ptr::null());
+        if !hwnd.is_null() {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+    std::process::exit(0);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_single_instance(_identifier: &str) {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // ==================== Windows 原地替换更新 helper ====================
-    // 若以 --in-place-update 参数启动，说明是更新 helper（由旧进程复制自身到 %TEMP% 后拉起）：
+    // ==================== Windows 原地替换更新器 ====================
+    // 若以 --in-place-update 参数启动，说明是下载好的新版本包自身被旧进程拉起当更新器：
     // 等待旧进程退出 → 替换 exe → 重启。执行完直接退出，不启动 GUI、不闪窗口。
     #[cfg(target_os = "windows")]
     if std::env::args().any(|a| a == "--in-place-update") {
@@ -1629,6 +1784,14 @@ pub fn run() {
     // 后续 Builder 必须用新 context run，WebView 才从 hotswap 服务资源。
     let context = tauri::generate_context!();
 
+    // ==================== 单实例锁（Windows） ====================
+    // 同一 identifier 只允许一个进程存活：重复双击、双击新下载的新旧 exe、开机自启+手动
+    // 启动旧路径 exe 等场景下，第二个进程只把已有主窗口拉到前台后退出。
+    // 生产包（含 tauri build --debug 产物）identifier = com.bili-live.app → 互相排斥；
+    // 仅 `tauri dev` 运行时 build.rs 把 identifier 覆盖为 com.bili-live.app.dev
+    //（互斥体与数据目录均与生产版隔离 → tauri dev 开发版 + 生产版可同时运行）。
+    ensure_single_instance(context.config().identifier.as_str());
+
     // ==================== 修复：原生包升级时清理陈旧热更新缓存 ====================
     // 覆盖安装新原生包不会清空 AppData 里 hotswap 的旧 OTA bundle（base_dir/current 仍指向旧 seq），
     // 插件启动时 ota_dir 指向该旧目录 → 旧前端持续生效，出现"当前版本显示旧日期 + 误报热更新"。
@@ -1637,12 +1800,10 @@ pub fn run() {
     // 仅清缓存，不影响后续正常热更新（插件下次启动会重新按 manifest 判断下载）。
     // 目录计算必须与 tauri-plugin-hotswap 内部 resolve_base_dir 完全一致。
     //
-    // 仅 release（正式包）执行：`tauri dev` 编译的是 debug 构建，BILI_BUILD_DATE 是"今天"，
-    // 与正式包构建日期必然不同；而 dev 与正式包共用同一个 identifier / AppData 目录，
-    // 若 dev 也执行清理，会把正式包已下载的 OTA bundle 删掉并写回 dev 的日期戳，
-    // 之后正式包启动又因日期戳不匹配再次清缓存 → 正式包热更新被撤销、版本回退（内嵌旧前端）。
-    // dev 走 devUrl 本地开发服务器，本就不使用 hotswap 缓存，直接跳过即可。
-    if !cfg!(debug_assertions) {
+    // 仅非 dev 模式（tauri build / release）执行：`tauri dev` 走 devUrl 本地开发服务器、
+    // 数据目录已由 build.rs 覆盖为 com.bili-live.app.dev，本就不使用正式包的 hotswap 缓存，
+    // 直接跳过即可（BILI_BUILD_DATE 在 dev 下是“今天”，也不应清正式包 OTA 缓存）。
+    if !cfg!(dev) {
         const NATIVE_BUILD_DATE: &str = env!("BILI_BUILD_DATE");
         let hotswap_app_id = context.config().identifier.clone();
         let hotswap_base = {
@@ -1724,10 +1885,15 @@ pub fn run() {
         // 窗口初始隐藏，设置尺寸/位置后再 show()，避免先闪默认大小再变形。
         .setup(|app| {
             // Windows：开机自启动默认开启（首次启动写标志后 enable，之后尊重帮助页开关选择，
-            // 不再每次启动强制覆盖用户手动关闭）。
-            #[cfg(target_os = "windows")]
+            // 不再每次启动强制覆盖用户手动关闭）。仅非 dev（tauri build / release）执行，
+            // `tauri dev` 不碰注册表（避免把自启路径指向开发版 exe）。自启已开启时重新 enable 一次，
+            // 把注册表路径刷新为当前 exe（原地替换 / exe 改名后旧路径失效，开机可能拉起旧版本双开）。
+            #[cfg(all(target_os = "windows", not(dev)))]
             {
                 use tauri_plugin_autostart::ManagerExt;
+                if app.autolaunch().is_enabled().unwrap_or(false) {
+                    let _ = app.autolaunch().enable();
+                }
                 if let Ok(cfg_dir) = app.path().app_config_dir() {
                     let flag = cfg_dir.join("autostart-initialized.flag");
                     if !flag.exists() {
@@ -1735,6 +1901,15 @@ pub fn run() {
                         let _ = std::fs::write(&flag, "1");
                     }
                 }
+            }
+            // Windows 非 dev：更新器已完成替换，删除缓存里与当前版本同版本的更新包（已安装，不再需要）
+            #[cfg(all(target_os = "windows", not(dev)))]
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                let installed = update_cache_file_name(
+                    Some(&app.package_info().version.to_string()),
+                    "exe.download",
+                );
+                let _ = std::fs::remove_file(cache_dir.join("updates").join(installed));
             }
             // 注册本地展示（浏览器源）服务器状态（server.rs 的幂等启动 / 广播）
             app.manage(server::DisplayServerState::default());
@@ -1804,6 +1979,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             debug_acl,
             fetch_json,
+            // 客户端会话状态 / 偏好（原子写 + 凭证单调合并，见 client_state.rs）
+            client_state::client_state_get,
+            client_state::client_state_set,
+            client_state::client_prefs_get,
+            client_state::client_prefs_set,
             open_real_activity_panel,
             close_real_activity_panel,
             pick_video_file,

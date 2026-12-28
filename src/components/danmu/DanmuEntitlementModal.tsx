@@ -9,8 +9,8 @@
 import { useEffect, useState } from "react";
 import { formatDanmuShortDateTime } from "@/lib/danmu/format";
 import { DANMU_RULES } from "@/lib/danmu/rules";
-import type { DanmuMeData } from "@/lib/danmu/types";
-import { Avatar, formatCount } from "./DanmuCommon";
+import type { DanmuMeData, DanmuSyncJob } from "@/lib/danmu/types";
+import { Avatar, DanmuEntitlementHelp, formatCount } from "./DanmuCommon";
 
 type LoggedInMe = Extract<DanmuMeData, { loggedIn: true }>;
 
@@ -27,11 +27,13 @@ function formatMinute(sec: number): string {
 
 export default function DanmuEntitlementModal({
   me,
+  syncJob,
   refreshing,
   onRefresh,
   onClose,
 }: {
   me: LoggedInMe;
+  syncJob?: DanmuSyncJob | null;
   refreshing: boolean;
   onRefresh: () => void;
   onClose: () => void;
@@ -67,7 +69,7 @@ export default function DanmuEntitlementModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* 头部 */}
-        <div className="flex items-center gap-x-2 border-b border-black/[0.06] px-4 py-3 sm:px-5">
+        <div className="flex items-center gap-x-2 border-b border-black/[0.06] px-3 py-3 sm:px-5">
           <h2 className="shrink-0 text-[15px] font-semibold text-[#1f2428]">我的权益</h2>
           <div className="ml-auto flex shrink-0 items-center gap-2">
             {fetchedSec ? (
@@ -99,18 +101,20 @@ export default function DanmuEntitlementModal({
         </div>
 
         {/* 内容 */}
-        <div className="space-y-3 overflow-y-auto px-4 py-3.5 sm:px-5">
+        <div className="space-y-3 overflow-y-auto px-3 py-3.5 sm:px-5">
           {!ent.entitled ? (
             <div className="rounded-2xl border border-[#f0d9b5] bg-[#fdf6ea] px-3.5 py-3 text-[12px] leading-5 text-[#8a5a12]">
               <div className="text-[13px] font-semibold">当前账号暂无弹幕库权益</div>
-              <div className="mt-1">
-                获得权益的方式：① 本人是有效主播（已收录进弹幕库、近 {R.windowDays} 天弹幕 ≥{" "}
-                {R.anchorMinMessages30d} 条且登录态有效）；② 持有任一有效主播的 ≥ {R.minMedalLevel}{" "}
-                级粉丝灯牌。
-              </div>
-              <div className="mt-1">
-                建议邀请你的爱播登录本页使用：主播扫码登录后会自动同步弹幕，每天自动校验保持有效，粉丝凭灯牌即可一起获得权益。
-              </div>
+              <DanmuEntitlementHelp />
+            </div>
+          ) : null}
+
+          {syncJob && syncJob.status === "running" ? (
+            <div className="rounded-2xl border border-[#cfe4ec] bg-[#f1f8fb] px-3.5 py-2.5 text-[11.5px] leading-5 text-[#1a6d86]">
+              正在自动同步近 {R.windowDays} 天直播弹幕：{syncJob.message || "同步中…"}
+              <span className="text-black/40">
+                （近 {R.windowDays} 天弹幕 ≥ {R.anchorMinMessages30d} 条后自动成为有效主播，无需手动刷新）
+              </span>
             </div>
           ) : null}
 
@@ -234,10 +238,6 @@ export default function DanmuEntitlementModal({
                 ) : null}
               </>
             )}
-          </div>
-
-          <div className="text-[11px] leading-5 text-black/40">
-            每天 {String(R.dailyCheckHour).padStart(2, "0")}:00 自动校验库内主播登录态并增量同步；用户登录时不重复校验主播
           </div>
         </div>
       </div>

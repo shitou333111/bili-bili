@@ -57,9 +57,21 @@ export type MedicalGuardPkBasic = {
   template_id?: string;
 };
 
+/** pk_info_v2.members[]：B站页面实际展示的 PK 分数来自这里的 votes（不是 universal 的 multi_conn.price/100） */
+export type MedicalGuardPkMember = {
+  uid?: number | string;
+  room_id?: number | string;
+  uname?: string;
+  votes?: number | string;
+  votes_text?: string;
+  golds?: number | string;
+  rank?: number | string;
+};
+
 /** getInfoByRoom → data.pk_info_v2（实测 2026-12-27 生产环境字段） */
 export type MedicalGuardPkInfo = {
   pk_basic?: MedicalGuardPkBasic | null;
+  members?: MedicalGuardPkMember[] | null;
   /** 服务器当前时间（秒） */
   timestamp?: number | string;
   pk_play?: { final_conf?: { end_time?: number | string } | null } | null;
@@ -153,6 +165,27 @@ function toScore(value: unknown): number {
   return Math.round((raw / 100) * 100) / 100;
 }
 
+/**
+ * 解析 pk_info_v2.members[].votes（B站页面显示的实际 PK 分数）。
+ * 与官方前端一致：优先数字 votes，非数字时解析 votes_text（去掉千分位等非数字字符）；
+ * 字段缺失返回 null，交由调用方回退 universal price。
+ */
+function parsePkVotes(member: MedicalGuardPkMember | undefined): number | null {
+  if (!member) return null;
+  if (member.votes !== undefined && member.votes !== null && member.votes !== "") {
+    const raw = Number(member.votes);
+    if (Number.isFinite(raw) && raw >= 0) return Math.round(raw * 100) / 100;
+  }
+  if (member.votes_text !== undefined && member.votes_text !== null) {
+    const cleaned = String(member.votes_text).replace(/[^\d.-]/g, "");
+    if (cleaned) {
+      const parsed = Number(cleaned);
+      if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed * 100) / 100;
+    }
+  }
+  return null;
+}
+
 /** 把 UniversalInfoForAudience 的 data（+ getInfoByRoom 的 pk_info_v2）解析成守护判定结果 */
 export function evaluateMedicalGuard(
   raw: MedicalGuardRawData | null | undefined,
@@ -174,13 +207,26 @@ export function evaluateMedicalGuard(
     const uid = Number(member?.uid);
     if (Number.isFinite(uid) && uid > 0 && !memberByUid.has(uid)) memberByUid.set(uid, member);
   }
+  // 官方页面显示的 PK 分数是 pk_info_v2.members[].votes；只有 PK 与当前多人会话一致时才采用，
+  // 避免 getInfoByRoom 里残留的上一局 pk_info_v2 污染分数；缺失时回退 universal 的 multi_conn.price。
+  const pkSession = String(pkInfo?.pk_basic?.biz_session_id ?? "").trim();
+  const pkSameSession = Boolean(sessionId && pkSession && pkSession === sessionId);
+  const pkMemberByUid = new Map<number, MedicalGuardPkMember>();
+  if (pkSameSession && Array.isArray(pkInfo?.members)) {
+    for (const member of pkInfo.members) {
+      const uid = Number(member?.uid);
+      if (Number.isFinite(uid) && uid > 0 && !pkMemberByUid.has(uid)) pkMemberByUid.set(uid, member);
+    }
+  }
   const anchors: EvaluatedAnchor[] = channelUids.map((uid) => {
     const member = memberByUid.get(uid);
+    const pkMember = pkMemberByUid.get(uid);
+    const pkVotes = parsePkVotes(pkMember);
     return {
       uid,
-      name: String(member?.uname ?? "").trim(),
-      score: toScore(member?.biz_extra_data?.multi_conn?.price),
-      roomId: Number(member?.room_id) || 0,
+      name: String(member?.uname ?? pkMember?.uname ?? "").trim(),
+      score: pkVotes != null ? pkVotes : toScore(member?.biz_extra_data?.multi_conn?.price),
+      roomId: Number(member?.room_id) || Number(pkMember?.room_id) || 0,
     };
   });
   const sorted = sortAnchors(

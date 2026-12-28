@@ -8,14 +8,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { formatDanmuDay, formatLiveRange } from "@/lib/danmu/format";
-import { DANMU_DEFAULT_BLOCK_WORDS, DANMU_RULES } from "@/lib/danmu/rules";
+import { DANMU_DEFAULT_BLOCK_WORDS } from "@/lib/danmu/rules";
 import type {
   DanmuLiveLockedData,
   DanmuLiveUnlockedData,
   DanmuMessage,
   DanmuParticipant,
 } from "@/lib/danmu/types";
-import { Avatar, ChevronIcon, DanmuMessageRow, LockIcon, formatCount } from "./DanmuCommon";
+import { Avatar, ChevronIcon, DanmuEntitlementHelp, DanmuMessageRow, LockIcon, formatCount } from "./DanmuCommon";
 import { danmuGet, loadBlockWords, saveBlockWords } from "./danmu-client";
 
 type Props = {
@@ -207,7 +207,7 @@ export default function DanmuLiveView({
     return (
       <div className="mt-4">
         <BackButton onClick={onBack} />
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-16 text-center text-[13px] text-black/35 shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-16 text-center text-[13px] text-black/35 shadow-sm backdrop-blur">
           正在读取场次弹幕…
         </div>
       </div>
@@ -218,7 +218,7 @@ export default function DanmuLiveView({
     return (
       <div className="mt-4">
         <BackButton onClick={onBack} />
-        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-4 py-12 text-center shadow-sm backdrop-blur">
+        <div className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 px-3 py-12 text-center shadow-sm backdrop-blur">
           <div className="text-[14px] font-medium text-[#1f2428]">{state.message}</div>
           {state.auth ? (
             <button
@@ -254,7 +254,7 @@ export default function DanmuLiveView({
       <div className="mt-4">
         <BackButton onClick={onBack} />
         <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 shadow-sm backdrop-blur">
-          <div className="p-4 sm:p-6">
+          <div className="p-3 sm:p-6">
             <div className="flex flex-wrap items-center gap-3">
               <Avatar face={live.anchor_face} name={live.anchor_name} size={46} />
               <div className="min-w-0 flex-1">
@@ -270,18 +270,16 @@ export default function DanmuLiveView({
               </div>
             </div>
 
-            <div className="mt-5 rounded-2xl border border-dashed border-black/[0.1] bg-[#fbfdfe] px-4 py-7 text-center">
+            <div className="mt-5 rounded-2xl border border-dashed border-black/[0.1] bg-[#fbfdfe] px-3 py-7 text-center">
               <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#eef5f8] text-[#27566a]">
                 <LockIcon className="h-[22px] w-[22px]" />
               </div>
               <div className="mt-3 text-[14px] font-semibold text-[#1f2428]">
                 当前账号暂无弹幕库权益
               </div>
-              <p className="mx-auto mt-1.5 max-w-[540px] text-[12px] leading-5 text-black/50">
-                获得权益：本人是有效主播（近 {DANMU_RULES.windowDays} 天弹幕 ≥{" "}
-                {DANMU_RULES.anchorMinMessages30d} 条且登录态有效），或持有任一有效主播的 ≥{" "}
-                {DANMU_RULES.minMedalLevel} 级粉丝灯牌；自己的直播场次始终免费查看。有权益后本场可直接查看。
-              </p>
+              <div className="mx-auto mt-1.5 max-w-[540px] text-[12px] leading-5 text-black/50">
+                <DanmuEntitlementHelp />
+              </div>
             </div>
 
             {inactive.length > 0 ? (
@@ -324,19 +322,6 @@ export default function DanmuLiveView({
                 本人主播评定：{ent.selfAnchor.hint}
               </div>
             ) : null}
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#f7fafb] px-4 py-3">
-              <div className="text-[12px] leading-5 text-black/60">
-                建议邀请你的爱播登录弹幕共享库：主播扫码登录后会自动同步弹幕，每天自动校验保持有效，粉丝凭灯牌即可一起获得权益。
-              </div>
-              <button
-                type="button"
-                onClick={onBack}
-                className="shrink-0 rounded-full bg-[#1f2428] px-5 py-2.5 text-[13px] font-medium text-white shadow-sm transition hover:opacity-90 active:scale-[0.98]"
-              >
-                返回首页查看我的权益
-              </button>
-            </div>
           </div>
         </section>
       </div>
@@ -355,7 +340,7 @@ export default function DanmuLiveView({
       <BackButton onClick={onBack} />
 
       {/* 场次信息（精简：不显示权益来源 / UID / 弹幕数 / 发言用户数；日期范围跟在标题后面） */}
-      <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 p-4 shadow-sm backdrop-blur sm:p-5">
+      <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 p-3 shadow-sm backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center gap-3">
           <Avatar face={data.anchor_face} name={data.anchor_name} size={42} />
           <div className="min-w-0 flex-1">
@@ -379,7 +364,7 @@ export default function DanmuLiveView({
 
       {/* 筛选栏（吸顶） */}
       <div className="sticky top-2 z-30 mt-3 rounded-2xl border border-black/[0.07] bg-white/95 shadow-[0_10px_26px_-16px_rgba(20,40,50,0.45)] backdrop-blur">
-        <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 px-2 py-2.5 sm:px-3">
           <button
             type="button"
             onClick={() => setOpenPanel((p) => (p === "speakers" ? null : "speakers"))}
@@ -440,7 +425,7 @@ export default function DanmuLiveView({
 
         {/* 已选粉丝 chips */}
         {selectedNicks.length > 0 && openPanel !== "speakers" ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-black/[0.05] px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-black/[0.05] px-2.5 py-2 sm:px-3">
             <span
               className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium ${
                 filterMode === "exclude"
@@ -483,7 +468,7 @@ export default function DanmuLiveView({
 
         {/* 粉丝筛选面板 */}
         {openPanel === "speakers" ? (
-          <div className="border-t border-black/[0.05] px-3 py-3">
+          <div className="border-t border-black/[0.05] px-2.5 py-3 sm:px-3">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-0 flex-1">
                 <input
@@ -580,7 +565,7 @@ export default function DanmuLiveView({
 
         {/* 屏蔽词面板 */}
         {openPanel === "block" ? (
-          <div className="border-t border-black/[0.05] px-3 py-3">
+          <div className="border-t border-black/[0.05] px-2.5 py-3 sm:px-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 value={wordInput}
@@ -666,7 +651,7 @@ export default function DanmuLiveView({
       {/* 弹幕时间线 */}
       <section className="mt-3 rounded-3xl border border-black/[0.06] bg-white/80 shadow-sm backdrop-blur">
         {filtered.length === 0 ? (
-          <div className="px-4 py-14 text-center">
+          <div className="px-3 py-14 text-center">
             <div className="text-[13px] font-medium text-black/55">
               {total === 0
                 ? "本场没有收录到弹幕"
@@ -696,7 +681,7 @@ export default function DanmuLiveView({
                 return (
                   <div key={`${m.ts}-${idx}`}>
                     {showDay ? (
-                      <div className="sticky top-[52px] z-10 flex items-center gap-2 bg-[#f4f9fb]/95 px-4 py-1.5 backdrop-blur">
+                      <div className="sticky top-[52px] z-10 flex items-center gap-2 bg-[#f4f9fb]/95 px-2.5 py-1.5 backdrop-blur sm:px-4">
                         <span className="text-[13px] font-medium text-[#27566a] tabular-nums">{day}</span>
                         <span className="h-px flex-1 bg-black/[0.06]" />
                       </div>
@@ -718,7 +703,7 @@ export default function DanmuLiveView({
             </div>
 
             {overflow > 0 ? (
-              <div className="border-t border-black/[0.05] px-4 py-4 text-center">
+              <div className="border-t border-black/[0.05] px-2.5 py-4 text-center sm:px-4">
                 <button
                   type="button"
                   onClick={() => setVisibleCount((v) => v + PAGE_STEP)}

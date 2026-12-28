@@ -35,7 +35,10 @@ const ROOT_DIR = path.join(process.cwd(), ".data", "danmu");
 const LIVES_DIR = path.join(ROOT_DIR, "lives");
 const INDEX_FILE = path.join(ROOT_DIR, "index.json");
 
-const locks = new Map<string, Promise<unknown>>();
+// 锁挂在 globalThis：生产构建中不同路由 chunk 各自打包一份 store.ts，模块级 Map 无法互斥，
+// 会导致并发的「读索引-改索引-写回」互相覆盖。
+const locks = ((globalThis as unknown as { __danmuFileLocks?: Map<string, Promise<unknown>> })
+  .__danmuFileLocks ??= new Map<string, Promise<unknown>>());
 
 /** 进程内索引缓存：按 index.json 的 mtime + size 失效，避免每次请求都重新解析大 JSON */
 type IndexCache = { key: string; index: DanmuIndex | null };

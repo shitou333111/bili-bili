@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { getPlatform, isWindowsDisplaySupported } from "@/lib/platform";
+import { isTauriProduction } from "@/lib/server-api";
 import { showToast } from "@/lib/toast";
 
 /**
@@ -21,7 +22,9 @@ export default function AutostartCard() {
       try {
         const platform = await getPlatform();
         if (!alive) return;
-        if (!isWindowsDisplaySupported(platform)) {
+        if (!isWindowsDisplaySupported(platform) || !isTauriProduction()) {
+          // 开发构建不展示也不写注册表：HKCU\...\Run 只有一条，
+          // dev 写进去会把生产版的自启路径顶成 target\debug\bili-live.exe。
           setSupported(false);
           return;
         }

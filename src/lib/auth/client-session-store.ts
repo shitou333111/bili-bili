@@ -9,6 +9,8 @@
  * 只能重新扫码（这正是"刷新机制存在但没奏效"的一种典型表现）。
  *
  * 因此客户端的会话写入统一走这里：排队串行执行，并在锁内重新读取最新状态。
+ * 跨进程防护：Tauri 端 setSessionState 由 Rust client_state_set 落盘（原子写 + 按 updatedAt
+ * 凭证单调合并 + 回读校验），即使仍有旧版本/外部进程共存，旧快照也不会把新轮换的凭证盖回去。
  */
 
 import type { Platform } from "@/lib/platform/types";

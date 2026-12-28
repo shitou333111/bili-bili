@@ -435,7 +435,7 @@ export interface NativeUpdateApplyResult {
 
 /**
  * 静默下载原生更新安装包（统一体验：先后台下，再点按钮安装）
- * - Windows: 自定义 download_exe 后台静默下载新版本 exe 到当前文件夹（应用目录，版本化命名复用）
+ * - Windows: 自定义 download_exe 后台静默下载新版本 exe 到应用缓存目录（版本化命名复用，带产品前缀与 PE 校验）
  * - Android: 后台静默下载 APK 到 cache，返回路径
  * - iOS: 后台静默下载 IPA 到 cache，返回路径
  * @param version 服务端版本号（用于版本化缓存：同版本已下载过则复用本地缓存，避免重复下载）
@@ -501,7 +501,7 @@ export async function downloadNativeSilently(
 
 /**
  * 安装已下载好的原生更新（用户点击按钮触发）
- * - Windows: 自定义 apply_in_place_update 原地替换（复制自身做 helper → 退出进程 → 替换 → 重启）
+ * - Windows: 自定义 apply_in_place_update 原地替换（新包自身当更新器 → 退出进程 → 替换 → 重启）
  * - Android: tauri-plugin-android-installer 的 install(path) 触发系统安装器
  * - iOS: sharekit shareFile 弹出分享面板（"用其他应用打开"），选自签工具覆盖安装
  */
@@ -515,19 +515,13 @@ export async function installDownloadedNative(
   const p = platform || detectPlatform();
   if (p === "windows") {
     // Windows：自定义原地替换更新（绿色单文件免安装的持久化更新）。
-    // 命令内部会把当前 exe 复制到临时目录做 helper 并立即退出进程；
-    // helper 等待本进程退出后，把旧版本重命名为 <原名>-旧版本-<版本>.exe 保留，
-    // 用新 exe 原地替换当前 exe 并重启新版本。
+    // 命令内部直接以 --in-place-update 启动下载好的新包（新包自身就是更新器），当前进程立即退出；
+    // 更新器等本进程退出后，把自身复制到同目录 staging → 旧版本改名为
+    // <原名>-旧版本.exe.bak（固定一份）→ staging 原子替换当前 exe 并重启新版本。
     if (!filePath) return { status: "error", error: "新版本未下载" };
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      // 旧版本号用于备份命名：<原名>-旧版本-<当前版本>.exe
-      let oldVersion = "0.0.0";
-      try {
-        const v = await getVersionDisplay();
-        if (v?.native) oldVersion = v.native;
-      } catch { /* 取不到就用占位版本号 */ }
-      await invoke("apply_in_place_update", { newExePath: filePath, oldVersion });
+      await invoke("apply_in_place_update", { newExePath: filePath });
       // 正常情况下进程已退出，不会执行到这里
       return { status: "installing" };
     } catch (e: any) {
@@ -633,7 +627,7 @@ export async function notifyAppReady(): Promise<void> {
  * 重启 APP。热更新改用 activate + reload 后，此函数仅剩原生更新场景兜底：
  * - Android：Rust restart_app（AlarmManager + killProcess）冷拉起
  * - iOS：无等价 API，返回 false 提示用户手动重开
- * - Windows：原地替换更新由 helper 自动重启，不经过此函数
+ * - Windows：原地替换更新由更新器自动重启，不经过此函数
  */
 export async function restartApp(): Promise<boolean> {
   if (!isTauri()) return false;

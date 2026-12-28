@@ -1,7 +1,7 @@
 /**
  * Tauri 客户端 - 认证/会话本地化
  * 在 Tauri 环境下，二维码登录、账号切换、登出全部在本机完成，
- * 登录凭证（SESSDATA/refresh_token/Cookie）只存本地 plugin-store，
+ * 登录凭证（SESSDATA/refresh_token/Cookie）只存本地应用数据目录（Rust client_state 命令管理），
  * 不上传服务器。
  *
  * 与 src/app/api/auth/* 各 route 对应，但运行在客户端。

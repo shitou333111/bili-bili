@@ -66,7 +66,7 @@
 | 图表 | **Recharts**（普通柱状/饼图）、**d3 系列**（voronoi/treemap 气泡图）、**FoamTree** |
 | 图片生成 | **html-to-image**（把 DOM 转成 PNG 分享图） |
 | 二维码 | **qrcode**（扫码登录） |
-| 本地持久化 | 文件系统（Tauri `plugin-fs`）+ `plugin-store`（会话） |
+| 本地持久化 | 文件系统（Tauri `plugin-fs`）+ Rust 自管会话持久化（`client_state_*` / `client_prefs_*` 命令，原子写） |
 | 网络 | Tauri `plugin-http`（解决浏览器 CORS 限制，直连 B站） |
 
 **核心思想**：同一套前端代码，通过「平台抽象层」同时服务 Web 和 Tauri 两种运行环境（详见下文）。
@@ -274,6 +274,8 @@ bili_live/
 | Web（浏览器） | 服务器 `项目根/.data/` | 所有用户的持久数据 |
 | Tauri 客户端 | 原生应用数据目录（`appDataDir/data/`） | 本地持久数据 |
 
+> **identifier 与单实例**：正式包 identifier = `com.bili-live.app`（`tauri build` 产物，含 `--debug`），同一台机器只允许一个正式包进程运行（Windows 命名互斥体 `Local\bili-live-single-instance-com.bili-live.app`，重复启动会聚焦已有主窗口并自动退出）。仅 `tauri dev`（`npm run tauri dev`）模式下，`build.rs` 会通过 `TAURI_CONFIG` 把 identifier 覆盖为 `com.bili-live.app.dev`：数据目录（`%APPDATA%\com.bili-live.app.dev`）、缓存/更新目录（`%LOCALAPPDATA%\com.bili-live.app.dev`）、热更新缓存、诊断日志与单实例互斥体全部独立 —— 因此「tauri dev 开发版 + 生产版」可同时运行、会话互不覆盖，但两个生产版（含 debug 构建产物）仍然互斥。开发版首次启动使用新数据目录，需要单独登录。
+
 在数据目录下，每个用户一个文件夹 `uid_<mid>/`（`mid` 是 B站 用户ID，昵称会变所以文件夹名固定用ID），里面常见文件：
 
 | 文件 | 内容 |
@@ -298,7 +300,7 @@ bili_live/
 | `lottery-scan-state.json` | 扫描状态与当前结果（`/red` 页面的数据源） |
 | `lottery-scan-history.json` | 「常发红包」直播间历史统计 |
 
-> Tauri 端的会话存在 `plugin-store`（`bili-live-state.json`），Web 端的会话存在服务器的 `.data/bili-live-state.json`。它们结构相同，但**互不通**——在 Web 登录的账号和在本机客户端登录的账号是各自独立的。
+> Tauri 端的会话存在本机应用数据目录（`%APPDATA%\<identifier>\bili-live-state.json`，由 Rust `client_state_*` 命令原子写入 + 凭证单调合并，不再经过 `plugin-store`），Web 端的会话存在服务器的 `.data/bili-live-state.json`。它们结构相同，但**互不通**——在 Web 登录的账号和在本机客户端登录的账号是各自独立的。
 
 ---
 
@@ -377,7 +379,7 @@ bili_live/
 | 插件按钮 | 未装齐时「首次使用点击安装插件」；点击先**检测**，缺东西才弹确认框（4 条须知，读完点「开始安装」），安装中变「安装中··· 点击中止」（可中止，已下载/已解压的部分保留，下次接着来） |
 | 安装进度 | 「第 N / 3 步」+ 阶段文案（1 WSA / 2 adb / 3 B 站 APP）+ 下载进度条（收满才改名落盘，中断可续传） |
 | 直播间房间号 | 默认当前登录账号的直播间，可手动覆盖，留空即用默认 |
-| 阈值档 | `≥199` / `≥1000`（默认）/ `≥10000`，口径是**礼物单价**（电池）；选择落盘保存（`bili-live-state.json` 的 `rawRecordThreshold`），下次启动沿用 |
+| 阈值档 | `≥199` / `≥1000`（默认）/ `≥10000`，口径是**礼物单价**（电池）；选择落盘保存（`bili-live-prefs.json` 的 `rawRecordThreshold`，旧数据从 `bili-live-state.json` 顶层回退读取），下次启动沿用 |
 | 启停按钮 | 「启动自动录屏」/「停止自动录屏」（同一个按钮随状态切换） |
 | 自启动 | 全账号共用，落盘保存；开启后软件启动即自动开始监听（环境没装齐则不硬启） |
 | 状态文案 | 未启动 / 正在拉起 WSA 与 B 站 APP（约 30 秒）··· / 监听礼物，自动录制中··· / 礼物录屏中··· / 启动失败 |
@@ -758,11 +760,11 @@ cross-env NEXT_PUBLIC_SERVER_URL=http://192.168.1.2:3000 npm run build:tauri
 
 | 平台 | 方案 | 生效方式 |
 |------|------|----------|
-| **Windows** | 自定义命令 `download_exe` 下载 + `apply_in_place_update` 原地替换（绿色单文件免安装方案，不依赖官方 updater） | 新版本后台静默下载到 **exe 同目录**（`原名-新版本-版本号.exe`，同版本复用）→ 点击安装时复制自身到临时目录做 helper → 进程退出 → helper 用新版本**原地替换** exe 并自动重启 → 旧版本保留为 `原名-旧版本-版本号.exe` 可随时找回/回退 |
+| **Windows** | 自定义命令 `download_exe` 下载 + `apply_in_place_update` 原地替换（绿色单文件免安装方案，不依赖官方 updater） | 新版本后台静默下载到**应用缓存目录** `%LOCALAPPDATA%\com.bili-live.app\updates\B瓜-更新-<版本>.exe.download`（带产品前缀、不可双击执行；版本号先清洗成安全字符，同版本复用，下载时校验 HTTP 状态/Content-Length/PE 文件头，临时名 `.tmp` 原子写入）→ 点击安装时旧进程直接以 `--in-place-update` 启动下载好的新包，自己立即退出 → 新包（更新器模式）等旧进程退出 → 把自身复制到同目录 staging → 旧 exe 改名为 `原名-旧版本.exe.bak`（固定一份，不可执行）→ staging 原子替换到原路径并重启新版本；失败则重启旧版本不改动原 exe → 新版本启动时删除缓存里与当前版本相同的安装包 |
 | **Android** | 自定义命令 `download_apk` 下载 + `tauri-plugin-android-installer` 安装 | 下载 APK → 插件自带 FileProvider 共享 → 系统安装器覆盖安装（数据保留） |
 | **iOS** | 自定义命令 `download_ipa` 下载 + `tauri-plugin-sharekit` | 下载 IPA → shareFile 分享面板（"用其他应用打开"）→ 用户选自签工具（Esign/Feather）覆盖安装 |
 
-> **Windows 为何自定义原地替换**：官方 `tauri-plugin-updater` 只支持 NSIS/MSI 安装包；对裸 EXE 更新时它把新版本放到临时目录运行，关闭后临时文件被删——"更新完关闭后新版本消失，只剩旧 exe"。原地替换则直接把新版本写入用户原来的 exe 路径，关闭再打开仍是新版本，且旧版本以清晰命名留在旁边。
+> **Windows 为何自定义原地替换**：官方 `tauri-plugin-updater` 只支持 NSIS/MSI 安装包；对裸 EXE 更新时它把新版本放到临时目录运行，关闭后临时文件被删——"更新完关闭后新版本消失，只剩旧 exe"。原地替换则直接把新版本写入用户原来的 exe 路径，关闭再打开仍是新版本；旧版本以 `.exe.bak` 备份留在旁边可随时回退，但不可执行，不会被误双击出双进程。
 >
 > **原生包不再误报热更新**：热更新与原生包在 CI **同一次 run** 构建、共享同一个 `sequence`（`github.run_number`）。原生包内置的 `NEXT_PUBLIC_BUILD_SEQ` 记录本次 sequence，前端检查热更新时若服务器 `sequence ≤ 内置 sequence` 即视为"原生包已内建该内容"，不再误报"找到热更新"（修复"刚更新完原生包仍提示热更新"问题）。
 

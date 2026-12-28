@@ -129,8 +129,10 @@ const CONFIG_SETTLE: Duration = Duration::from_millis(2500);
 /// 的折中 —— 会话重建到被重新静音之间最多漏 50ms 的音频。
 const MUTE_POLL: Duration = Duration::from_millis(50);
 
-/// 诊断日志文件：`%APPDATA%\com.bili-live.app\setup\wsa-setup.log`
-/// （与 platform-tools、APK 同目录，用户和我们都能一眼找到）。
+/// 诊断日志文件：`%APPDATA%\<identifier>\setup\wsa-setup.log`
+/// （<identifier> 生产为 `com.bili-live.app`，开发构建为 `com.bili-live.app.dev`，
+/// 由 build.rs 以编译期常量 `BILI_APP_IDENTIFIER` 注入；与 platform-tools、APK 同目录，
+/// 用户和我们都能一眼找到）。
 ///
 /// **为什么必须落盘**：release 构建没有控制台，`eprintln!` 谁都看不见，而这一步的失败原因
 /// 只能靠现场证据（实测：Win10 上"授权弹窗何时弹出 / boot_completed 是不是 1 / 端口何时监听"
@@ -139,7 +141,7 @@ fn log_file() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")?;
     Some(
         PathBuf::from(base)
-            .join("com.bili-live.app")
+            .join(env!("BILI_APP_IDENTIFIER"))
             .join("setup")
             .join("wsa-setup.log"),
     )

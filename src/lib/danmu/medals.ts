@@ -41,11 +41,12 @@ export type UserMedalsResult = {
   error?: string;
 };
 
-let cacheLock: Promise<void> = Promise.resolve();
+const cacheLockState = ((globalThis as unknown as { __danmuMedalCacheLock?: { tail: Promise<void> } })
+  .__danmuMedalCacheLock ??= { tail: Promise.resolve() });
 function withCacheLock<T>(fn: () => Promise<T>): Promise<T> {
-  const prev = cacheLock;
+  const prev = cacheLockState.tail;
   let release!: () => void;
-  cacheLock = new Promise<void>((r) => {
+  cacheLockState.tail = new Promise<void>((r) => {
     release = r;
   });
   return prev.then(fn).finally(() => release());
@@ -161,6 +162,13 @@ export async function fetchUserMedalsFromBili(
       }
       const code = Number(json.code) || 0;
       if (code === 0) {
+        // 明确的灯牌列表才写入缓存：避免接口偶发返回 code=0 但无 list 时把「空灯牌」锁进缓存 10 分钟
+        if (!Array.isArray(json.data?.list)) {
+          lastCode = -3;
+          lastMessage = "返回数据异常（缺少灯牌列表）";
+          if (attempt === 0) continue;
+          return { ok: false, code: lastCode, message: lastMessage };
+        }
         return { ok: true, medals: normalizeMedals(json.data?.list) };
       }
       lastCode = code;
