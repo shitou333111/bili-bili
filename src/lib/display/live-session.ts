@@ -8,7 +8,7 @@
  *    PREPARING 事件立即更新；接口不可用时退化为 B瓜打开时间；
  *  - B瓜打开时间存 sessionStorage：页面刷新不重置，真正重启软件/关闭标签才重置。
  */
-import { getPlatform } from "@/lib/platform";
+import { fetchRoomStatusInfo } from "./room-request";
 
 const APP_OPENED_KEY = "bigu_app_opened_at";
 let memAppOpenedAt = 0;
@@ -142,20 +142,15 @@ export function recordLiveStateFromInfo(
 
 async function fetchLiveRoomState(mid: number): Promise<LiveRoomState | null> {
   try {
-    const platform = await getPlatform();
-    const res = await platform.fetchBilibiliJson<any>({
-      url: `https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids?uids[]=${mid}`,
-      live: true,
-    });
-    if (res?.code !== 0) return null;
-    const info = res?.data?.[String(mid)];
-    if (!info) return null;
+    // 与 resolveRoomInfo 共用同一套请求（Cookie/buvid、412 重试/兜底、并发合并），
+    // 避免弹幕监听期间每 60s 裸调 get_status_info_by_uids 被 B站风控。
+    const st = await fetchRoomStatusInfo(mid);
     return {
-      roomId: Number(info.room_id) || 0,
-      liveStatus: Number(info.live_status) || 0,
-      liveStartMs: parseBiliLiveTime(info.live_time),
-      uname: String(info.uname || ""),
-      face: String(info.face || ""),
+      roomId: st.roomId,
+      liveStatus: st.liveStatus,
+      liveStartMs: parseBiliLiveTime(st.liveTime),
+      uname: st.uname,
+      face: st.face,
     };
   } catch {
     return null;

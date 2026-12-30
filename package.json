@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@carrotsearch/foamtree": "3.6.1",
+    "@chenglou/pretext": "^0.0.9",
     "@choochmeque/tauri-plugin-sharekit-api": "^0.3.1",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/cli": "^2.11.4",

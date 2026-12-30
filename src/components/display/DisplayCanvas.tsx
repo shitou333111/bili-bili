@@ -39,11 +39,15 @@ import {
   type InfoPanelConfig,
   type InfoPanelData,
   type LayoutElementId,
+  type LyricConfig,
+  type LyricSyncData,
+  type LyricTrackData,
   type MovableRect,
   type ScreenOrientation,
   DEFAULT_DISPLAY_LAYOUT,
   DEFAULT_DISPLAY_CONFIG,
   DEFAULT_INFO_PANEL_CONFIG,
+  DEFAULT_LYRIC_CONFIG,
   DEFAULT_ENTRY_COLORS,
   DEFAULT_ENTRY_SAMPLE,
   GIFT_BAR_SLOTS,
@@ -64,6 +68,7 @@ import InfoPanel from "./InfoPanel";
 import GiftFlipCarousel from "./GiftFlipCarousel";
 import GiftFlipReveal, { type GiftFlipActive } from "./GiftFlipReveal";
 import { GiftSummaryCardOverlay } from "./GiftSummaryCard";
+import CanvasLyric from "./CanvasLyric";
 import type { GiftSummaryCardData } from "@/lib/display/gift-summary";
 
 type AnimeEvent = Extract<DisplayEvent, { type: "anime" }>;
@@ -206,6 +211,10 @@ type ServerMsg =
       /** 信息面板（榜一 / PK任务 / 心动盲盒）配置与数据 */
       infoPanel?: InfoPanelConfig;
       infoPanelData?: InfoPanelData | null;
+      /** 画布歌词配置与当前歌词轨道/进度同步（新画布连入或刷新时补推） */
+      lyricConfig?: LyricConfig;
+      lyricTrack?: LyricTrackData | null;
+      lyricSync?: LyricSyncData | null;
       flags: DisplayFlags;
     }
   | { type: "event"; payload: DisplayEvent }
@@ -231,6 +240,9 @@ type ServerMsg =
   | { type: "giftFlipReset" }
   | { type: "infoPanelConfig"; infoPanel: InfoPanelConfig }
   | { type: "infoPanelData"; infoPanelData: InfoPanelData }
+  | { type: "lyricConfig"; v: LyricConfig }
+  | { type: "lyricTrack"; track: LyricTrackData | null }
+  | { type: "lyricSync"; sync: LyricSyncData | null }
   | { type: "giftSummaryShow"; data: GiftSummaryCardData; config: GiftSummaryCardConfig }
   | { type: "celebrate" };
 
@@ -490,6 +502,12 @@ export default function DisplayCanvas() {
     DEFAULT_DISPLAY_CONFIG.infoPanel ?? DEFAULT_INFO_PANEL_CONFIG,
   );
   const [infoPanelData, setInfoPanelData] = useState<InfoPanelData | null>(null);
+  // 画布歌词：样式配置（面板修改后 WS 同步）、当前歌词轨道（切曲/加载完成下发）、播放进度同步
+  const [lyricCfg, setLyricCfg] = useState<LyricConfig>(
+    DEFAULT_DISPLAY_CONFIG.lyric ?? DEFAULT_LYRIC_CONFIG,
+  );
+  const [lyricTrack, setLyricTrack] = useState<LyricTrackData | null>(null);
+  const [lyricSync, setLyricSync] = useState<LyricSyncData | null>(null);
   // 待播放的一次翻卡（event:giftFlip 下发；播完回执 giftFlipDone 并清空）
   const [flipPlay, setFlipPlay] = useState<
     ({ fan: { uid: number; uname: string; face: string }; optionIndex: number } & { seq: number }) | null
@@ -519,6 +537,7 @@ export default function DisplayCanvas() {
     banner: true,
     giftFlip: true,
     pet: false,
+    lyric: true,
   });
   // flags 的最新 ref（供 applyEvent 读取，避免闭包过期）
   const flagsRef = useRef(flags);
@@ -657,6 +676,9 @@ export default function DisplayCanvas() {
         setGiftFlipCfg(msg.giftFlip ?? DEFAULT_DISPLAY_CONFIG.giftFlip);
         setInfoPanelCfg(msg.infoPanel ?? DEFAULT_INFO_PANEL_CONFIG);
         setInfoPanelData(msg.infoPanelData ?? null);
+        setLyricCfg(msg.lyricConfig ?? DEFAULT_DISPLAY_CONFIG.lyric ?? DEFAULT_LYRIC_CONFIG);
+        setLyricTrack(msg.lyricTrack ?? null);
+        setLyricSync(msg.lyricSync ?? null);
         if (msg.flags) setFlags(msg.flags);
       } else if (msg.type === "event") {
         applyEventRef.current(msg.payload);
@@ -712,6 +734,13 @@ export default function DisplayCanvas() {
         setInfoPanelCfg(msg.infoPanel ?? DEFAULT_INFO_PANEL_CONFIG);
       } else if (msg.type === "infoPanelData") {
         setInfoPanelData(msg.infoPanelData ?? null);
+      } else if (msg.type === "lyricConfig") {
+        setLyricCfg(msg.v ?? DEFAULT_DISPLAY_CONFIG.lyric ?? DEFAULT_LYRIC_CONFIG);
+      } else if (msg.type === "lyricTrack") {
+        setLyricTrack(msg.track ?? null);
+        setLyricSync(null);
+      } else if (msg.type === "lyricSync") {
+        setLyricSync(msg.sync ?? null);
       } else if (msg.type === "giftFlipReset") {
         // 面板「重置」：仅清空面板侧记录；画布侧待播/播放中的翻卡不作处理（主进程已复位调度）
       } else if (msg.type === "giftSummaryShow") {
@@ -1553,6 +1582,30 @@ export default function DisplayCanvas() {
           <BannerButton
             text={bannerText || "欢迎来到直播间"}
             onMeasure={setBannerMeasuredW}
+          />
+        </MovableBox>
+      )}
+
+      {/* 画布歌词（folia 心象 cadenza + Daylight 主题）：面板本身就是歌词显示区域（画布宽约 1/2：横屏 960×720 4:3 接近正方形、竖屏 540×640，默认分别位于右下）。带圆角，只渲染当前激活行原文（无等待音乐/底部字幕），
+          背景色 + 背景透明度可配；编辑模式常驻样例歌词循环演示。
+          zIndex={0} 在其余画布元素（anime=1/giftEffect=2/其他=3/pet=4）之下，
+          避免区域遮挡其他元素的点击命中。 */}
+      {flags.lyric && (
+        <MovableBox
+          id="lyric"
+          rect={(layouts.lyric ?? DEFAULT_DISPLAY_LAYOUT.lyric)[orientation]}
+          onCommit={commitLayout("lyric")}
+          editable={isEdit}
+          zIndex={0}
+          frameClassName="rounded-[28px]"
+          {...selectProps("lyric")}
+        >
+          <CanvasLyric
+            config={lyricCfg}
+            track={lyricTrack}
+            sync={lyricSync}
+            edit={isEdit}
+            orientation={orientation}
           />
         </MovableBox>
       )}

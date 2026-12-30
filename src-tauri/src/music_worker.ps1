@@ -4,6 +4,8 @@
 #   {"cmd":"state","platform":"kugou|qq|netease|soda"}
 #   {"cmd":"play","platform":"kugou|qq|netease|soda","song_id":"...","mode":"replace|next"}
 #         mode=next：插到「下一首播放」（目前仅网易云 + 已开启 CDP 调试端口时可用）
+#   {"cmd":"skip","platform":"kugou|qq|netease|soda"}
+#         跳过当前曲目（删除正在播放的点歌时使用；网易云优先 CDP，其余走 SMTC）
 #   {"cmd":"restart","platform":"netease"}
 #         带调试端口重启网易云（会中断当前播放）
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File music_worker.ps1
@@ -372,16 +374,23 @@ if(pos<0||dur<=0){
 }
 var nextId='';
 var curItem=null;
+var queueIds=[];
 var cp=(s.playingList||{}).curPlayingList;
 if(cp&&cp.length){
+  var curIdx=-1;
   for(var i=0;i<cp.length;i++){
-    if(String(cp[i]&&cp[i].id)===id){curItem=cp[i];if(cp[i+1])nextId=String(cp[i+1].id||'');break;}
+    if(String(cp[i]&&cp[i].id)===id){curIdx=i;curItem=cp[i];if(cp[i+1])nextId=String(cp[i+1].id||'');break;}
+  }
+  // 当前曲之后的播放列表（截取前 40 首），用于校验删除的歌曲是否还残留在插播队列里
+  if(curIdx>=0){
+    var qEnd=Math.min(cp.length,curIdx+41);
+    for(var q=curIdx+1;q<qEnd;q++){var qid=String(cp[q]&&cp[q].id||'');if(qid)queueIds.push(qid);}
   }
 }
 // 播放条结构变化时拿不到 duration：退回当前曲目自身的时长（毫秒）
 if(dur<=0&&curItem){var _d=Number(curItem.duration||0)||0;if(_d>0)dur=_d>10000?_d/1000:_d;}
 if(dur<0)dur=0;
-return {id:id,name:name,artists:artists,duration:dur,position:pos,nextId:nextId,playingState:ps};
+return {id:id,name:name,artists:artists,duration:dur,position:pos,nextId:nextId,queueIds:queueIds,playingState:ps};
 })()
 '@
 
@@ -486,6 +495,29 @@ function Invoke-CdpNeteaseInsertNext([string]$songId) {
     return [ordered]@{ ok = $false; error = 'netease-cdp-unsupported' }
 }
 
+# 下一首（删除正在播放的点歌时使用）：优先客户端自己的 playNext 动作，被拦截时点 DOM 下一首按钮
+$script:CDP_NEXT_JS = @'
+(function(){
+__STORE__
+if(_ensureStore()){
+  try{
+    window._reduxStore.dispatch({type:'async:action/doAction',payload:{actionId:'playNext',data:{eventType:'click'}}});
+    return 'cdp';
+  }catch(e){}
+}
+var btn=document.querySelector('.prv[data-action="next"]')||document.querySelector('.btn-next');
+if(btn){try{btn.click();return 'dom';}catch(e){}}
+return '';
+})()
+'@
+
+function Invoke-CdpNeteaseNext {
+    $js = $script:CDP_NEXT_JS.Replace('__STORE__', $script:CDP_STORE_JS)
+    $v = Invoke-CdpEval $js
+    if ($v -eq 'cdp' -or $v -eq 'dom') { return [ordered]@{ ok = $true; via = 'cdp' } }
+    return $null
+}
+
 # 网易云最终状态：CDP 负责播放状态 / id / 精确进度 / 下一首，SMTC 只做兜底
 function Get-NeteaseState {
     $resp = Get-SmtcState 'netease' 'cloudmusic|CloudMusic|netease'
@@ -515,6 +547,7 @@ function Get-NeteaseState {
         $resp['position'] = [math]::Round([double]$c.position, 1)
     }
     if ($c.nextId) { $resp['nextId'] = [string]$c.nextId }
+    if ($null -ne $c.queueIds) { $resp['queueIds'] = @($c.queueIds) }
     return $resp
 }
 
@@ -757,6 +790,36 @@ function Invoke-PlaySoda([string]$songId) {
     }
 }
 
+# ==================== 跳过当前曲目 ====================
+function Get-SmtcPlatformMatch([string]$platform) {
+    switch ($platform) {
+        'qq' { return 'QQMusic' }
+        'netease' { return 'cloudmusic|CloudMusic|netease' }
+        'kugou' { return '^kugou' }
+        'soda' { return '汽水音乐' }
+        default { return '' }
+    }
+}
+
+function Invoke-SkipNext([string]$platform) {
+    # 网易云优先走 CDP：SMTC 在网易云上状态/控制偶有失灵
+    if ($platform -eq 'netease') {
+        $cdp = Invoke-CdpNeteaseNext
+        if ($null -ne $cdp) { return $cdp }
+    }
+    $match = Get-SmtcPlatformMatch $platform
+    if (-not $match) { return [ordered]@{ ok = $false; error = "unknown platform: $platform" } }
+    $s = Get-SmtcSession $match
+    if ($null -eq $s) { return [ordered]@{ ok = $false; error = 'smtc-unavailable' } }
+    try {
+        $ok = Await ($s.TrySkipNextAsync()) ([System.Boolean])
+        if ($ok) { return [ordered]@{ ok = $true; via = 'smtc' } }
+        return [ordered]@{ ok = $false; error = 'skip-rejected' }
+    } catch {
+        return [ordered]@{ ok = $false; error = "skip failed: $($_.Exception.Message)" }
+    }
+}
+
 # ==================== 主循环 ====================
 $stdin = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding($false)))
 while ($true) {
@@ -803,10 +866,17 @@ while ($true) {
                     default { Write-Resp ([ordered]@{ ok = $false; error = "unknown platform: $platform" }) }
                 }
             }
+            'skip' {
+                if ($platform -notin @('kugou', 'qq', 'netease', 'soda')) {
+                    Write-Resp ([ordered]@{ ok = $false; error = "unknown platform: $platform" })
+                    break
+                }
+                Write-Resp (Invoke-SkipNext $platform)
+            }
             'restart' {
                 switch ($platform) {
                     'netease' { Write-Resp (Invoke-NeteaseRestart) }
-                    default { Write-Resp ([ordered]@{ ok = $false; error = "restart 仅支持 netease" }) }
+                    default { Write-Resp ([ordered]@{ ok = $false; error = 'restart 仅支持 netease' }) }
                 }
             }
             default {

@@ -212,10 +212,11 @@ body:has(> main.login-screen) {
   );
 }
 
-/* 布局编辑弹窗打开时隐藏底部托盘：托盘 z-index:9999 位于根层级，会浮在弹窗遮罩
+/* 布局编辑弹窗 / 歌词设置模态框打开时隐藏底部托盘：托盘 z-index:9999 位于根层级，会浮在弹窗遮罩
    （.page-scroll-area 内 z-50，受其 z-index:0 层叠上下文限制在根层级 0）之上，
    导致页面底部露出约 63px 未压暗的亮条。 */
-html.display-edit-open .bottom-dock-container {
+html.display-edit-open .bottom-dock-container,
+html.lyric-modal-open .bottom-dock-container {
   display: none;
 }
 
@@ -1270,4 +1271,36 @@ html.ios-web .bottom-dock {
   border-radius: 50%;
   background: #ec4141;
   cursor: pointer;
+}
+
+/* 画布歌词（folia 心象）：所有动效由 CanvasLyric 内联样式 + 逐帧 rAF 引擎驱动
+   （见 src/lib/display/folia-cadenza.ts），这里不再保留额外 CSS。 */
+
+/* ===== 点歌听卡片 · 单行歌词向上滚动翻页 =====
+   旧行向上移出（translateY(0 → -100%)），当前行从下方滚入（translateY(100% → 0)）。 */
+.lyric-roll-in {
+  animation: lyric-roll-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.lyric-roll-out {
+  animation: lyric-roll-out 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes lyric-roll-in {
+  from {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@keyframes lyric-roll-out {
+  from {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
 }

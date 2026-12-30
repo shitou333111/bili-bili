@@ -29,6 +29,7 @@ export default function MovableBox({
   zIndex = 3,
   selected = false,
   onSelect,
+  frameClassName = "rounded-lg",
 }: {
   id: string;
   /** 当前位置/缩放（受控，来自主进程下发并随拖动提交更新） */
@@ -45,6 +46,8 @@ export default function MovableBox({
   selected?: boolean;
   /** 点击该元素时回调（父级用于记录选中项） */
   onSelect?: () => void;
+  /** 编辑模式虚线框的圆角类（默认 rounded-lg；歌词面板等自带圆角的元素传入匹配值） */
+  frameClassName?: string;
 }) {
   // 拖动中的即时显示值；未拖动态时与受控 rect 保持一致
   const [dragRect, setDragRect] = useState<MovableRect>(rect);
@@ -144,7 +147,7 @@ export default function MovableBox({
       <div style={{ transform: `scale(${display.scale})`, transformOrigin: "top left", width: "max-content" }}>
         {editable ? (
           <div
-            className={`relative rounded-lg border-4 border-dashed transition-colors duration-150 ${
+            className={`relative ${frameClassName} border-4 border-dashed transition-colors duration-150 ${
               selected
                 ? "border-[#ef4444] shadow-[0_0_14px_rgba(239,68,68,0.65)]"
                 : "border-black/40"

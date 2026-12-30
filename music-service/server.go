@@ -60,6 +60,7 @@ func runServe(args []string) error {
 	api.HandleFunc("POST /api/music/login/{source}/start", s.handleLoginStart)
 	api.HandleFunc("GET /api/music/login/{source}/check", s.handleLoginCheck)
 	api.HandleFunc("POST /api/music/search", s.handleSearch)
+	api.HandleFunc("GET /api/music/lyric", s.handleLyric)
 	api.HandleFunc("GET /api/music/probe", s.handleProbe)
 	api.HandleFunc("GET /api/music/stream", s.handleStream)
 	api.HandleFunc("HEAD /api/music/stream", s.handleStream)
@@ -234,6 +235,35 @@ func (s *musicServer) handleLoginCheck(w http.ResponseWriter, r *http.Request) {
 		uCacheMu.Unlock()
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+// handleLyric 按平台歌曲 id 获取官方歌词（增强型 LRC：逐字或逐行时间戳）。
+// 对应性由平台 id 保证；取不到时返回 ok:false + error，调用方据此显示「无歌词」。
+func (s *musicServer) handleLyric(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	source := accountSource(q.Get("source"))
+	if !isStreamPlatform(source) {
+		writeJSON(w, http.StatusBadRequest, errorOut{OK: false, Error: "unsupported source"})
+		return
+	}
+	duration := 0
+	if v := strings.TrimSpace(q.Get("duration")); v != "" {
+		_, _ = fmt.Sscanf(v, "%d", &duration)
+	}
+	lyric, err := s.fetchLyric(
+		source,
+		q.Get("id"),
+		q.Get("playid"),
+		q.Get("name"),
+		q.Get("artist"),
+		q.Get("album"),
+		duration,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusOK, errorOut{OK: false, Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lyric": lyric})
 }
 
 func (s *musicServer) handleProbe(w http.ResponseWriter, r *http.Request) {

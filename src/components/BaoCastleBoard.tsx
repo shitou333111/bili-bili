@@ -16,7 +16,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import SiteHomeButton from "@/components/SiteHomeButton";
 import AccuracyTipButton from "@/components/AccuracyTipButton";
 import { faceThumb } from "@/lib/face-thumb";
 import type {
@@ -2062,8 +2061,6 @@ export default function BaoCastleBoard() {
             {health?.lastNoticeAt ? `最近飘屏 ${agoText(health.lastNoticeAt)}` : "最近飘屏 等待中"}
           </p>
         </details>
-
-        <SiteHomeButton />
 
       {modal && <HistoryModal target={modal} onClose={() => setModal(null)} />}
     </>

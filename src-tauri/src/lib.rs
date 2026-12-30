@@ -2019,6 +2019,7 @@ pub fn run() {
             // 点歌机本地音乐控制桥（酷狗 / QQ音乐 / 网易云）
             music::music_state,
             music::music_play,
+            music::music_skip,
             music::music_restart,
             music::music_probe,
             // 网易云桌面宠物帧中转（画布投影用）

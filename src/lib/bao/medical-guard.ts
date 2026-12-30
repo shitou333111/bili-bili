@@ -6,6 +6,8 @@
  *
  * 轮询频率：
  * - 不在多人局 / 未成局：每 10 分钟一次；
+ * - 倒计时补查：空闲轮询期间若识别到本局 PK 倒计时，会在倒计时剩余 2 分钟时额外检查一次，
+ *   避免 10 分钟间隔跨过整局比赛而漏掉「需要抢医药费」；
  * - 已成局（有医药费，无论是否需要抢）：每 1 分钟一次；
  * - 检测到需要抢医药费：通过 Bark 推送提醒（同一轮成功推送一次；失败每 10 秒重试，最多 5 次）。
  *
@@ -32,6 +34,8 @@ export const MAX_MEDICAL_GUARD_TARGETS = 20;
 const IDLE_POLL_MS = 10 * 60_000;
 const ACTIVE_POLL_MS = 60_000;
 const ERROR_POLL_MS = 60_000;
+/** 倒计时剩余该秒数时补查一次（如 5 分钟时首检未成局，10 分钟后已结束 → 在剩 2 分钟时再查） */
+const FINAL_CHECK_BEFORE_END_SEC = 2 * 60;
 /** 同一局推送失败后的重试间隔 */
 const NOTIFY_RETRY_DELAY_MS = 10_000;
 /** 同一局最多推送尝试次数（首次 + 4 次重试），到上限后停止，避免无限重试 */
@@ -408,6 +412,19 @@ async function fetchPkInfoWithCookie(
   }
 }
 
+/** 根据判定结果计算下次轮询的间隔：
+ *  - 已成局/需要抢：每分钟一次；
+ *  - 未成局/不在局内但拿到本局倒计时：把下一次检查提前到「倒计时剩 2 分钟」前，
+ *    取 10 分钟空闲间隔与该提前量中的较小值（已处于最后 2 分钟内则本次检查即为末段检查）；
+ *  - 其余：10 分钟一次。 */
+function computeNextPollDelayMs(evaluation: MedicalGuardEvaluation): number {
+  if (evaluation.state === "fee" || evaluation.state === "need-grab") return ACTIVE_POLL_MS;
+  const countdownSec = evaluation.timing.countdownSec;
+  if (countdownSec == null || countdownSec <= FINAL_CHECK_BEFORE_END_SEC) return IDLE_POLL_MS;
+  const untilFinalCheckMs = (countdownSec - FINAL_CHECK_BEFORE_END_SEC) * 1000;
+  return Math.min(IDLE_POLL_MS, untilFinalCheckMs);
+}
+
 async function buildAccountAttempts(): Promise<ApiAccount[]> {
   const service = getBaoService();
   const preferred = await service.pickListenerAccount().catch(() => null);
@@ -677,10 +694,7 @@ async function runCheck(rt: TargetRuntime): Promise<void> {
     rt.lastCheckAt = now;
     rt.lastSuccessAt = now;
     rt.lastError = "";
-    rt.pollIntervalMs =
-      evaluation.state === "fee" || evaluation.state === "need-grab"
-        ? ACTIVE_POLL_MS
-        : IDLE_POLL_MS;
+    rt.pollIntervalMs = computeNextPollDelayMs(evaluation);
     await maybeNotify(rt, evaluation);
   } catch (err) {
     if (runtime.targets.get(rt.uid) !== rt) return;

@@ -4,7 +4,6 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import { openBiliSpace } from "@/lib/bili-space";
 import { readViewerProfile, writeViewerProfile, type ViewerProfile } from "@/lib/viewer-profile";
-import SiteHomeButton from "@/components/SiteHomeButton";
 
 const UID_STORAGE_KEY = "bili_live_micro_light_uid";
 
@@ -1065,9 +1064,6 @@ export default function MicroLightDashboard() {
 
         {/* ===== 规则 ===== */}
         <Rules config={config} />
-
-        {/* ===== 页脚 ===== */}
-        <SiteHomeButton />
       </div>
 
       {/* ===== 抽奖资格确认弹窗（每次抽奖都需要确认） ===== */}

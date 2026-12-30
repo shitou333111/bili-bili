@@ -116,8 +116,9 @@ function logRequest(
     source?: "playlist" | "library";
     detail?: string;
   },
+  fixedTs?: number,
 ): number {
-  const ts = Date.now();
+  const ts = fixedTs ?? Date.now();
   void appendSongRequestLog(args.mid, {
     ts,
     uid: args.uid,
@@ -208,7 +209,10 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
     return;
   }
 
-  const platform: PlaybackTarget = cfg.platform || "netease";
+  // 第三方本机音乐软件方案已放弃（界面入口隐藏、旧代码保留）：播放方式强制为「软件内」。
+  // 老配置在 display/config.ts 的 normalizeConfig 中已统一迁移为 inapp，此处直接固定；
+  // 声明为 PlaybackTarget 宽类型，保留下方已不再走到的第三方分支（过渡期不删代码）。
+  const platform = "inapp" as PlaybackTarget;
   /** 软件内播放：由服务器取流，与「控制本机音乐软件」是两种独立流程 */
   const isInApp = platform === "inapp";
 
@@ -331,7 +335,9 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
       recentSongs.set(songKey, nowTs);
 
       // 本次点歌的记录 ts：排队后真正开播/结束时据此更新状态（排队 → 播放中 → 已播放）
+      // 提前生成并传给播放队列，点歌记录里点删除时可按同一个 ts 定位到队列/当前曲
       let logTs = 0;
+      const recordTs = Date.now();
       // 极小概率：当前歌在请求处理途中就结束了，回调会先于记录落库触发 → 先缓存，落库后补写
       let pendingStatus: "playing" | "played" | "failed" | null = null;
       let pendingError = "";
@@ -349,6 +355,7 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
             String(uid),
             (error) => markStatus("failed", error || "播放失败"),
             {
+              recordTs,
               onStarted: () => markStatus("playing"),
               onFinished: () => markStatus("played"),
             },
@@ -359,6 +366,7 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
             String(uid),
             (error) => markStatus("failed", error || "播放失败"),
             {
+              recordTs,
               onStarted: () => markStatus("playing"),
               onFinished: () => markStatus("played"),
             },
@@ -383,10 +391,16 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
         return;
       }
       if (outcome.mode === "queued") {
-        logTs = logRequest(args, query, "queued", {
-          ...hitInfo,
-          detail: `排队第${outcome.position}首`,
-        });
+        logTs = logRequest(
+          args,
+          query,
+          "queued",
+          {
+            ...hitInfo,
+            detail: `排队第${outcome.position}首`,
+          },
+          recordTs,
+        );
         if (pendingStatus) {
           void updateSongRequestLog(args.mid, logTs, {
             status: pendingStatus,
@@ -401,7 +415,7 @@ export async function handleSongRequestDanmaku(args: SongRequestDanmakuArgs): Pr
         : data.preview
           ? "仅试听片段"
           : undefined;
-      logTs = logRequest(args, query, "playing", { ...hitInfo, detail: playDetail });
+      logTs = logRequest(args, query, "playing", { ...hitInfo, detail: playDetail }, recordTs);
       if (pendingStatus) {
         void updateSongRequestLog(args.mid, logTs, {
           status: pendingStatus,

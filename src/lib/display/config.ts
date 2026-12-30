@@ -12,6 +12,7 @@ import {
   DEFAULT_ENTRY_SAMPLE,
   DEFAULT_INFO_PANEL_CONFIG,
   DEFAULT_GIFT_FLIP_OPTIONS,
+  DEFAULT_LYRIC_CONFIG,
   GIFT_FLIP_MAX_OPTIONS,
   GIFT_FLIP_MAX_TEXT_LEN,
   GIFT_FLIP_MIN_OPTIONS,
@@ -27,6 +28,7 @@ import {
   type EntrySampleConfig,
   type GiftFlipOption,
   type InfoPanelConfig,
+  type LyricConfig,
   type MovableRect,
   type ScreenOrientation,
 } from "./types";
@@ -50,7 +52,7 @@ function normalizeRect(v: unknown, fallback: MovableRect): MovableRect {
 function normalizeLayout(raw: unknown): DisplayLayout {
   const d = DEFAULT_DISPLAY_CONFIG.layout;
   const r = (raw ?? {}) as Partial<DisplayLayout>;
-  const norm = (el: "infoPanel" | "gift" | "giftSeparate" | "giftEffect" | "entry" | "anime" | "banner" | "giftFlip" | "pet", rawEl: unknown): Record<ScreenOrientation, MovableRect> => {
+  const norm = (el: "infoPanel" | "gift" | "giftSeparate" | "giftEffect" | "entry" | "anime" | "banner" | "giftFlip" | "pet" | "lyric", rawEl: unknown): Record<ScreenOrientation, MovableRect> => {
     const re = (rawEl ?? {}) as Record<ScreenOrientation, unknown>;
     const def = d[el];
     return {
@@ -68,6 +70,7 @@ function normalizeLayout(raw: unknown): DisplayLayout {
     banner: norm("banner", (r as any).banner),
     giftFlip: norm("giftFlip", (r as any).giftFlip),
     pet: norm("pet", (r as any).pet),
+    lyric: norm("lyric", (r as any).lyric),
   };
   // 旧默认位置迁移（仅当用户从未拖动过、仍是旧默认坐标时）：
   // ① 最早左上角（60/70,6）② 上一版右上角（1593/743,60/70）③ 上一版 250 宽的右上角（1610/760）
@@ -89,6 +92,34 @@ function normalizeLayout(raw: unknown): DisplayLayout {
   }
   if (pt.portrait.scale === 1.5 && pt.portrait.x === 345 && pt.portrait.y === 676) {
     pt.portrait = { ...d.pet.portrait };
+  }
+  // 画布歌词：旧默认放在画布下部居中（横屏 360/760、竖屏 80/1320、scale 1）或铺满画布（0,0,1）；
+  // 上一版把整屏设计画布按 1/3 / 1/2 缩放（横屏 1220/60 scale 0.33、竖屏 470/890 scale 0.5）；
+  // 上一版紧凑面板竖屏偏矮（470/1590 scale 1）；
+  // 上一版横屏面板偏扁（960×360，默认 900/60 scale 1）；
+  // 现默认为贴近歌词显示区域的 4:3 高面板（横屏 960×720 右下 900/300、竖屏 540×640 右下 470/1210、scale 1）。
+  // 仅当仍是旧默认时迁移，保留用户自定位置/缩放。
+  const ly = out.lyric;
+  const isOldLyricDefault = (r: MovableRect) =>
+    r.scale === 1 &&
+    ((r.x === 360 && r.y === 760) || (r.x === 80 && r.y === 1320) || (r.x === 0 && r.y === 0));
+  const isPrevScaledLyricDefault = (r: MovableRect) =>
+    (r.scale === 0.33 && r.x === 1220 && r.y === 60) || (r.scale === 0.5 && r.x === 470 && r.y === 890);
+  const isPrevCompactPortraitDefault = (r: MovableRect) => r.scale === 1 && r.x === 470 && r.y === 1590;
+  const isPrevCompactLandscapeDefault = (r: MovableRect) => r.scale === 1 && r.x === 900 && r.y === 60;
+  if (
+    isOldLyricDefault(ly.landscape) ||
+    isPrevScaledLyricDefault(ly.landscape) ||
+    isPrevCompactLandscapeDefault(ly.landscape)
+  ) {
+    ly.landscape = { ...d.lyric.landscape };
+  }
+  if (
+    isOldLyricDefault(ly.portrait) ||
+    isPrevScaledLyricDefault(ly.portrait) ||
+    isPrevCompactPortraitDefault(ly.portrait)
+  ) {
+    ly.portrait = { ...d.lyric.portrait };
   }
   return out;
 }
@@ -133,6 +164,8 @@ export function displayMaster(cfg: DisplayConfig): boolean {
     cfg.anime ||
     cfg.banner?.enabled ||
     cfg.giftFlip?.enabled ||
+    // 画布歌词：只开它时画布/服务仍需保持运行；点歌听主开关关闭时歌词不显示，不参与派生
+    (!!cfg.songRequest?.enabled && !!cfg.lyric?.enabled) ||
     // 宠物投影也是画布元素：只开它时画布/服务仍需保持运行
     cfg.songRequest?.petCapture
   );
@@ -252,6 +285,18 @@ function normalizeInfoPanelOvertime(raw: unknown): InfoPanelConfig["overtime"] {
         : d.increaseGiftIcon,
     increaseMinutes: minutes(o.increaseMinutes, d.increaseMinutes),
   };
+}
+
+/** 画布歌词旧默认三色组：v1（白/黄/橘）与 v2（Midnight Default #f4f4f5）。
+ *  命中时整体迁移为当前 folia「心象」+ Daylight Default 默认色，避免老配置继续沿用旧配色。 */
+function isLegacyLyricDefaultColors(raw: Partial<LyricConfig> | null | undefined): boolean {
+  const text = typeof raw?.textColor === "string" ? raw.textColor.toLowerCase() : "";
+  const highlight = typeof raw?.highlightColor === "string" ? raw.highlightColor.toLowerCase() : "";
+  const glow = typeof raw?.glowColor === "string" ? raw.glowColor.toLowerCase() : "";
+  return (
+    (text === "#ffffff" && highlight === "#ffe066" && glow === "#ff7a1a") ||
+    (text === "#f4f4f5" && highlight === "#f4f4f5" && glow === "#f4f4f5")
+  );
 }
 
 /** 解析一个可能残缺的配置对象，用默认值补齐缺失字段（向前兼容）。 */
@@ -493,20 +538,46 @@ export function normalizeConfig(raw: unknown): DisplayConfig {
         typeof r.songRequest?.keyword === "string" && r.songRequest.keyword.trim()
           ? r.songRequest.keyword.trim().slice(0, 10)
           : d.songRequest.keyword,
-      platform:
-        r.songRequest?.platform === "qq" ||
-        r.songRequest?.platform === "kugou" ||
-        r.songRequest?.platform === "soda" ||
-        r.songRequest?.platform === "inapp"
-          ? r.songRequest.platform
-          : "netease",
+      // 第三方播放方案已放弃（仅隐藏界面入口、保留旧代码）：播放方式强制为「软件内」，
+      // 老配置中曾选的网易云/QQ/酷狗/汽水在此统一迁移为 inapp（loadDisplayConfig 会写回磁盘）。
+      platform: "inapp",
       giftId:
         typeof r.songRequest?.giftId === "number" && Number.isFinite(r.songRequest.giftId) && r.songRequest.giftId > 0
           ? Math.round(r.songRequest.giftId)
           : 0,
       giftName: typeof r.songRequest?.giftName === "string" ? r.songRequest.giftName.slice(0, 60) : "",
-      petCapture: !!r.songRequest?.petCapture,
+      // 宠物投影依赖本机网易云软件（第三方播放方案的一部分），入口已隐藏，旧配置统一关闭
+      petCapture: false,
     },
+    // 画布歌词（folia 心象 + Daylight Default）：四色逐项校验 #rrggbb，非法/缺失回退默认；
+    // 旧默认三色（v1 #ffffff/#ffe066/#ff7a1a、v2 #f4f4f5×3）整体迁移为新默认配色；
+    // 背景透明度 bgOpacity 取 0~1 数值，缺失回退默认 1；旧版 bgColor 空串（透明）迁移为
+    // 默认背景色 + bgOpacity 0。
+    lyric: (() => {
+      const raw = (r.lyric ?? {}) as Partial<LyricConfig>;
+      const textColor = isHexColor(raw.textColor) ? raw.textColor : d.lyric.textColor;
+      const highlightColor = isHexColor(raw.highlightColor)
+        ? raw.highlightColor
+        : d.lyric.highlightColor;
+      const glowColor = isHexColor(raw.glowColor) ? raw.glowColor : d.lyric.glowColor;
+      const legacyTransparent = raw.bgColor === "";
+      const bgColor =
+        legacyTransparent || !isHexColor(raw.bgColor) ? d.lyric.bgColor : raw.bgColor;
+      const rawOpacity =
+        typeof raw.bgOpacity === "number" && Number.isFinite(raw.bgOpacity)
+          ? Math.min(1, Math.max(0, raw.bgOpacity))
+          : undefined;
+      const bgOpacity = legacyTransparent ? 0 : rawOpacity ?? d.lyric.bgOpacity;
+      const isLegacyDefault = isLegacyLyricDefaultColors(raw);
+      return {
+        enabled: !!raw.enabled,
+        textColor: isLegacyDefault ? d.lyric.textColor : textColor,
+        highlightColor: isLegacyDefault ? d.lyric.highlightColor : highlightColor,
+        glowColor: isLegacyDefault ? d.lyric.glowColor : glowColor,
+        bgColor,
+        bgOpacity: isLegacyDefault ? d.lyric.bgOpacity : bgOpacity,
+      };
+    })(),
   };
 }
 
@@ -520,12 +591,60 @@ export async function loadDisplayConfig(mid: number): Promise<DisplayConfig> {
   const platform = await getPlatform();
   const path = `${await platform.getDataDir()}/uid_${mid}/${CONFIG_NAME}`;
   let cfg: DisplayConfig;
+  let rawCfg: Record<string, any> | null = null;
   try {
-    const raw = JSON.parse(await platform.readFile(path));
-    cfg = normalizeConfig(raw);
+    rawCfg = JSON.parse(await platform.readFile(path));
+    cfg = normalizeConfig(rawCfg);
   } catch {
     // 文件不存在/损坏 → 全新默认配置（新对象，避免外部误改共享默认值）
     cfg = normalizeConfig(undefined);
+  }
+  // 老配置强制迁移写盘：曾选第三方音乐软件（netease/qq/kugou/soda）或开启宠物投影的，
+  // normalizeConfig 已强制改为软件内播放并关闭宠物；这里把迁移结果落盘，避免旧值长期残留。
+  // 画布歌词旧默认（旧三色 / 旧位置 360/760 与 80/1320 / 铺满（0,0,1）/ 缺 bgColor 或 bgOpacity 字段 / 旧透明空串）同理写回。
+  const rawLyric = rawCfg?.lyric as Partial<LyricConfig> | undefined;
+  const legacyLyricColors = !!rawCfg && isLegacyLyricDefaultColors(rawLyric);
+  const missingLyricBgColor = !!rawCfg?.lyric && rawLyric?.bgColor === undefined;
+  const legacyLyricBg = !!rawCfg?.lyric && (rawLyric?.bgColor === "" || rawLyric?.bgOpacity === undefined);
+  const rawLyricLayout = rawCfg?.layout?.lyric;
+  const legacyLyricLayout =
+    !!rawCfg &&
+    !!rawLyricLayout &&
+    ((Number(rawLyricLayout.landscape?.x) === 360 &&
+      Number(rawLyricLayout.landscape?.y) === 760 &&
+      Number(rawLyricLayout.landscape?.scale) === 1) ||
+      (Number(rawLyricLayout.portrait?.x) === 80 &&
+        Number(rawLyricLayout.portrait?.y) === 1320 &&
+        Number(rawLyricLayout.portrait?.scale) === 1) ||
+      (Number(rawLyricLayout.landscape?.x) === 0 &&
+        Number(rawLyricLayout.landscape?.y) === 0 &&
+        Number(rawLyricLayout.landscape?.scale) === 1) ||
+      (Number(rawLyricLayout.portrait?.x) === 0 &&
+        Number(rawLyricLayout.portrait?.y) === 0 &&
+        Number(rawLyricLayout.portrait?.scale) === 1) ||
+      // 上一版紧凑面板竖屏默认（470/1590）迁移为 1/2×1/3 比例面板（470/1210）
+      (Number(rawLyricLayout.portrait?.x) === 470 &&
+        Number(rawLyricLayout.portrait?.y) === 1590 &&
+        Number(rawLyricLayout.portrait?.scale) === 1) ||
+      // 上一版横屏面板偏扁默认（900/60）迁移为 4:3 高面板右下默认（900/300）
+      (Number(rawLyricLayout.landscape?.x) === 900 &&
+        Number(rawLyricLayout.landscape?.y) === 60 &&
+        Number(rawLyricLayout.landscape?.scale) === 1));
+  if (
+    rawCfg &&
+    ((typeof rawCfg?.songRequest?.platform === "string" &&
+      rawCfg.songRequest.platform !== "inapp") ||
+      !!rawCfg?.songRequest?.petCapture ||
+      legacyLyricColors ||
+      missingLyricBgColor ||
+      legacyLyricBg ||
+      legacyLyricLayout)
+  ) {
+    try {
+      await platform.writeFile(path, JSON.stringify(cfg, null, 2));
+    } catch {
+      /* 忽略：写回失败不影响本次读取（内存中已强制归一化） */
+    }
   }
   configCache.set(mid, cfg);
   return cfg;

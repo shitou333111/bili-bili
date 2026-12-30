@@ -9,7 +9,6 @@ import {
   type WeChatGroup,
 } from "@/lib/medical-fee-calc";
 import { readViewerProfile, writeViewerProfile, type ViewerProfile } from "@/lib/viewer-profile";
-import SiteHomeButton from "@/components/SiteHomeButton";
 
 const UID_STORAGE_KEY = "bili_live_micro_light_uid";
 const AUTO_SAVE_DELAY = 10_000;
@@ -1074,8 +1073,6 @@ export default function MedicalFeeDashboard() {
         )}
       </section>
 
-      {/* ===== 页脚 ===== */}
-      <SiteHomeButton />
       {/* ===== 微信群详情弹窗 ===== */}
       {modalGroup && (
         <div

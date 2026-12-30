@@ -36,6 +36,8 @@ interface MusicState {
   id?: string;
   /** 播放器队列里的「下一首」id（网易云 CDP 才有） */
   nextId?: string;
+  /** 当前曲之后的播放列表 id（网易云 CDP 才有，用于校验残留插播是否已不存在） */
+  queueIds?: string[];
   /** 是否支持「插到下一首播放」 */
   insertNext?: boolean;
   source?: string;
@@ -46,6 +48,8 @@ interface QueueEntry {
   song: SongRef;
   platform: PlaybackPlatform;
   requestedBy: string;
+  /** 对应点歌记录的时间戳（点歌记录里点删除时据此定位） */
+  recordTs?: number;
   /** 轮到该首播放但失败时的回调（用于记录失败流水） */
   onFailed?: (error: string) => void;
   /** 轮到该首真正开始播放时回调（用于把记录状态改为「播放中」） */
@@ -66,6 +70,8 @@ interface QueueEntry {
 interface CurrentTrack {
   song: SongRef;
   platform: PlaybackPlatform;
+  /** 对应点歌记录的时间戳（点歌记录里点删除时据此定位） */
+  recordTs?: number;
   /** 计时起点：播放器标题确认切到本首时刷新，未确认则用发出播放指令的时间 */
   startedAt: number;
   /** 歌曲时长（秒，0 = 未知） */
@@ -167,6 +173,82 @@ let idleSince: number | null = null;
 /** 待确认的「主播切歌」：标题首次变化的时间，持续 TITLE_CHANGE_SETTLE_MS 不变才接管 */
 let pendingTitleChange: { title: string; at: number } | null = null;
 
+/**
+ * 已从点歌队列删除、但此前已经插进播放器「下一首播放」的歌曲。
+ * 网易云 CDP 只有插播能力、没有可靠的「移除下一首」动作，
+ * 这里登记其 id，轮询发现它开始播放时立刻跳过，保证删除效果一致。
+ */
+interface SuppressedSong {
+  platform: PlaybackPlatform;
+  id: string;
+  createdAt: number;
+  lastSkipAt: number;
+}
+const suppressed = new Map<string, SuppressedSong>();
+/** 残留插播的保留时长（超时自动放弃，避免永远轮询） */
+const SUPPRESS_TTL_MS = 30 * 60_000;
+/** 对同一首残留歌两次跳过之间的最小间隔（避免播放器状态尚未刷新时连发跳过） */
+const SUPPRESS_SKIP_GAP_MS = 2000;
+
+function suppressedKey(platform: PlaybackPlatform, id: string): string {
+  return `${platform}:${id}`;
+}
+
+function addSuppressed(platform: PlaybackPlatform, id: string): void {
+  if (!id) return;
+  suppressed.set(suppressedKey(platform, id), {
+    platform,
+    id,
+    createdAt: Date.now(),
+    lastSkipAt: 0,
+  });
+}
+
+function pruneSuppressed(): void {
+  const now = Date.now();
+  for (const [key, item] of suppressed) {
+    if (now - item.createdAt > SUPPRESS_TTL_MS) suppressed.delete(key);
+  }
+}
+
+function getSuppressed(platform: PlaybackPlatform, id: string): SuppressedSong | undefined {
+  if (!id) return undefined;
+  return suppressed.get(suppressedKey(platform, id));
+}
+
+function firstSuppressedPlatform(): PlaybackPlatform | null {
+  for (const item of suppressed.values()) return item.platform;
+  return null;
+}
+
+function clearResolvedSuppressed(
+  platform: PlaybackPlatform,
+  playingId: string,
+  queueIds?: string[] | null,
+): void {
+  for (const [key, item] of suppressed) {
+    if (item.platform !== platform || item.id === playingId) continue;
+    // 已经执行过跳过且播放器不再停在它上面 → 残留插播已清理完毕
+    if (item.lastSkipAt > 0) {
+      suppressed.delete(key);
+      continue;
+    }
+    // 播放器队列列表里已找不到这首（被手动移除/替换播放等）→ 不必再守着
+    if (queueIds && !queueIds.includes(item.id)) suppressed.delete(key);
+  }
+}
+
+/** 通知播放器跳过当前曲目（网易云优先 CDP，其余平台走 Windows SMTC） */
+async function skipPlatform(platform: PlaybackPlatform): Promise<boolean> {
+  try {
+    const res = await invokeCmd<any>("music_skip", { platform });
+    return res?.ok !== false;
+  } catch (e: any) {
+    console.warn("[点歌听]跳过当前歌曲失败", platform, e?.message || e);
+    return false;
+  }
+}
+
 async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(cmd, args);
@@ -226,6 +308,7 @@ async function playNow(
   song: SongRef,
   platform: PlaybackPlatform,
   onFinished?: () => void,
+  recordTs?: number,
 ): Promise<{ ok: boolean; error: string }> {
   try {
     const res = await invokeCmd<any>("music_play", {
@@ -241,6 +324,7 @@ async function playNow(
   current = {
     song,
     platform,
+    recordTs,
     startedAt: Date.now(),
     duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
     confirmed: false,
@@ -330,7 +414,7 @@ export function enqueueOrPlay(
   platform: PlaybackPlatform,
   requestedBy: string,
   onFailed?: (error: string) => void,
-  hooks?: { onStarted?: () => void; onFinished?: () => void },
+  hooks?: { onStarted?: () => void; onFinished?: () => void; recordTs?: number },
 ): Promise<PlayOutcome> {
   const run = enqueueChain.then(() =>
     doEnqueueOrPlay(song, platform, requestedBy, onFailed, hooks),
@@ -343,8 +427,9 @@ function doPlayNow(
   song: SongRef,
   platform: PlaybackPlatform,
   onFinished?: () => void,
+  recordTs?: number,
 ): Promise<{ ok: boolean; error: string }> {
-  const run = playChain.then(() => playNow(song, platform, onFinished));
+  const run = playChain.then(() => playNow(song, platform, onFinished, recordTs));
   playChain = run.catch(() => undefined);
   return run;
 }
@@ -354,7 +439,7 @@ async function doEnqueueOrPlay(
   platform: PlaybackPlatform,
   requestedBy: string,
   onFailed?: (error: string) => void,
-  hooks?: { onStarted?: () => void; onFinished?: () => void },
+  hooks?: { onStarted?: () => void; onFinished?: () => void; recordTs?: number },
 ): Promise<PlayOutcome> {
   const st = await getMusicState(platform);
   const statusStr = String(st.status || "");
@@ -371,7 +456,7 @@ async function doEnqueueOrPlay(
   }
 
   if (!playing && !paused) {
-    const r = await doPlayNow(song, platform, hooks?.onFinished);
+    const r = await doPlayNow(song, platform, hooks?.onFinished, hooks?.recordTs);
     if (!r.ok) return { mode: "failed", error: r.error };
     // 立即播放也要盯着它结束，点歌记录才能从「播放中」变成「已播放」
     if (hooks?.onFinished) ensurePoll();
@@ -388,6 +473,7 @@ async function doEnqueueOrPlay(
     song,
     platform,
     requestedBy,
+    recordTs: hooks?.recordTs,
     onFailed,
     onStarted: hooks?.onStarted,
     onFinished: hooks?.onFinished,
@@ -414,6 +500,8 @@ async function doEnqueueOrPlay(
 function nextDelay(): number {
   // 插播模式不需要掐时间：只需定期确认「轮到我们的歌了没有」
   if (queue[0]?.inserted) return INSERT_POLL_MS;
+  // 只残留了已删除歌曲的跳过守卫：按插播轮询频率尽快发现并跳过
+  if (!current && queue.length === 0 && suppressed.size > 0) return INSERT_POLL_MS;
   // 已发现标题变化、正在等它稳定：用最短间隔轮询，尽快完成接管
   if (pendingTitleChange) return POLL_FAST_MS;
   const cur = current;
@@ -432,15 +520,36 @@ function ensurePoll(): void {
 }
 
 function scheduleNext(): void {
-  // 队列空了但刚点的歌还在播（带 onFinished）→ 继续低频轮询，及时把它标记为「已播放」
-  if (queue.length === 0 && !current?.onFinished) return;
+  // 队列空了但刚点的歌还在播（带 onFinished）或还有待跳过的残留插播时继续轮询
+  if (queue.length === 0 && !current?.onFinished && suppressed.size === 0) return;
   if (pollTimer) return;
   pollTimer = setTimeout(() => void poll(), nextDelay());
 }
 
+/** 开始播放队头（成功则触发 onStarted，失败则触发 onFailed） */
+async function startQueuedEntry(entry: QueueEntry): Promise<boolean> {
+  const r = await doPlayNow(entry.song, entry.platform, entry.onFinished, entry.recordTs);
+  if (!r.ok) {
+    console.warn("[点歌听]队列歌曲播放失败", entry.song.name, r.error);
+    try {
+      entry.onFailed?.(r.error);
+    } catch {
+      /* 记录失败不影响队列 */
+    }
+    return false;
+  }
+  try {
+    entry.onStarted?.();
+  } catch {
+    /* 记录更新不影响队列 */
+  }
+  return true;
+}
+
 async function poll(): Promise<void> {
   pollTimer = null;
-  if (queue.length === 0 && !current?.onFinished) return;
+  pruneSuppressed();
+  if (queue.length === 0 && !current?.onFinished && suppressed.size === 0) return;
   const head = queue[0];
   if (head?.inserted) {
     try {
@@ -455,7 +564,8 @@ async function poll(): Promise<void> {
     }
   }
   try {
-    const platform = head?.platform ?? current!.platform;
+    const platform = head?.platform ?? current?.platform ?? firstSuppressedPlatform();
+    if (!platform) return;
     const st = await getMusicState(platform);
     if (!st.ok) {
       scheduleNext();
@@ -466,6 +576,26 @@ async function poll(): Promise<void> {
     const title = (st.title || "").trim();
     const artist = st.artist ? String(st.artist) : "";
     let cur = current;
+
+    // 已从队列删除、但仍残留在网易云「下一首播放」里的歌：一发现它开始播就立刻跳过
+    const playingId = String(st.id || "");
+    const queueIds = Array.isArray(st.queueIds) ? st.queueIds.map(String) : null;
+    const sup = getSuppressed(platform, playingId);
+    if (sup) {
+      if (Date.now() - sup.lastSkipAt >= SUPPRESS_SKIP_GAP_MS) {
+        sup.lastSkipAt = Date.now();
+        console.info("[点歌听]跳过已删除但仍在播放器队列中的歌曲", playingId);
+        await skipPlatform(platform);
+      }
+      scheduleNext();
+      return;
+    }
+    clearResolvedSuppressed(platform, playingId, queueIds);
+    // 只剩残留插播待守卫（没有自己的队列/当前曲）时，只观察不接管其他歌
+    if (!head && !cur) {
+      scheduleNext();
+      return;
+    }
 
     // 队列非空但当前曲不是本模块发起的（主播自己放的歌），或记录还停留在别的平台
     //（先点过 QQ/网易云、再来酷狗点歌）→ 以当前播放器状态重新接管。
@@ -615,6 +745,8 @@ async function poll(): Promise<void> {
         /* 记录更新不影响队列 */
       }
       current = null;
+      // 若还有已删除歌曲残留在网易云插播队列中，需要继续轮询直到它被跳过
+      if (suppressed.size > 0) scheduleNext();
       return;
     }
     // 上一首正式让位：记录状态从「播放中」转为「已播放」
@@ -623,22 +755,7 @@ async function poll(): Promise<void> {
     } catch {
       /* 记录更新不影响队列 */
     }
-    const r = await doPlayNow(next.song, next.platform, next.onFinished);
-    if (!r.ok) {
-      // 播放失败（音乐软件未开等）→ 该首跳过，继续尝试后续
-      console.warn("[点歌听]队列歌曲播放失败", next.song.name, r.error);
-      try {
-        next.onFailed?.(r.error);
-      } catch {
-        /* 记录失败不影响队列 */
-      }
-    } else {
-      try {
-        next.onStarted?.();
-      } catch {
-        /* 记录更新不影响队列 */
-      }
-    }
+    await startQueuedEntry(next);
     scheduleNext();
   } catch (e: any) {
     console.warn("[点歌听]队列轮询异常", e?.message || e);
@@ -650,6 +767,7 @@ async function poll(): Promise<void> {
 async function pollInserted(head: QueueEntry): Promise<void> {
   const platform = head.platform;
   const st = await getMusicState(platform);
+  const queueIds = Array.isArray(st.queueIds) ? st.queueIds.map(String) : null;
   if (!st.ok) {
     // 状态读不到时不能死守插播位：超过 30 秒就放弃插播，交回倒计时/标题兜底
     if (Date.now() - (head.insertedAt || 0) > 30_000) head.inserted = false;
@@ -659,6 +777,18 @@ async function pollInserted(head: QueueEntry): Promise<void> {
   const playing = !!st.playing && st.status !== "Stopped";
   const curId = String(st.id || "");
   const headId = String(head.song.playId || head.song.id || "");
+
+  // 已从队列删除、但仍残留在插播队列里的歌开始播了（可能排在新的队头之前）→ 立即跳过
+  const sup = getSuppressed(platform, curId);
+  if (sup) {
+    if (Date.now() - sup.lastSkipAt >= SUPPRESS_SKIP_GAP_MS) {
+      sup.lastSkipAt = Date.now();
+      console.info("[点歌听]跳过已删除但仍在播放器队列中的歌曲", curId);
+      await skipPlatform(platform);
+    }
+    return;
+  }
+  clearResolvedSuppressed(platform, curId, queueIds);
 
   // 轮到我们的歌了：出队、接管为当前曲目，再把下一首插进「下一首播放」
   if (playing && curId && headId && curId === headId) {
@@ -673,6 +803,7 @@ async function pollInserted(head: QueueEntry): Promise<void> {
     current = {
       song: head.song,
       platform,
+      recordTs: head.recordTs,
       startedAt: Date.now(),
       duration: dur,
       confirmed: true,
@@ -717,12 +848,72 @@ async function pollInserted(head: QueueEntry): Promise<void> {
   await insertNextNow(head);
 }
 
+/**
+ * 从点歌队列中删除指定点歌记录对应的歌曲，使删除在各播放平台/播放方式下效果一致：
+ * - 正在播放：立即切到下一首排队歌曲（或让播放器跳过当前曲）；
+ * - 排队中：从队列移除；已插播到网易云「下一首播放」的漏网歌曲会登记为待跳过。
+ */
+export async function removeLocalQueueEntryByRecord(
+  recordTs: number,
+): Promise<"current" | "queued" | "none"> {
+  // 正在播放的歌曲被删除：不记「已播放」，直接让位给下一首
+  if (current?.recordTs === recordTs) {
+    const prevPlatform = current.platform;
+    current = null;
+    idleSince = null;
+    pendingTitleChange = null;
+    const head = queue[0];
+    // 队头已插播在网易云「下一首播放」：只要跳过当前曲，播放器就会自动切到它
+    if (head && head.platform === prevPlatform && head.inserted) {
+      const skipped = await skipPlatform(prevPlatform);
+      if (skipped) {
+        ensurePoll();
+        return "current";
+      }
+      // 播放器没响应跳过：放弃插播位，改走下面的直接替换播放
+      head.inserted = false;
+    }
+    if (head) {
+      // 跨平台时先让旧播放器跳过，避免两个播放器同时出声
+      if (head.platform !== prevPlatform) await skipPlatform(prevPlatform);
+      queue.shift();
+      let started = await startQueuedEntry(head);
+      while (!started) {
+        const more = queue.shift();
+        if (!more) break;
+        started = await startQueuedEntry(more);
+      }
+      if (started || suppressed.size > 0) ensurePoll();
+      return "current";
+    }
+    // 队列为空：让播放器跳过当前曲（播放器自带列表则继续下一首，否则自然停止）
+    await skipPlatform(prevPlatform);
+    return "current";
+  }
+
+  const idx = queue.findIndex((e) => e.recordTs === recordTs);
+  if (idx < 0) return "none";
+  const [entry] = queue.splice(idx, 1);
+  // 网易云插播到「下一首播放」的歌曲无法可靠移除：登记为待跳过，
+  // 并把新的队头重新插播，让未删的下一首排在它前面
+  if (entry.inserted && entry.platform === "netease") {
+    addSuppressed(entry.platform, String(entry.song.playId || entry.song.id || ""));
+    const nextHead = queue[0];
+    if (nextHead && nextHead.platform === "netease" && !nextHead.inserted) {
+      await insertNextNow(nextHead);
+    }
+    ensurePoll();
+  }
+  return "queued";
+}
+
 /** 清空队列与轮询（停止监听时调用） */
 export function clearSongQueue(): void {
   queue = [];
   current = null;
   idleSince = null;
   pendingTitleChange = null;
+  suppressed.clear();
   if (pollTimer) {
     clearTimeout(pollTimer);
     pollTimer = null;

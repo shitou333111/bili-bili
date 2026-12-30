@@ -8,7 +8,6 @@
  * 活动只持续几天，因此不分时间段，直接统计活动总数。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import SiteHomeButton from "@/components/SiteHomeButton";
 import AccuracyTipButton from "@/components/AccuracyTipButton";
 import {
   BarChart,
@@ -826,8 +825,6 @@ export default function SynthActivityBoard() {
             {health?.lastNoticeAt ? `最近飘屏 ${agoText(health.lastNoticeAt)}` : "最近飘屏 等待中"}
           </p>
         </details>
-
-        <SiteHomeButton />
 
       {modal && (
         <HistoryModal

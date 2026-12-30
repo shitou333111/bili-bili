@@ -15,11 +15,14 @@ import { isSameSong, type PlayOutcome } from "./queue";
 interface Hooks {
   onStarted?: () => void;
   onFinished?: () => void;
+  /** 对应点歌记录的时间戳（点歌记录里点删除时据此定位） */
+  recordTs?: number;
 }
 
 interface Entry {
   song: SongRef;
   requestedBy: string;
+  recordTs?: number;
   onFailed?: (error: string) => void;
   hooks?: Hooks;
   /** 网络抖动/临时 4xx 的重试次数 */
@@ -83,7 +86,15 @@ export interface InAppPlayerSnapshot {
   paused: boolean;
   /** 是否正在缓冲（音频卡顿等待数据，界面显示转圈） */
   buffering: boolean;
-  song?: { name: string; artists: string[]; platform: string };
+  song?: {
+    id: string;
+    playId?: string;
+    album?: string;
+    name: string;
+    artists: string[];
+    platform: string;
+    duration?: number;
+  };
   /** 当前进度（秒） */
   position: number;
   /** 总时长（秒，0 = 未知） */
@@ -105,7 +116,15 @@ function buildSnapshot(): InAppPlayerSnapshot {
     paused: el ? el.paused : true,
     buffering: !!current && buffering,
     song: current
-      ? { name: current.song.name, artists: current.song.artists, platform: current.song.platform }
+      ? {
+          id: current.song.id,
+          playId: current.song.playId,
+          album: current.song.album,
+          name: current.song.name,
+          artists: current.song.artists,
+          platform: current.song.platform,
+          duration: current.song.duration,
+        }
       : undefined,
     position: el && Number.isFinite(el.currentTime) ? el.currentTime : 0,
     duration,
@@ -400,6 +419,10 @@ async function startEntry(entry: Entry): Promise<{ ok: boolean; error?: string }
     el.load();
     buffering = true;
     emit(true);
+    // 确保歌词桥接已启动（订阅播放器快照 → 拉取歌词 → 推给点歌厅面板与画布）
+    void import("./lyric")
+      .then((m) => m.initLyricBridge())
+      .catch(() => undefined);
     try {
       await el.play();
     } catch (e) {
@@ -462,7 +485,7 @@ export async function enqueueOrPlayInApp(
   if (dupIndex >= 0) {
     return { mode: "duplicate", where: "queued", position: dupIndex + 1 };
   }
-  const entry: Entry = { song, requestedBy, onFailed, hooks, retries: 0 };
+  const entry: Entry = { song, requestedBy, recordTs: hooks?.recordTs, onFailed, hooks, retries: 0 };
 
   if (!current && !starting) {
     const r = await startEntry(entry);
@@ -472,6 +495,38 @@ export async function enqueueOrPlayInApp(
   queue.push(entry);
   emit(true);
   return { mode: "queued", position: queue.length };
+}
+
+/**
+ * 删除指定点歌记录对应的软件内歌曲：正在播放则立即切下一首，排队中则移出队列。
+ * 不触发 onFinished（该记录已被用户删除，无需再流转为「已播放」）。
+ */
+export function removeInAppEntryByRecord(recordTs: number): "current" | "queued" | "none" {
+  if (current?.recordTs === recordTs) {
+    const el = audio;
+    current = null;
+    if (el) {
+      stopping = true;
+      try {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      } catch {
+        /* ignore */
+      }
+      stopping = false;
+    }
+    expectedSrc = "";
+    buffering = false;
+    emit(true);
+    void playNext();
+    return "current";
+  }
+  const idx = queue.findIndex((e) => e.recordTs === recordTs);
+  if (idx < 0) return "none";
+  queue.splice(idx, 1);
+  emit(true);
+  return "queued";
 }
 
 /** 停止软件内播放并清空队列（切换播放方式 / 停止监听时调用） */

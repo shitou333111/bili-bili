@@ -180,6 +180,18 @@ export function updateSongRequestLog(
   }).then(() => undefined);
 }
 
+/** 删除某主播的一条点歌记录（按点歌时间 ts 定位） */
+export function removeSongRequestLog(mid: number, ts: number): Promise<void> {
+  return serialize(async () => {
+    const list = memory.get(mid) ?? (await readFromDisk(mid));
+    const next = list.filter((e) => e.ts !== ts);
+    if (next.length === list.length) return;
+    memory.set(mid, next);
+    notify(mid, next);
+    await writeToDisk(mid, next);
+  }).then(() => undefined);
+}
+
 /** 清空某主播的点歌记录 */
 export function clearSongRequestLog(mid: number): Promise<void> {
   return serialize(async () => {

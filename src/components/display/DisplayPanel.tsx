@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { getPlatform, isWindowsDisplaySupported } from "@/lib/platform";
+import { fetchRoomStatusInfo } from "@/lib/display/room-request";
 import {
   DEFAULT_DISPLAY_CONFIG,
   DEFAULT_ENTRY_COLORS,
@@ -54,6 +55,7 @@ import {
   type GiftSummaryCardConfig,
   type InfoPanelConfig,
   type InfoPanelRankKey,
+  type LyricConfig,
   type ScreenOrientation,
 } from "@/lib/display/types";
 import { type GiftFlipFanRecord } from "@/lib/display/gift-flip";
@@ -263,27 +265,23 @@ interface RoomInfo {
  * 走 platform.fetchBilibiliJson（@tauri-apps/plugin-http，跟随系统代理）；
  * 不用 liveStream.getStreamerInfoByUid（其走 Rust fetch_json，系统代理下常报
  * "error sending request"）。解析失败直接抛错，绝不回退用 uid 当房间号。
+ * 请求本身（Cookie/buvid、412 风控重试与兜底、并发合并）见 room-request.ts。
  */
 export async function resolveRoomInfo(mid: number): Promise<RoomInfo> {
-  const platform = await getPlatform();
-  const data = await platform.fetchBilibiliJson<any>({
-    url: `https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids?uids[]=${mid}`,
-    live: true,
-  });
-  if (data?.code !== 0) {
-    throw new Error(data?.message || data?.msg || "解析直播间失败");
-  }
-  const info = data?.data?.[String(mid)];
-  const roomId = Number(info?.room_id);
-  if (!roomId) throw new Error("未找到该账号对应的直播间（该账号不是开播主播或 UID 无效）");
+  const st = await fetchRoomStatusInfo(mid);
   // 顺带把开播状态 / 最近开播时间写入本场会话缓存（本场礼物范围判断用，避免重复请求）
-  recordLiveStateFromInfo(mid, info);
+  recordLiveStateFromInfo(mid, {
+    room_id: st.roomId,
+    live_status: st.liveStatus,
+    live_time: st.liveTime,
+    uname: st.uname,
+    face: st.face,
+  });
   return {
-    roomId,
-    uname: info?.uname || "",
-    face: info?.face || "",
-    // 开播状态必须用 live_status（1=直播中）；room_status 仅表示直播间是否存在，恒为 1
-    liveStatus: Number(info?.live_status) || 0,
+    roomId: st.roomId,
+    uname: st.uname,
+    face: st.face,
+    liveStatus: st.liveStatus,
   };
 }
 
@@ -1078,6 +1076,18 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
       await syncService(saved);
       // 宠物投影等开关需要画布即时响应，不用重连浏览器源
       void displayDanmaku.broadcastFlags();
+    },
+    [mid, update, syncService],
+  );
+
+  // 画布歌词：保存配置并同步监听服务（开启即自动拉起监听），再广播样式与 flags 到画布
+  const updateLyric = useCallback(
+    async (patch: Partial<LyricConfig>) => {
+      const latest = await loadDisplayConfig(mid);
+      const next = { ...latest.lyric, ...patch };
+      const saved = await update({ lyric: next });
+      await syncService(saved);
+      await displayDanmaku.broadcastLyricConfig(saved.lyric);
     },
     [mid, update, syncService],
   );
@@ -2233,12 +2243,15 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
         />
       )}
 
-      {/* 点歌听：不加入画布，只通过弹幕回复互动（观众发「点歌听 歌名」→ 本机音乐软件或软件内播放） */}
+      {/* 点歌听：不加入画布，只通过弹幕回复互动（观众发「点歌听 歌名」→ 本机音乐软件或软件内播放）；
+          直播姬歌词的开关与显示效果设置均在其卡片内（设置入口弹出模态框） */}
       <SongRequestPanel
         mid={mid}
         value={config.songRequest}
         isNative={isNative}
         onChange={updateSongRequest}
+        lyric={config.lyric}
+        onLyricChange={updateLyric}
       />
 
       {/* 信息面板：横向半透明长条，位于「收到的礼物展示」上方。
@@ -2852,7 +2865,7 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
               <input
                 type="text"
                 value={summaryThanksText}
-                placeholder="自定义感谢语，留空不显示，限20字"
+                placeholder="自定义底部感谢语，留空不显示，限20字"
                 spellCheck={false}
                 autoComplete="off"
                 onFocus={() => {

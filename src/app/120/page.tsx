@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import MedicalFeeDashboard from "@/components/medical-fee/MedicalFeeDashboard";
 import MicroLightDashboard from "@/components/micro-light/MicroLightDashboard";
+import SiteHomeButton from "@/components/SiteHomeButton";
 
 type Tab = "fee" | "backup";
 
@@ -127,6 +128,9 @@ export default function Page120() {
         <div className="mt-7">
           {tab === "fee" ? <MedicalFeeDashboard /> : <MicroLightDashboard />}
         </div>
+
+        {/* 页脚放在切换外层：切换 tab 不重新挂载，避免重复累计本页点击次数 */}
+        <SiteHomeButton />
       </div>
     </main>
   );

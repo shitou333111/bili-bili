@@ -523,3 +523,34 @@ export async function probeMusicStream(song: SongRef, quality = "standard"): Pro
     preview: d.preview === true,
   };
 }
+
+export interface LyricResult {
+  ok: boolean;
+  /** 增强型 LRC：行首 [mm:ss.xx] 为行时间，行内每个字/词可带 [mm:ss.xx] 时间戳（逐字） */
+  lyric?: string;
+  error?: string;
+}
+
+/** 按平台歌曲 id 获取官方歌词（配 inapp 软件内播放）：对应性由平台 id 保证，
+ *  时间精度取决平台返回的歌词类型（逐字 QRC/KRC/YRC 或逐行 LRC/SEO）。 */
+export async function fetchMusicLyric(song: SongRef): Promise<LyricResult> {
+  const qs = new URLSearchParams({
+    source: song.platform,
+    id: song.id,
+    name: song.name || "",
+    artist: song.artists?.join("/") || "",
+  });
+  if (song.playId) qs.set("playid", song.playId);
+  if (song.album) qs.set("album", song.album);
+  if (song.duration) qs.set("duration", String(song.duration));
+  const path = `/api/music/lyric?${qs.toString()}`;
+  let res = await serviceJson(path, undefined, 20_000);
+  if (!res.ok && res.error === "service_unavailable" && (await ensureServeRunning())) {
+    res = await serviceJson(path, undefined, 20_000);
+  }
+  if (!res.ok) return { ok: false, error: res.error || "lyric_failed" };
+  const d = asRecord(res.data);
+  const lyric = typeof d.lyric === "string" ? d.lyric : "";
+  if (!lyric) return { ok: false, error: typeof d.error === "string" ? d.error : "lyric_not_found" };
+  return { ok: true, lyric };
+}

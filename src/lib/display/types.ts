@@ -43,7 +43,8 @@ export type LayoutElementId =
   | "anime"
   | "banner"
   | "giftFlip"
-  | "pet";
+  | "pet"
+  | "lyric";
 
 /** 画布元素布局：每个元素按朝向各存一套位置（横屏/竖屏独立） */
 export interface DisplayLayout {
@@ -60,6 +61,8 @@ export interface DisplayLayout {
   giftFlip: Record<ScreenOrientation, MovableRect>;
   /** 网易云桌面宠物投影（固定 260×379 基准尺寸） */
   pet: Record<ScreenOrientation, MovableRect>;
+  /** 点歌歌词（画布逐字跳动歌词，配合软件内播放；仅歌词开关开启时显示） */
+  lyric: Record<ScreenOrientation, MovableRect>;
 }
 
 /** 各元素默认位置（横竖屏各一套；首次切入并尚未保存布局时使用）。
@@ -116,6 +119,14 @@ export const DEFAULT_DISPLAY_LAYOUT: DisplayLayout = {
     // 网易云宠物：基准 260×379，默认 2.2 倍（572×834）居中
     landscape: { x: Math.round((1920 - 572) / 2), y: Math.round((1080 - 834) / 2), scale: 2.2 },
     portrait: { x: Math.round((1080 - 572) / 2), y: Math.round((1920 - 834) / 2), scale: 2.2 },
+  },
+  lyric: {
+    // 画布歌词（folia 心象）：面板本身就是歌词的实际显示区域（横屏 960×720 / 竖屏 540×640），
+    // 不再把整屏设计画布缩放成面板；scale=1 即按设计尺寸 1:1 渲染。
+    // 横屏 4:3 接近正方形（宽为画布 1/2、高为画布 2/3）；竖屏宽为画布 1/2、高为画布 1/3。
+    // 默认位置：横屏右下角、竖屏右下角；边距与其他画布元素一致（横屏 60 / 竖屏 70）。
+    landscape: { x: 1920 - 960 - 60, y: 1080 - 720 - 60, scale: 1 },
+    portrait: { x: 1080 - 540 - 70, y: 1920 - 640 - 70, scale: 1 },
   },
 };
 
@@ -177,6 +188,69 @@ export interface SongRequestConfig {
   giftName: string;
   /** 把网易云桌面宠物投影到画布（需在本机运行 pet-relay 中转服务） */
   petCapture: boolean;
+}
+
+/** 画布歌词配置（folia「心象」cadenza 样式 + 默认主题亮色版 Daylight Default） */
+export interface LyricConfig {
+  /** 画布歌词模块开关（在画布中显示歌词） */
+  enabled: boolean;
+  /** 未唱文字颜色（#rrggbb） */
+  textColor: string;
+  /** 已唱高亮文字颜色（#rrggbb） */
+  highlightColor: string;
+  /** 文字光晕颜色（#rrggbb） */
+  glowColor: string;
+  /** 歌词背景颜色（#rrggbb） */
+  bgColor: string;
+  /** 歌词背景透明度（0~1；0 = 完全透明，1 = 不透明） */
+  bgOpacity: number;
+}
+
+export const DEFAULT_LYRIC_CONFIG: LyricConfig = {
+  enabled: false,
+  // folia「默认」主题的亮色版 Daylight Default：primaryColor #1c1917 / accentColor #ea580c（橘）
+  textColor: "#1c1917",
+  highlightColor: "#ea580c",
+  glowColor: "#ea580c",
+  // Daylight Default backgroundColor #f5f5f4
+  bgColor: "#f5f5f4",
+  // 默认不透明；可调透明度（0 = 完全透明）
+  bgOpacity: 1,
+};
+
+/** 画布歌词 · 单个逐字/逐词单元（时间毫秒） */
+export interface LyricWord {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+/** 画布歌词 · 单行歌词（endMs = 下一行开始时间，超出后停留展示） */
+export interface LyricLine {
+  startMs: number;
+  endMs: number;
+  text: string;
+  words: LyricWord[];
+}
+
+/** 画布歌词轨道（主进程解析后下发；key = 平台:id，换曲即换 key） */
+export interface LyricTrackData {
+  key: string;
+  name?: string;
+  /** 是否来自逐字/逐词时间戳（false = 行级歌词按句估算逐字节奏） */
+  wordLevel: boolean;
+  lines: LyricLine[];
+}
+
+/** 画布歌词播放同步（主进程随播放进度低频广播；画布按 at 外推当前时间） */
+export interface LyricSyncData {
+  key: string;
+  /** 采样时刻的播放进度（秒） */
+  position: number;
+  /** 采样时是否正在播放（false = 暂停冻结） */
+  playing: boolean;
+  /** 采样时刻的本地时间戳（ms） */
+  at: number;
 }
 
 /** 礼物特效模块配置 */
@@ -682,6 +756,8 @@ export interface DisplayConfig {
   blindBoxQuery: BlindBoxQueryConfig;
   /** 点歌听（弹幕点歌，不显示在画布上） */
   songRequest: SongRequestConfig;
+  /** 画布歌词（配合点歌听软件内播放，在画布上逐字跳动显示歌词） */
+  lyric: LyricConfig;
 }
 
 /** 画布各模块显示开关（主进程随配置变化实时广播，浏览器源据此即时显隐元素）。
@@ -703,6 +779,8 @@ export type DisplayFlags = {
   giftFlip: boolean;
   /** 网易云宠物投影开关（从 DisplayConfig.songRequest.petCapture 派生） */
   pet: boolean;
+  /** 画布歌词模块开关（点歌听主开关与歌词开关同时开启才为 true） */
+  lyric: boolean;
 };
 
 /** 默认展示配置 */
@@ -778,6 +856,7 @@ export const DEFAULT_DISPLAY_CONFIG: DisplayConfig = {
     giftName: "",
     petCapture: false,
   },
+  lyric: DEFAULT_LYRIC_CONFIG,
 };
 
 /** 入场事件（达标用户进入直播间） */

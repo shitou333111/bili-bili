@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getPlatform } from "@/lib/platform";
 import { serverApiUrl } from "@/lib/server-api";
-import type { SongRequestConfig } from "@/lib/display/types";
+import type { LyricConfig, SongRequestConfig } from "@/lib/display/types";
 import {
   clearSongRequestLog,
   loadSongRequestLog,
@@ -18,12 +18,14 @@ import {
   type SongRequestLogEntry,
   type SongRequestLogStatus,
 } from "@/lib/song-request/log";
+import { deleteSongRequest } from "@/lib/song-request/delete";
 import GiftSearchInput, { type GiftPick } from "./GiftSearchInput";
 import PlatformIcon from "@/components/PlatformIcon";
 import HintBubble from "@/components/HintBubble";
 import { probeInsertSupport, restartNetease, type InsertSupport } from "@/lib/song-request/queue";
 import { stopInAppPlayer } from "@/lib/song-request/inapp-player";
 import InAppPlayerBar from "./InAppPlayerBar";
+import LyricSettingsModal from "./LyricPanel";
 
 const STATUS_BADGE: Record<SongRequestLogStatus, { label: string; className: string }> = {
   playing: { label: "播放中", className: "bg-emerald-500/15 text-emerald-700" },
@@ -35,6 +37,10 @@ const STATUS_BADGE: Record<SongRequestLogStatus, { label: string; className: str
   unavailable: { label: "服务异常", className: "bg-amber-500/15 text-amber-700" },
   gift_required: { label: "未投喂", className: "bg-black/10 text-black/50" },
 };
+
+/** 第三方本机播放软件（网易云 / QQ / 酷狗 / 汽水）方案已放弃：界面入口统一隐藏但暂不删除代码，
+ *  播放方式由配置归一化强制为「软件内」（inapp）。 */
+const SHOW_THIRD_PARTY_PLAYER = false;
 
 const PLATFORMS: { value: SongRequestConfig["platform"]; label: string }[] = [
   // 软件内播放放最前：不依赖本机闭源软件，也能精确播其他平台的歌
@@ -92,6 +98,8 @@ export default function SongRequestPanel({
   value,
   isNative,
   onChange,
+  lyric,
+  onLyricChange,
 }: {
   /** 当前登录主播 uid（点歌记录按账号存放） */
   mid: number;
@@ -99,6 +107,9 @@ export default function SongRequestPanel({
   /** 是否桌面客户端（本机播放仅 Windows 客户端支持） */
   isNative: boolean;
   onChange: (patch: Partial<SongRequestConfig>) => void | Promise<void>;
+  /** 直播姬歌词配置（开关在卡片内，显示效果在「设置歌词显示效果」模态框中调整） */
+  lyric: LyricConfig;
+  onLyricChange: (patch: Partial<LyricConfig>) => void | Promise<void>;
 }) {
   // 关键词输入态：失焦 / 回车提交，避免中文输入法合成被打断
   const [keyword, setKeyword] = useState(value.keyword);
@@ -113,7 +124,11 @@ export default function SongRequestPanel({
   const [insertSupport, setInsertSupport] = useState<InsertSupport | null>(null);
   /** 正在重启网易云（关闭 + 带端口启动，约 10–25 秒） */
   const [restarting, setRestarting] = useState(false);
+  /** 正在删除的点歌记录 ts（避免连点重复触发切歌） */
+  const [deletingTs, setDeletingTs] = useState<number | null>(null);
   const composingRef = useRef(false);
+  /** 歌词显示效果设置模态框 */
+  const [lyricSettingsOpen, setLyricSettingsOpen] = useState(false);
   useEffect(() => {
     if (!composingRef.current) setKeyword(value.keyword);
   }, [value.keyword]);
@@ -172,6 +187,16 @@ export default function SongRequestPanel({
       alive = false;
     };
   }, [isNative, value.petCapture]);
+
+  const handleDelete = async (entry: SongRequestLogEntry) => {
+    if (deletingTs === entry.ts) return;
+    setDeletingTs(entry.ts);
+    try {
+      await deleteSongRequest(mid, entry);
+    } finally {
+      setDeletingTs((cur) => (cur === entry.ts ? null : cur));
+    }
+  };
 
   const commitKeyword = () => {
     const k = keyword.trim().slice(0, 10) || "点歌听";
@@ -297,11 +322,9 @@ export default function SongRequestPanel({
                 「{value.keyword || "点歌听"} 随机」随机播放用户歌单的一首，「{value.keyword || "点歌听"} 主播」随机播放主播歌单的一首。
               </li>
               <li>
-                {isNative
-                  ? "「软件内」由服务器上的音乐账号取流播放，不依赖本机软件，能精确播粉丝其它平台的歌；本机播放支持网易云 / QQ音乐 / 酷狗 / 汽水（汽水只能点歌单内的歌）。"
-                  : "「软件内」由服务器取流，网页端也能用；本机播放需要在 Windows 客户端中使用。"}
+                「软件内」由服务器上的音乐账号取流，在软件内直接播放，不依赖本机音乐软件，能精确播粉丝其它平台的歌；原平台无版权时自动换源。
               </li>
-              <li>该功能不会显示在画布中，只通过弹幕互动。这个模块不会太常用，之后会移动到页面底部。</li>
+              <li>歌曲播放本身不显示在画布中，只通过弹幕互动；下方可直接开启「在直播姬中显示歌词」，歌词按 folia「心象」样式显示到直播姬浏览器源，文字配色、光晕与背景透明度在开关后的「设置歌词显示效果」中调整。这个模块不会太常用，之后会移动到页面底部。</li>
             </ul>
           </HintBubble>
         </div>
@@ -334,6 +357,9 @@ export default function SongRequestPanel({
         </div>
         {notice && <p className="mt-1.5 text-[11px] text-red-600/80">{notice}</p>}
 
+        {/* 第三方播放方案已放弃：适配调试复杂、维护困难，入口整行隐藏（旧代码保留，过渡期不删除）。
+            播放方式已由配置归一化强制为「软件内」，InAppPlayerBar 始终显示。 */}
+        {SHOW_THIRD_PARTY_PLAYER && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="shrink-0 text-xs font-medium text-black/75">本机播放软件</span>
           <div className="flex flex-wrap items-center gap-1">
@@ -382,10 +408,44 @@ export default function SongRequestPanel({
             <span className="text-[11px] text-black/40">汽水音乐只限点歌单内</span>
           )}
         </div>
+        )}
         {musicNotice && <p className="mt-1.5 text-[11px] text-red-600/80">{musicNotice}</p>}
 
         {/* 软件内播放：音频在后台播放，这里提供进度 / 暂停 / 下一首 / 停止 / 音量控制 */}
-        {value.platform === "inapp" && <InAppPlayerBar />}
+        <InAppPlayerBar />
+
+        {/* 直播姬歌词：卡片内只保留总开关 + 显示效果设置入口（模态框内调整所有参数） */}
+        <div className="mt-2 flex items-center gap-2 rounded-xl bg-white/55 px-2.5 py-2">
+          <span className="text-xs font-medium text-black/75">在直播姬中显示歌词</span>
+          <Switch
+            size="sm"
+            checked={value.enabled && lyric.enabled}
+            disabled={!value.enabled}
+            onToggle={(v) => void onLyricChange({ enabled: v })}
+            onColor="bg-[#ec4141]"
+          />
+          <button
+            type="button"
+            onClick={() => setLyricSettingsOpen(true)}
+            className="ml-auto inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[#ec4141] px-2.5 text-[11px] font-medium leading-none text-white shadow-sm transition hover:opacity-90 active:scale-[0.98]"
+          >
+            <svg viewBox="0 0 16 16" className="h-3 w-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+              <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+              <circle cx="5.5" cy="4.5" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="10.5" cy="8" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="6.5" cy="11.5" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
+            设置歌词显示效果
+          </button>
+        </div>
+
+        {/* 歌词显示效果设置模态框：配色（背景/主文字/强调/光晕）+ 背景透明度 */}
+        <LyricSettingsModal
+          open={lyricSettingsOpen}
+          value={lyric}
+          onChange={onLyricChange}
+          onClose={() => setLyricSettingsOpen(false)}
+        />
 
         {/* 网易云桌面宠物：窗口禁止捕获，内置中转服务取帧后投影到画布正中心（仅网易云可用） */}
         {value.platform === "netease" && (
@@ -436,7 +496,7 @@ export default function SongRequestPanel({
                   <li
                     key={`${e.ts}-${e.uid}-${i}`}
                     className="grid items-center gap-1 rounded-lg bg-white/70 px-2 py-0.5"
-                    style={{ gridTemplateColumns: "20px 32px minmax(56px,96px) minmax(0,1fr) auto 52px" }}
+                    style={{ gridTemplateColumns: "20px 32px minmax(56px,96px) minmax(0,1fr) auto 52px 18px" }}
                   >
                     <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#ec4141] text-[10px] font-semibold tabular-nums text-white">
                       {no}
@@ -495,6 +555,18 @@ export default function SongRequestPanel({
                     >
                       {badge.label}
                     </span>
+                    <button
+                      type="button"
+                      title="删除这首歌"
+                      aria-label="删除这首歌"
+                      disabled={deletingTs === e.ts}
+                      onClick={() => void handleDelete(e)}
+                      className="justify-self-end rounded p-0.5 text-black/30 transition hover:bg-red-500/10 hover:text-red-600 disabled:opacity-40"
+                    >
+                      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                        <path d="M3 4.5h10M6 4.5V3.1h4v1.4M5 4.5l.5 8.1h5l.5-8.1M6.8 6.8v3.5M9.2 6.8v3.5" />
+                      </svg>
+                    </button>
                   </li>
                 );
               })}

@@ -17,6 +17,7 @@ import {
   subscribeInAppPlayer,
   type InAppPlayerSnapshot,
 } from "@/lib/song-request/inapp-player";
+import InAppLyricBar from "./InAppLyricBar";
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return "00:00";
@@ -165,6 +166,9 @@ export default function InAppPlayerBar() {
           {canSeek ? formatClock(duration) : "--:--"}
         </span>
       </div>
+
+      {/* 第三行：当前歌词（随播放进度逐句切换；指示歌词是否存在、时间是否匹配） */}
+      <InAppLyricBar position={position} hasTrack={hasTrack} />
     </div>
   );
 }

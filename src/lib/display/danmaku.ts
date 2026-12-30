@@ -36,6 +36,9 @@ import {
   type InfoPanelRankData,
   type InfoPanelRankKey,
   type LayoutElementId,
+  type LyricConfig,
+  type LyricSyncData,
+  type LyricTrackData,
   type MovableRect,
   type OfficialEntryStyle,
   type ScreenOrientation,
@@ -905,6 +908,11 @@ class DisplayDanmakuService {
   private sessionRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** 最近一次组装好的信息面板数据（新画布连入时随 init 补推） */
   private infoPanelData: InfoPanelData = EMPTY_INFO_PANEL_DATA;
+  // ---- 画布歌词（配合点歌听软件内播放） ----
+  /** 当前歌词轨道（切曲时更新；新画布连入/刷新时随 init 补推） */
+  private lyricTrack: LyricTrackData | null = null;
+  /** 最近一次播放进度同步（随快照低频广播，画布按 at 外推当前时间） */
+  private lyricSync: LyricSyncData | null = null;
   private infoPanelLastRankAt = 0;
   private infoPanelLastPkAt = 0;
   /** 拉取串行锁：避免定时器与礼物触发并发请求 */
@@ -1062,6 +1070,11 @@ class DisplayDanmakuService {
     const port = (await invoke("start_display_server")) as number;
     this.serverPort = port;
     this.registerServerListener();
+    // 确保歌词桥接已启动（订阅软件内播放器快照 → 拉歌词 → 推画布），
+    // 保证即使未打开点歌厅面板，画布歌词也能随播放同步
+    void import("@/lib/song-request/lyric")
+      .then((m) => m.initLyricBridge())
+      .catch(() => undefined);
     return port;
   }
 
@@ -1217,6 +1230,9 @@ class DisplayDanmakuService {
       giftFlip: cfg.giftFlip,
       infoPanel: cfg.infoPanel,
       infoPanelData: this.infoPanelData,
+      lyricConfig: cfg.lyric,
+      lyricTrack: this.lyricTrack,
+      lyricSync: this.lyricSync,
       flags: {
         master: displayMaster(cfg),
         infoPanel: !!cfg.infoPanel?.enabled,
@@ -1227,6 +1243,8 @@ class DisplayDanmakuService {
         banner: !!cfg.banner?.enabled,
         giftFlip: !!cfg.giftFlip?.enabled,
         pet: !!cfg.songRequest?.petCapture,
+        // 歌词从属于点歌听主开关：主开关关闭时即使歌词开关仍为开也不显示
+        lyric: !!cfg.songRequest?.enabled && !!cfg.lyric?.enabled,
       },
     });
   }
@@ -1254,6 +1272,8 @@ class DisplayDanmakuService {
         banner: !!cfg.banner?.enabled,
         giftFlip: !!cfg.giftFlip?.enabled,
         pet: !!cfg.songRequest?.petCapture,
+        // 歌词从属于点歌听主开关：主开关关闭时即使歌词开关仍为开也不显示
+        lyric: !!cfg.songRequest?.enabled && !!cfg.lyric?.enabled,
       },
     });
   }
@@ -1261,6 +1281,26 @@ class DisplayDanmakuService {
   /** 广播礼物翻卡模块配置到画布（面板改动选项/礼物/文字开关后调用，配置已落盘）。 */
   async broadcastGiftFlipConfig(v: GiftFlipConfig): Promise<void> {
     await this.broadcast({ type: "giftFlipConfig", v });
+  }
+
+  /** 广播画布歌词轨道（换曲/歌词加载完成时调用；null = 清空）。 */
+  async pushLyricTrack(track: LyricTrackData | null): Promise<void> {
+    this.lyricTrack = track;
+    if (!track) this.lyricSync = null;
+    await this.broadcast({ type: "lyricTrack", track });
+    if (!track) await this.broadcast({ type: "lyricSync", sync: null });
+  }
+
+  /** 广播画布歌词播放进度同步（随软件内播放器快照低频推送）。 */
+  async pushLyricSync(sync: LyricSyncData | null): Promise<void> {
+    this.lyricSync = sync;
+    await this.broadcast({ type: "lyricSync", sync });
+  }
+
+  /** 广播画布歌词样式配置（面板改动颜色/开关后调用，配置已落盘）。 */
+  async broadcastLyricConfig(v: LyricConfig): Promise<void> {
+    await this.broadcast({ type: "lyricConfig", v });
+    await this.broadcastFlags();
   }
 
   /** 面板「重置」：清空全部翻卡记录（触发次数/已翻次数/选项结果），并复位调度状态。 */

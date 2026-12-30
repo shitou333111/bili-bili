@@ -188,7 +188,7 @@ export function MedalBadge({ medal }: { medal: NonNullable<DanmuMessage["medal"]
 /**
  * 共享弹幕行（单场直播页 / 用户时间线共用）
  * - 徽章顺序：荣耀等级 → 粉丝牌 → 昵称 → 弹幕类型
- * - 窄屏（<sm）：时间放在信息行开头，弹幕内容定位在行的最左侧（同一左内边距）
+ * - 窄屏（<sm）：时间放在信息行最右侧，弹幕内容定位在行的最左侧（同一左内边距）
  * - 宽屏（sm+）：时间独立成右侧对齐的左列，内容在信息行下方；large 时整体字号与徽章大一号
  */
 export function DanmuMessageRow({
@@ -223,54 +223,56 @@ export function DanmuMessageRow({
           {time}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <div className="flex items-start gap-1.5 sm:block">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              {showWealth ? (
+                <WealthBadge
+                  level={message.level as number}
+                  className={large ? "origin-left sm:scale-[1.14]" : ""}
+                />
+              ) : null}
+              {message.medal ? (
+                <span
+                  className={`inline-flex shrink-0 mr-1.5 ${large ? "origin-left sm:scale-[1.12]" : ""}`}
+                >
+                  <MedalBadge medal={message.medal} />
+                </span>
+              ) : null}
+              {!hideNickname ? (
+                onNicknameClick ? (
+                  <button
+                    type="button"
+                    onClick={() => onNicknameClick(message.nickname)}
+                    title={nicknameTitle}
+                    className={`max-w-full truncate font-medium transition hover:underline ${
+                      large ? "text-[12.5px] sm:text-[14px]" : "text-[12px]"
+                    } ${nicknameActive ? "text-[#123c4d]" : "text-[#1a6d86]"}`}
+                  >
+                    {message.nickname}
+                  </button>
+                ) : (
+                  <span
+                    className={`max-w-full truncate font-medium text-[#1f2428] ${
+                      large ? "text-[12.5px] sm:text-[14px]" : "text-[13px]"
+                    }`}
+                  >
+                    {message.nickname}
+                  </span>
+                )
+              ) : null}
+              {showType ? (
+                <span
+                  className={`rounded bg-[#fdf6ea] px-1 py-[1px] text-[#8a5a12] ${
+                    large ? "text-[10px] leading-[14px] sm:text-[11px] sm:leading-[15px]" : "text-[10px] leading-[14px]"
+                  }`}
+                >
+                  {message.type}
+                </span>
+              ) : null}
+            </div>
             <span className="shrink-0 tabular-nums text-[11px] leading-4 text-black/35 sm:hidden">
               {time}
             </span>
-            {showWealth ? (
-              <WealthBadge
-                level={message.level as number}
-                className={large ? "origin-left sm:scale-[1.14]" : ""}
-              />
-            ) : null}
-            {message.medal ? (
-              <span
-                className={`inline-flex shrink-0 mr-1.5 ${large ? "origin-left sm:scale-[1.12]" : ""}`}
-              >
-                <MedalBadge medal={message.medal} />
-              </span>
-            ) : null}
-            {!hideNickname ? (
-              onNicknameClick ? (
-                <button
-                  type="button"
-                  onClick={() => onNicknameClick(message.nickname)}
-                  title={nicknameTitle}
-                  className={`max-w-full truncate font-medium transition hover:underline ${
-                    large ? "text-[12.5px] sm:text-[14px]" : "text-[12px]"
-                  } ${nicknameActive ? "text-[#123c4d]" : "text-[#1a6d86]"}`}
-                >
-                  {message.nickname}
-                </button>
-              ) : (
-                <span
-                  className={`max-w-full truncate font-medium text-[#1f2428] ${
-                    large ? "text-[12.5px] sm:text-[14px]" : "text-[13px]"
-                  }`}
-                >
-                  {message.nickname}
-                </span>
-              )
-            ) : null}
-            {showType ? (
-              <span
-                className={`rounded bg-[#fdf6ea] px-1 py-[1px] text-[#8a5a12] ${
-                  large ? "text-[10px] leading-[14px] sm:text-[11px] sm:leading-[15px]" : "text-[10px] leading-[14px]"
-                }`}
-              >
-                {message.type}
-              </span>
-            ) : null}
           </div>
           <div
             className={`mt-0.5 whitespace-pre-wrap break-all text-[13px] leading-[20px] text-[#1f2428] ${

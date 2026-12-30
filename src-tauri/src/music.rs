@@ -23,6 +23,13 @@ pub async fn music_play(platform: String, song_id: String, mode: String) -> Resu
     imp::play(platform, song_id, mode).await
 }
 
+/// 跳过当前曲目（删除正在播放的点歌时使用）。
+/// 网易云优先走 CDP 的下一首动作，其余回退 Windows SMTC 的 TrySkipNextAsync。
+#[tauri::command]
+pub async fn music_skip(platform: String) -> Result<Value, String> {
+    imp::skip(platform).await
+}
+
 /// 探测三个音乐软件是否在运行 / 是否已安装。
 #[tauri::command]
 pub async fn music_probe() -> Result<Value, String> {
@@ -188,6 +195,10 @@ mod imp {
         .await
     }
 
+    pub async fn skip(platform: String) -> Result<Value, String> {
+        request(json!({ "cmd": "skip", "platform": platform })).await
+    }
+
     /// 进程名（映像名）是否在运行；QQ 音乐的常驻/播放进程可能叫 QQMusicExternal.exe
     fn running(names: &[&str]) -> bool {
         names.iter().any(|n| !crate::wsa::process_ids(n).is_empty())
@@ -245,6 +256,10 @@ mod imp {
     }
 
     pub async fn restart(_platform: String) -> Result<Value, String> {
+        Err("unsupported platform".to_string())
+    }
+
+    pub async fn skip(_platform: String) -> Result<Value, String> {
         Err("unsupported platform".to_string())
     }
 }
