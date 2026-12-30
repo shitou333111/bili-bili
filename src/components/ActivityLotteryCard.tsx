@@ -202,6 +202,10 @@ export default function ActivityLotteryCard({
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[13px] text-emerald-700">
                 已参与 · {formatTime(participant.time)} · {hasWinners ? "已开奖" : "等待开奖"}
               </div>
+            ) : hasWinners ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[13px] text-amber-700">
+                活动已开奖，感谢参与
+              </div>
             ) : isServerAccount ? (
               <div className="rounded-lg border border-black/10 bg-black/[0.03] px-3 py-2 text-[13px] text-black/55">
                 服务器账号仅可查看，无法参与

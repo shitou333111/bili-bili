@@ -750,7 +750,14 @@ async fn check_native_update(app: tauri::AppHandle, server_url: String) -> Resul
 
 /// 更新缓存文件名统一前缀：带上产品名，与 cache 目录里其它文件（WebView 缓存、其它模块）
 /// 明确区分；cleanup 只认这个前缀，绝不会误删别的文件。
+/// 注意：此含中文前缀只用于 Windows / Android；iOS 必须用纯 ASCII（见 IOS_UPDATE_FILE_PREFIX）。
 const UPDATE_FILE_PREFIX: &str = "B瓜-更新-";
+
+/// iOS 更新缓存文件名前缀：必须纯 ASCII。
+/// sharekit 0.3.1 的 iOS shareFile 用 URL(string:) 解析前端拼的 file:// URL、
+/// 复制到临时目录失败时被 `try?` 静默吞掉；含中文的文件名会让临时文件复制失败，
+/// 分享面板拿到不存在的临时文件 URL → 不列出能打开 ipa 的第三方 App（如全能签）。
+const IOS_UPDATE_FILE_PREFIX: &str = "bgua-update-";
 
 /// 把版本号清洗成可用于文件名的片段：只保留 ASCII 字母数字与 `.` `-` `+` `_`，
 /// 其它字符（路径分隔符、Windows 非法字符、空白等）一律替换成 `_`，截断到 64 字符；
@@ -782,6 +789,12 @@ fn sanitize_update_version(version: Option<&str>) -> String {
 /// 构造更新缓存文件名：`B瓜-更新-<版本>.<ext>`（如 `B瓜-更新-0.3.8.exe.download`）。
 fn update_cache_file_name(version: Option<&str>, ext: &str) -> String {
     format!("{}{}.{}", UPDATE_FILE_PREFIX, sanitize_update_version(version), ext)
+}
+
+/// 构造 iOS 更新缓存文件名：`bgua-update-<版本>.ipa`（纯 ASCII，供 sharekit 分享）。
+#[cfg(target_os = "ios")]
+fn ios_update_file_name(version: Option<&str>) -> String {
+    format!("{}{}.ipa", IOS_UPDATE_FILE_PREFIX, sanitize_update_version(version))
 }
 
 /// 校验内存中的 Windows PE 文件头（`MZ` + `e_lfanew` 处 `PE\0\0`），
@@ -830,7 +843,14 @@ fn cleanup_native_update_cache(cache_dir: &std::path::Path, ext: &str, keep: Opt
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with(UPDATE_FILE_PREFIX) {
+        // 前缀匹配：桌面/Android 用 `B瓜-更新-`；iOS 用纯 ASCII 前缀，并兼容清理旧版本
+        // 残留的 `B瓜-更新-*`（0.3.8/0.3.9）与更早的 `update-<v>.ipa` / `update.ipa`。
+        let prefix_ok = name.starts_with(UPDATE_FILE_PREFIX)
+            || (ext == "ipa"
+                && (name.starts_with(IOS_UPDATE_FILE_PREFIX)
+                    || name.starts_with("update-")
+                    || name == "update.ipa"));
+        if !prefix_ok {
             continue;
         }
         let is_final = name.ends_with(&suffix);
@@ -1085,7 +1105,7 @@ async fn download_apk(_app: tauri::AppHandle, _url: String, _version: Option<Str
 /// iOS：仅下载 IPA 到 app cache 目录，返回文件路径
 /// 前端拿到路径后可再次调用或直接用 openPath 触发"Open In"面板。
 /// 拆分与 download_apk 相同的目的：静默下载，用户点击按钮再打开面板。
-/// 缓存策略：按版本号命名（B瓜-更新-<version>.ipa，带产品前缀），同版本已存在则直接复用，避免重复下载。
+/// 缓存策略：按版本号命名（bgua-update-<version>.ipa，纯 ASCII 前缀），同版本已存在则直接复用，避免重复下载。
 #[cfg(target_os = "ios")]
 #[tauri::command]
 async fn download_ipa(app: tauri::AppHandle, url: String, version: Option<String>) -> Result<String, String> {
@@ -1096,8 +1116,8 @@ async fn download_ipa(app: tauri::AppHandle, url: String, version: Option<String
         .map_err(|e| format!("获取缓存目录失败: {}", e))?;
     std::fs::create_dir_all(&cache_dir).map_err(|e| format!("创建缓存目录失败: {}", e))?;
 
-    // 版本化文件名（带产品前缀，避免与其它文件混淆且 cleanup 不会误删）：同版本复用本地缓存
-    let file_name = update_cache_file_name(version.as_deref(), "ipa");
+    // 版本化文件名（纯 ASCII 前缀，sharekit 的 URL(string:) 无法可靠处理中文路径）：同版本复用本地缓存
+    let file_name = ios_update_file_name(version.as_deref());
     let ipa_path = cache_dir.join(&file_name);
 
     // 已有同版本缓存（非空文件）→ 直接复用，跳过重复下载
@@ -1129,7 +1149,7 @@ async fn download_ipa(app: tauri::AppHandle, url: String, version: Option<String
     // 2. 保存到 app cache 目录
     std::fs::write(&ipa_path, &bytes).map_err(|e| format!("写入 IPA 文件失败: {}", e))?;
 
-    // 3. 清理旧版本缓存（仅清本产品前缀 B瓜-更新-* 的文件，保留当前版本）
+    // 3. 清理旧版本缓存（仅清本产品前缀 bgua-update-* 及历史前缀的文件，保留当前版本）
     cleanup_native_update_cache(&cache_dir, "ipa", Some(&file_name));
 
     Ok(ipa_path.to_string_lossy().to_string())
