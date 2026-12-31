@@ -23,6 +23,7 @@ import {
   type RawRecordState,
 } from "@/lib/wsa-recorder-client";
 import FolderIconButton from "@/components/FolderIconButton";
+import { outputDirPath, usesOutputFolder } from "@/lib/output-folder";
 
 const STATUS_TEXT: Record<RawRecordState["state"], string> = {
   idle: "未启动",
@@ -97,6 +98,8 @@ export default function RawRecordPanel({ mid }: { mid: number }) {
   const [lastOutput, setLastOutput] = useState<RawRecordOutput | null>(rawRecorder.getLastOutput());
   const [busy, setBusy] = useState(false);
   const [supported, setSupported] = useState(false);
+  /** 统一下载目录的绝对路径（完整录屏落盘处，界面直接展示给用户） */
+  const [outDir, setOutDir] = useState("");
   const [roomInput, setRoomInput] = useState("");
   const [defaultRoomId, setDefaultRoomId] = useState<number | null>(null);
 
@@ -131,6 +134,20 @@ export default function RawRecordPanel({ mid }: { mid: number }) {
       alive = false;
     };
   }, [refreshSetup]);
+
+  // 统一下载目录路径（保存成功后提示用户文件在哪里）
+  useEffect(() => {
+    let alive = true;
+    usesOutputFolder()
+      .then((ok) => (ok ? outputDirPath() : ""))
+      .then((dir) => {
+        if (alive) setOutDir(dir);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     // 热更新后前端 JS 状态会重置，靠它跟 Rust 侧对齐一次
@@ -490,10 +507,14 @@ export default function RawRecordPanel({ mid }: { mid: number }) {
             <div className="mt-1 text-black/45">{status.error}</div>
           ) : null}
           {lastOutput ? (
-            <div className="mt-1 text-black/45">
-              最新录屏：{formatTime(lastOutput.at)}　{lastOutput.name}
-            </div>
+            <>
+              <div className="mt-1 text-black/45">
+                最新录屏：{formatTime(lastOutput.at)}　{lastOutput.name}
+              </div>
+              {outDir ? <div className="mt-1 break-all text-black/45">保存位置：{outDir}</div> : null}
+            </>
           ) : null}
+          {!lastOutput && outDir ? <div className="mt-1 break-all text-black/45">保存位置：{outDir}</div> : null}
           {!supported ? <div className="mt-1 text-black/45">该功能仅 Windows 桌面客户端可用</div> : null}
         </div>
       </div>

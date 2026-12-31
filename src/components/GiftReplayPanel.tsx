@@ -1750,9 +1750,9 @@ function MergedPlayer({
         const blob = new Blob(chunks, { type: mimeBase });
         if (blob.size === 0) throw new Error("录制结果为空");
         if (await usesOutputFolder()) {
-          // Windows 桌面端：落盘到 exe 同级的统一产物目录
-          await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), fileName);
-          showToast("视频已保存");
+          // Windows 桌面端：落盘到 exe 同级的统一产物目录「B瓜保存资源」
+          const dst = await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), fileName);
+          showToast(`视频已保存到 ${dst}`);
         } else {
           const buf = await blob.arrayBuffer();
           const res = await saveVideoFile(buf, fileName, mimeBase);

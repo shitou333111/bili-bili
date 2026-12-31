@@ -5,7 +5,9 @@
  *   移动端（Tauri Android/iOS）使用 `tauri-plugin-pldownloader`：
  *     - iOS：`saveFilePublicFromBuffer` 通过 PHPhotoLibrary 把媒体写入系统相册（真实下载到相册）
  *     - Android：`saveFilePublicFromBuffer` 通过 MediaStore 写入系统 Downloads/相册（无需写权限，Android 10+）
- *   桌面/Web：直接 <a download> 下载
+ *   桌面客户端（Windows Tauri）：统一写进 exe 同级「B瓜保存资源」目录（WebView2 不支持
+ *     `<a download>` 的 Blob 下载，之前只弹提示不落盘），提示里带完整保存路径。
+ *   桌面 Web：直接 `<a download>` 下载
  *
  * 注意：Tauri 原生项目（gen/android、gen/ios）需在接入该插件后重新构建
  * （`tauri android init`/`tauri ios init` 后 cargo 重新编译），插件命令才会生效。
@@ -14,6 +16,7 @@
 import { showToast } from "@/lib/toast";
 import { invoke } from "@tauri-apps/api/core";
 import { saveFilePublicFromBuffer } from "tauri-plugin-pldownloader-api";
+import { saveToOutputFolder, usesOutputFolder } from "@/lib/output-folder";
 
 /** 判断当前是否为 Tauri 环境 */
 function isTauri(): boolean {
@@ -109,6 +112,19 @@ export async function saveMobileOrDownload(dataUrl: string, filename: string): P
     return "fallback";
   }
 
+  // 桌面客户端（Windows Tauri）：落盘到统一产物目录「B瓜保存资源」（不存在会自动创建）。
+  // 不能走下面的 <a download>：WebView2 不会把 Blob 写盘，只会弹一句“已保存”。
+  if (await usesOutputFolder()) {
+    try {
+      const dst = await saveToOutputFolder(new Uint8Array(await dataUrlToArrayBuffer(dataUrl)), filename);
+      showToast(`图片已保存到 ${dst}`);
+    } catch (err) {
+      console.error("[saveMobileOrDownload] 桌面保存失败:", err);
+      showToast(`图片保存失败：${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+    return "ok";
+  }
+
   // Web（含独立 PWA）：同步解码成 Blob 后再触发分享/下载。
   // 关键：不能用 data: URL 作为 <a download> 的 href —— iOS（尤其独立窗口）不会下载，
   // 而是把页面导航到一个 data: 页面。
@@ -157,6 +173,18 @@ export function isTauriMobile(): boolean {
  */
 export async function saveVideoFile(buffer: ArrayBuffer, fileName: string, mimeType: string): Promise<"ok" | "fallback"> {
   if (!isMobileTauri()) {
+    // 桌面客户端（Windows Tauri）：同样统一落盘到「B瓜保存资源」目录
+    if (await usesOutputFolder()) {
+      try {
+        const dst = await saveToOutputFolder(new Uint8Array(buffer), fileName);
+        showToast(`视频已保存到 ${dst}`);
+        return "ok";
+      } catch (err) {
+        console.error("[saveVideoFile] 桌面保存失败:", err);
+        showToast(`视频保存失败：${err instanceof Error ? err.message : String(err)}`, "error");
+        return "fallback";
+      }
+    }
     const blob = new Blob([buffer], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

@@ -1076,7 +1076,7 @@ const AnchorDataModule = memo(function AnchorDataModule({
 
   /**
    * 下载活动素材：远程链接先经服务器图片代理取回为 dataURL（规避跨域/Referer 限制），
-   * 再按平台落盘——Windows 桌面端写入软件所在目录的「B瓜活动素材下载」子文件夹，
+   * 再按平台落盘——Windows 桌面端统一写入软件所在目录的「B瓜保存资源」文件夹，
    * 移动端存入系统相册，Web 直接下载。
    */
   async function downloadMaterial(index: number, mat: { name: string; url: string }) {
@@ -1102,10 +1102,10 @@ const AnchorDataModule = memo(function AnchorDataModule({
       const fileName = `${safeName}.${ext}`;
       let saveRes: "ok" | "fallback" = "ok";
       if (await usesOutputFolder()) {
-        // Windows 桌面端：落盘到软件所在目录的「B瓜活动素材下载」子文件夹
+        // Windows 桌面端：统一落盘到软件所在目录的「B瓜保存资源」文件夹
         const bytes = new Uint8Array(await blob.arrayBuffer());
-        await saveToMaterialFolder(bytes, fileName);
-        showToast?.("素材已保存到「B瓜活动素材下载」文件夹");
+        const dst = await saveToMaterialFolder(bytes, fileName);
+        showToast?.(`素材已保存到 ${dst}`);
       } else {
         saveRes = await saveMobileOrDownload(dataUrl, fileName);
       }

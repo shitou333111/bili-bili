@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import SiteHomeButton from "@/components/SiteHomeButton";
+import { saveToOutputFolder, usesOutputFolder } from "@/lib/output-folder";
 
 type MaterialItem = { name: string; url: string };
 
@@ -124,10 +125,18 @@ export default function SucaiPage() {
         const blob = await res.blob();
         const ext = materialExt(mat.url);
         const safeName = (mat.name || "素材").replace(/[\\/:*?"<>|]/g, "_") || "素材";
+        const fileName = `${safeName}.${ext}`;
+        // 桌面客户端（Windows Tauri）：统一落盘到「B瓜保存资源」目录（WebView2 不支持 <a download>）
+        if (await usesOutputFolder()) {
+          const dst = await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), fileName);
+          reportDownload(mat.url);
+          setHint({ kind: "ok", text: `已保存到 ${dst}` });
+          return;
+        }
         const objectUrl = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = objectUrl;
-        a.download = `${safeName}.${ext}`;
+        a.download = fileName;
         a.style.display = "none";
         document.body.appendChild(a);
         a.click();

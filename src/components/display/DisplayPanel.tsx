@@ -1952,8 +1952,8 @@ export default function DisplayPanel({ mid, isLocalAccount = true, showToast, pa
       const filename = `礼物总结_${yyyymmdd()}.png`;
       if (await usesOutputFolder()) {
         const blob = await (await fetch(dataUrl)).blob();
-        await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), filename);
-        toast("图片已保存");
+        const dst = await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), filename);
+        toast(`图片已保存到 ${dst}`);
       } else {
         const res = await saveMobileOrDownload(dataUrl, filename);
         if (res === "fallback") toast("未保存到相册，请长按图片保存", "error");

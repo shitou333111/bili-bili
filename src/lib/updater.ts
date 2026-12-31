@@ -560,11 +560,7 @@ export async function installDownloadedNative(
       // 注意：不能用 opener 的 openPath（底层 UIApplication.open 处理不了 IPA，报"格式不正确"）。
       const { shareFile } = await import("@choochmeque/tauri-plugin-sharekit-api");
       // sharekit 要求 file:// URL；download_ipa 返回的是纯路径，需拼接。
-      // 逐段百分号编码：sharekit 的 iOS 端用 URL(string:) 解析该 URL，未编码的
-      // 非 ASCII 字符会让它复制临时文件静默失败（面板不列全能签等第三方 App）。
-      const fileUrl = filePath.startsWith("file://")
-        ? filePath
-        : `file://${filePath.split("/").map(encodeURIComponent).join("/")}`;
+      const fileUrl = filePath.startsWith("file://") ? filePath : `file://${filePath}`;
       await shareFile(fileUrl, { title: "update.ipa" });
       return { status: "openIn" };
     } catch (e: any) {

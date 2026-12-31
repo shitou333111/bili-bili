@@ -11,8 +11,16 @@ import { usePathname } from "next/navigation";
 /** 页面路径 → 计数 key；/sing/<uid> 与 /sing 共用点歌听计数，未列出的页面不统计 */
 function pageViewKeyOf(pathname: string | null): string | null {
   if (!pathname) return null;
-  if (pathname === "/sing" || pathname.startsWith("/sing/")) return "sing";
-  const clean = pathname.replace(/\/+$/, "") || "/";
+  // 中文路径在浏览器里是 percent-encoded（如 /公会 → /%E5%85%AC%E4%BC%9A），
+  // usePathname 原样返回导致无法匹配，先解码再匹配
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // 非法编码按原样匹配
+  }
+  if (decoded === "/sing" || decoded.startsWith("/sing/")) return "sing";
+  const clean = decoded.replace(/\/+$/, "") || "/";
   switch (clean) {
     case "/hbb":
       return "hbb";

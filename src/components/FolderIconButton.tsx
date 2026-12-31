@@ -2,8 +2,9 @@
 
 /**
  * 模块标题右侧的文件夹图标（各页面样式一致）：
- * - output（默认）：打开统一产物目录（「礼物截图录屏」），礼物截图 / 礼物模拟录屏 / 完整录屏 三个模块共用
- * - material：打开活动素材下载目录（exe 同级「B瓜活动素材下载」）
+ * - output（默认）：打开统一下载目录（exe 同级「B瓜保存资源」），
+ *   礼物截图 / 礼物模拟录屏 / 完整录屏 等模块共用
+ * - material：活动素材下载的文件夹图标——素材已统一到同一目录，同样打开它
  */
 
 import { useCallback } from "react";
@@ -26,7 +27,7 @@ export default function FolderIconButton({
     }
   }, [variant]);
 
-  const label = variant === "material" ? "打开素材文件夹" : "打开产物文件夹";
+  const label = variant === "material" ? "打开素材下载文件夹" : "打开下载文件夹";
 
   return (
     <button

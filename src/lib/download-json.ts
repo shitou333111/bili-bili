@@ -8,8 +8,8 @@
  *   - Web：通过 fetch 从真实服务器（serverApiUrl）拉取 JSON；
  *   - Tauri：直接从本地 uid_<mid>/pay-records.json 读取并本地生成 JSON，
  *     避免依赖服务器会话；
- *   - 保存：见 saveBlobFile()——移动端写系统存储，桌面客户端写应用数据目录
- *     backups/ 并定位文件，桌面 Web 走系统保存框/下载。
+ *   - 保存：见 saveBlobFile()——移动端写系统存储，桌面客户端（Windows）统一写
+ *     「B瓜保存资源」目录并定位文件，桌面 Web 走系统保存框/下载。
  */
 
 import { showToast } from "@/lib/toast";
@@ -103,8 +103,9 @@ type SaveFilePickerWindow = Window & {
 /**
  * 把 Blob 保存成本地文件（跨平台，只有真正写盘成功才提示成功）：
  *   - 移动端 Tauri：pldownloader 写入系统存储（Android→Downloads/相册，iOS→"文件"App/相册）；
- *   - 桌面 Tauri：写入应用数据目录 backups/ 并用文件管理器定位（WebView2 不支持 <a download>，
- *     之前只弹提示不落盘）；
+ *   - 桌面 Tauri：Windows 统一写入 exe 同级「B瓜保存资源」目录（不存在自动创建，
+ *     WebView2 不支持 <a download>，之前只弹提示不落盘）并用文件管理器定位；
+ *     其它桌面系统退回应用数据目录 backups/；
  *   - 桌面 Web：优先系统保存框（可确认写入），不支持时退回 <a download>；
  *   - 移动端 Web/PWA：优先系统分享面板（iOS 独立窗口会忽略 download 属性，把文件当页面打开）；
  *   - 其余：<a download>，并延迟回收 Blob URL（立即回收会取消下载）。
@@ -136,15 +137,23 @@ export async function saveBlobFile(
     return false;
   }
 
-  // 桌面客户端：落到应用数据目录 backups/，并直接在文件管理器里定位到文件
+  // 桌面客户端：Windows 统一落到「B瓜保存资源」目录（不存在会自动创建），
+  // 并直接在文件管理器里定位到文件；其它桌面系统退回应用数据目录 backups/
   if (isTauriDesktop()) {
     try {
-      const { appDataDir, join } = await import("@tauri-apps/api/path");
-      const { writeFile, mkdir } = await import("@tauri-apps/plugin-fs");
-      const dir = await join(await appDataDir(), "backups");
-      await mkdir(dir, { recursive: true });
-      const target = await join(dir, filename);
-      await writeFile(target, new Uint8Array(await blob.arrayBuffer()));
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let target: string;
+      const { usesOutputFolder, saveToOutputFolder } = await import("@/lib/output-folder");
+      if (await usesOutputFolder()) {
+        target = await saveToOutputFolder(bytes, filename);
+      } else {
+        const { appDataDir, join } = await import("@tauri-apps/api/path");
+        const { writeFile, mkdir } = await import("@tauri-apps/plugin-fs");
+        const dir = await join(await appDataDir(), "backups");
+        await mkdir(dir, { recursive: true });
+        target = await join(dir, filename);
+        await writeFile(target, bytes);
+      }
       showToast(`已保存到 ${target}`);
       try {
         const { revealItemInDir } = await import("@tauri-apps/plugin-opener");

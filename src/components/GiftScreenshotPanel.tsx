@@ -540,7 +540,8 @@ export default function GiftScreenshotPanel({
   // Toast 自动消失
   useEffect(() => {
     if (showToast) {
-      const timer = setTimeout(() => setShowToast(""), 2000);
+      // 保存成功提示带完整路径，留久一点方便看清
+      const timer = setTimeout(() => setShowToast(""), 4000);
       return () => clearTimeout(timer);
     }
   }, [showToast]);
@@ -1594,11 +1595,11 @@ export default function GiftScreenshotPanel({
           setShowDownloadModal(true);
         }
       } else if (await usesOutputFolder()) {
-        // Windows 桌面端：落盘到 exe 同级的统一产物目录
+        // Windows 桌面端：落盘到 exe 同级的统一产物目录「B瓜保存资源」
         const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
         if (!blob) return;
-        await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), fileName);
-        setShowToast("图片已保存");
+        const dst = await saveToOutputFolder(new Uint8Array(await blob.arrayBuffer()), fileName);
+        setShowToast(`图片已保存到 ${dst}`);
       } else {
         canvas.toBlob(blob => {
           if (!blob) return;
