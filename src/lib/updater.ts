@@ -439,7 +439,7 @@ export interface NativeUpdateApplyResult {
  * - Android: 后台静默下载 APK 到 cache，返回路径
  * - iOS: 后台静默下载 IPA 到 cache，返回路径
  * @param version 服务端版本号（用于版本化缓存：同版本已下载过则复用本地缓存，避免重复下载）
- * @param onProgress 进度回调（大文件下载时显示百分比）
+ * @param onProgress 进度回调（三平台均由 Rust 下载命令流式广播 native-update-progress 事件）
  */
 export async function downloadNativeSilently(
   downloadUrl: string,
@@ -450,52 +450,46 @@ export async function downloadNativeSilently(
   if (!downloadUrl) return { status: "error", error: "缺少下载地址" };
 
   const platform = detectPlatform();
-  if (platform === "windows") {
-    // Windows：自定义原地替换更新。后台静默下载新版本 exe（版本化命名，同版本复用），
-    // 点击安装时交给 apply_in_place_update 原地替换并重启。
-    const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("@tauri-apps/api/core");
+
+  // Rust 下载命令（Windows download_exe / Android download_apk / iOS download_ipa）
+  // 流式读取响应体并节流广播 native-update-progress，供更新卡片圆形按钮实时显示百分比；
+  // 监听失败不阻塞下载。
+  let unlisten: (() => void) | null = null;
+  if (onProgress) {
     try {
-      const path = await invoke<string>("download_exe", { url: downloadUrl, version });
-      return { status: "downloaded", filePath: path, platform: "windows" };
-    } catch (e: any) {
-      return { status: "error", error: String(e?.message || e) };
+      const { listen } = await import("@tauri-apps/api/event");
+      unlisten = await listen<{ downloaded: number; total: number }>("native-update-progress", (e) => {
+        const p = e.payload;
+        if (p && typeof p.downloaded === "number" && typeof p.total === "number" && p.total > 0) {
+          onProgress({ downloaded: p.downloaded, total: p.total });
+        }
+      });
+    } catch {
+      /* 监听失败不影响下载 */
     }
   }
 
-  const { invoke } = await import("@tauri-apps/api/core");
   try {
-    // Android/iOS：静默下载
-    let total = 0;
-    let downloaded = 0;
-    let unlisten: (() => void) | null = null;
-    try {
-      // pldownloader 插件有全局下载进度事件，这里简单绑定通知 UI
-      // 如果没装/没权限也不阻塞——onProgress(undefined, ...) 忽略即可
-      try {
-        const { listen } = await import("@tauri-apps/api/event");
-        const pldl = await import("tauri-plugin-pldownloader-api");
-        unlisten = await listen("pldownloader://progress", (e: any) => {
-          const p = e.payload as any;
-          if (p && typeof p.total === "number" && typeof p.progress === "number") {
-            onProgress?.({ downloaded: Math.round((p.progress / 100) * p.total), total: p.total });
-          }
-        });
-      } catch { /* ignore */ }
-
-      if (platform === "android") {
-        const path = await invoke<string>("download_apk", { url: downloadUrl, version });
-        return { status: "downloaded", filePath: path, platform: "android" };
-      }
-      if (platform === "ios") {
-        const path = await invoke<string>("download_ipa", { url: downloadUrl, version });
-        return { status: "downloaded", filePath: path, platform: "ios" };
-      }
-      return { status: "error", error: `不支持的平台: ${platform}` };
-    } finally {
-      unlisten?.();
+    if (platform === "windows") {
+      // Windows：后台静默下载新版本 exe（版本化命名，同版本复用），
+      // 点击安装时交给 apply_in_place_update 原地替换并重启。
+      const path = await invoke<string>("download_exe", { url: downloadUrl, version });
+      return { status: "downloaded", filePath: path, platform: "windows" };
     }
+    if (platform === "android") {
+      const path = await invoke<string>("download_apk", { url: downloadUrl, version });
+      return { status: "downloaded", filePath: path, platform: "android" };
+    }
+    if (platform === "ios") {
+      const path = await invoke<string>("download_ipa", { url: downloadUrl, version });
+      return { status: "downloaded", filePath: path, platform: "ios" };
+    }
+    return { status: "error", error: `不支持的平台: ${platform}` };
   } catch (e: any) {
     return { status: "error", error: String(e?.message || e) };
+  } finally {
+    unlisten?.();
   }
 }
 

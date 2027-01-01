@@ -4055,10 +4055,14 @@ export default function HomePage() {
       );
   const nativeDownloading =
     !!updateResult?.native.available && nativeSilentDownloaded.kind === "downloading";
+  /** 下载进度百分比：total 未知（如响应无 Content-Length）时返回 null，圆形按钮退化为不确定态圆环 */
+  const pctOf = (p: { downloaded: number; total: number } | null): number | null =>
+    p && p.total > 0 ? Math.max(0, Math.min(100, Math.round((p.downloaded / p.total) * 100))) : null;
   const nativeDownloadPct =
-    nativeSilentDownloaded.kind === "downloading" && nativeSilentDownloaded.total > 0
-      ? Math.min(100, Math.round((nativeSilentDownloaded.progress / nativeSilentDownloaded.total) * 100))
-      : 0;
+    nativeSilentDownloaded.kind === "downloading"
+      ? pctOf({ downloaded: nativeSilentDownloaded.progress, total: nativeSilentDownloaded.total })
+      : null;
+  const applyDownloadPct = pctOf(updateProgress);
 
   let updateCard: {
     bg: string;
@@ -4070,6 +4074,10 @@ export default function HomePage() {
     action: (() => void) | null;
     disabled: boolean;
     note?: string;
+    /** 正在下载：圆形按钮边缘显示旋转圆环，按钮内显示百分比 */
+    busy?: boolean;
+    /** 旋转圆环颜色（Tailwind border 类） */
+    ring?: string;
   };
   if (isWeb) {
     // PWA：新版本由 Service Worker 在后台下载（install 阶段无进度事件），
@@ -4138,34 +4146,46 @@ export default function HomePage() {
       };
     }
   } else if (updateResult?.native.available) {
+    // 下载中（后台静默下载 / 一步下载）：圆形按钮内显示百分比，卡片下方不再单独弹进度条
+    const downloading = nativeDownloading || (updateApplying && applyDownloadPct !== null);
+    const pct = nativeDownloading ? nativeDownloadPct : applyDownloadPct;
     updateCard = {
       bg: "bg-red-50/70",
       border: "border-red-200",
       title: "text-red-900",
       sub: "text-red-800/75",
       button: "bg-[#ef4444] hover:bg-[#dc2626]",
-      label: nativeDownloading ? `下载中 ${nativeDownloadPct}%` : "点击重装",
+      label: downloading ? (pct !== null ? `${pct}%` : "下载中") : "点击重装",
       action: handleApplyUpdate,
       disabled: updateApplying || nativeDownloading,
-      note:
-        nativeSilentDownloaded.kind === "ready" &&
-        (nativeSilentDownloaded.platform === "android" || nativeSilentDownloaded.platform === "ios")
+      busy: downloading,
+      ring: "border-red-500/25 border-t-red-500",
+      note: downloading
+        ? "正在后台下载安装包…"
+        : nativeSilentDownloaded.kind === "ready" &&
+            (nativeSilentDownloaded.platform === "android" || nativeSilentDownloaded.platform === "ios")
           ? "安装包已下载完成，点击重装进入安装流程"
           : "点击后自动下载安装包并安装，完成后自动重启",
     };
   } else if (updateResult?.hot.available && !updateResult.hot.shellTooOld) {
+    // 热更新下载中（冷启动后台下载或点击刷新触发）：同样只在圆形按钮显示百分比
+    const downloading = updateProgress !== null;
     updateCard = {
       bg: "bg-yellow-50/70",
       border: "border-yellow-200",
       title: "text-yellow-900",
       sub: "text-yellow-800/75",
       button: "bg-[#eab308] hover:bg-[#ca8a04]",
-      label: "点击刷新",
-      action: handleActivateHotUpdate,
-      disabled: updateApplying,
+      label: downloading ? (applyDownloadPct !== null ? `${applyDownloadPct}%` : "下载中") : "点击刷新",
+      action: downloading ? null : handleActivateHotUpdate,
+      disabled: updateApplying || downloading,
+      busy: downloading,
+      ring: "border-yellow-500/25 border-t-yellow-500",
       note: hotUpdateReady
         ? "新内容已下载完成，点击立即刷新生效"
-        : "前端资源更新，点击后自动刷新生效，无需重装",
+        : downloading
+          ? "正在后台下载新版本…"
+          : "前端资源更新，点击后自动刷新生效，无需重装",
     };
   } else if (updateResult === null) {
     updateCard = {
@@ -4624,9 +4644,17 @@ export default function HomePage() {
                     <button
                       onClick={updateCard.action || undefined}
                       disabled={updateCard.disabled}
-                      className={`shrink-0 h-12 w-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white transition ${updateCard.button} ${updateCard.action ? "active:scale-95" : "cursor-default"}`}
+                      className={`relative shrink-0 h-12 w-12 rounded-full flex flex-col items-center justify-center text-xs font-semibold leading-tight text-white tabular-nums transition ${updateCard.button} ${updateCard.action ? "active:scale-95" : "cursor-default"}`}
                     >
-                      {updateCard.label.length === 4 ? (
+                      {/* 下载中：圆形按钮边缘常见旋转圆环（无论百分比是否可得都表示正在下载） */}
+                      {updateCard.busy && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute -inset-[3px] rounded-full border-2 animate-spin ${updateCard.ring || "border-black/15 border-t-black/50"}`}
+                        />
+                      )}
+                      {/* 4 个汉字（如“点击刷新”）分 2 行显示；含百分比等其余文案单行展示，避免 100% 被拆行 */}
+                      {/^[\u4e00-\u9fa5]{4}$/.test(updateCard.label) ? (
                         <>
                           <span>{updateCard.label.slice(0, 2)}</span>
                           <span>{updateCard.label.slice(2)}</span>
@@ -4651,15 +4679,6 @@ export default function HomePage() {
                       )}
                     </div>
                   </div>
-                  {/* 原生更新静默下载进度 */}
-                  {nativeDownloading && (
-                    <div className="mt-3">
-                      <div className="h-1.5 rounded-full bg-red-100 overflow-hidden">
-                        <div className="h-full bg-[#ef4444] transition-all" style={{ width: `${nativeDownloadPct}%` }} />
-                      </div>
-                      <p className="mt-1 text-[11px] text-red-800/75 text-center">正在后台下载安装包 {nativeDownloadPct}%</p>
-                    </div>
-                  )}
                   {/* PWA 新版本后台下载：Service Worker install 无进度事件，用不确定态进度条 */}
                   {isWeb && pwa.status === "downloading" && (
                     <div className="mt-3">
@@ -4669,17 +4688,8 @@ export default function HomePage() {
                       <p className="mt-1 text-[11px] text-yellow-800/75 text-center">正在后台下载新版本…</p>
                     </div>
                   )}
-                  {/* 应用更新下载进度 */}
-                  {updateProgress && updateProgress.total > 0 && (
-                    <div className="mt-3">
-                      <div className="h-1.5 rounded-full bg-black/10 overflow-hidden">
-                        <div className="h-full bg-[#6366f1] transition-all" style={{ width: `${Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))}%` }} />
-                      </div>
-                      <p className="mt-1 text-[11px] text-black/50 text-center">
-                        下载中... {Math.round((updateProgress.downloaded / updateProgress.total) * 100)}%
-                      </p>
-                    </div>
-                  )}
+                  {/* 客户端原生/热更新下载进度已统一由上方圆形按钮（百分比 + 旋转圆环）表示，
+                      不再在卡片下方弹出进度条 */}
                   {/* 更新应用中 */}
                   {updateApplying && !updateProgress && (
                     <div className="mt-3 flex items-center justify-center gap-2 text-xs text-black/50">

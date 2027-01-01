@@ -845,6 +845,63 @@ fn cleanup_native_update_cache(cache_dir: &std::path::Path, ext: &str, keep: Opt
     }
 }
 
+/// 原生更新安装包下载进度事件（`native-update-progress`）：前端更新卡片圆形按钮据此显示百分比。
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "ios"))]
+#[derive(Clone, serde::Serialize)]
+struct NativeUpdateProgress {
+    downloaded: u64,
+    total: u64,
+}
+
+/// 流式下载 URL 并节流广播 `native-update-progress` 进度事件。
+/// Windows / Android / iOS 的原生更新命令共用，返回 (HTTP 状态, Content-Length, 完整字节)。
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "ios"))]
+async fn download_bytes_with_progress(
+    app: &tauri::AppHandle,
+    url: &str,
+    what: &str,
+) -> Result<(reqwest::StatusCode, Option<u64>, Vec<u8>), String> {
+    let mut resp = shared_client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("下载{}失败: {}", what, e))?;
+    let status = resp.status();
+    let total = resp.content_length();
+    let total_hint = total.unwrap_or(0);
+    // 预分配上限 16MB：避免超大包被提前整块分配，同时减少小包反复扩容
+    let mut bytes: Vec<u8> = Vec::with_capacity(total_hint.min(16 * 1024 * 1024) as usize);
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+    let _ = app.emit(
+        "native-update-progress",
+        NativeUpdateProgress { downloaded: 0, total: total_hint },
+    );
+    loop {
+        let chunk = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取{}数据失败: {}", what, e))?;
+        let Some(chunk) = chunk else { break };
+        bytes.extend_from_slice(&chunk);
+        downloaded += chunk.len() as u64;
+        // 约每 150ms 广播一次，避免高频 chunk 触发大量跨进程事件
+        if last_emit.elapsed() >= std::time::Duration::from_millis(150) {
+            last_emit = std::time::Instant::now();
+            let _ = app.emit(
+                "native-update-progress",
+                NativeUpdateProgress { downloaded, total: total_hint },
+            );
+        }
+    }
+    // 收尾补齐：无 Content-Length 时用实际下载量兜底，前端可显示到 100%
+    let _ = app.emit(
+        "native-update-progress",
+        NativeUpdateProgress { downloaded, total: total.unwrap_or(downloaded) },
+    );
+    Ok((status, total, bytes))
+}
+
 /// Android：仅下载 APK 到 app cache 目录，返回文件路径
 /// 前端拿到路径后交给 tauri-plugin-android-installer 的 install() 触发系统安装器。
 /// 拆分原因：支持"静默后台先下载，用户点击按钮再安装"的统一用户体验。
@@ -868,21 +925,9 @@ async fn download_apk(app: tauri::AppHandle, url: String, version: Option<String
         return Ok(apk_path.to_string_lossy().to_string());
     }
 
-    // 1. 下载 APK（复用全局 client；600s 整体超时）
-    let (status, bytes) = with_timeout(600, async {
-        let resp = shared_client()
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("下载 APK 失败: {}", e))?;
-        let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("读取 APK 数据失败: {}", e))?;
-        Ok((status, bytes))
-    })
-    .await?;
+    // 1. 下载 APK（复用全局 client；600s 整体超时；流式进度供前端圆形按钮显示百分比）
+    let (status, _content_len, bytes) =
+        with_timeout(600, download_bytes_with_progress(&app, &url, "APK")).await?;
 
     // 保存前校验 HTTP 状态（下载失败时不写入损坏文件）
     if !status.is_success() {
@@ -1105,21 +1150,9 @@ async fn download_ipa(app: tauri::AppHandle, url: String, version: Option<String
         return Ok(ipa_path.to_string_lossy().to_string());
     }
 
-    // 1. 下载 IPA（复用全局 client；600s 整体超时）
-    let (status, bytes) = with_timeout(600, async {
-        let resp = shared_client()
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("下载 IPA 失败: {}", e))?;
-        let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("读取 IPA 数据失败: {}", e))?;
-        Ok((status, bytes))
-    })
-    .await?;
+    // 1. 下载 IPA（复用全局 client；600s 整体超时；流式进度供前端圆形按钮显示百分比）
+    let (status, _content_len, bytes) =
+        with_timeout(600, download_bytes_with_progress(&app, &url, "IPA")).await?;
 
     // 保存前校验 HTTP 状态（下载失败时不写入损坏文件）
     if !status.is_success() {
@@ -1170,22 +1203,9 @@ async fn download_exe(app: tauri::AppHandle, url: String, version: Option<String
     }
     let _ = std::fs::remove_file(&exe_path);
 
-    // 1. 下载新版本 EXE（复用全局 client；600s 整体超时）
-    let (status, content_len, bytes) = with_timeout(600, async {
-        let resp = shared_client()
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("下载新版本失败: {}", e))?;
-        let status = resp.status();
-        let content_len = resp.content_length();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("读取新版本数据失败: {}", e))?;
-        Ok((status, content_len, bytes))
-    })
-    .await?;
+    // 1. 下载新版本 EXE（复用全局 client；600s 整体超时；流式进度供前端圆形按钮显示百分比）
+    let (status, content_len, bytes) =
+        with_timeout(600, download_bytes_with_progress(&app, &url, "新版本")).await?;
 
     // 保存前校验 HTTP 状态与包完整性（失败/截断/错误页不落盘）
     if !status.is_success() {

@@ -395,7 +395,10 @@ async function mergeDanmuIncomeRecords(
         gift_id: e.giftId,
         name: e.giftName,
         num: e.num,
-        hamster: Math.round(e.price * DANMU_BATTERY_TO_HAMSTER),
+        // hamster 是「整条记录的总收益」，与官方记录口径一致：单价 × 数量 × 50。
+        // 弹幕包一条记录可能聚合多次（盲盒多抽出同款奖励、普通礼物一次送多个时 num>1），
+        // 漏乘 num 会把该条收益按 1 个计价，导致今日/官方未更新日期的收入、盲盒爆出被低估。
+        hamster: Math.round(e.price * e.num * DANMU_BATTERY_TO_HAMSTER),
         receive_title: "",
         room_id: 0,
       });
